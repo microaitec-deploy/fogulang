@@ -3,8 +3,13 @@
 //! The output is a copy of the `fogu` binary itself with a *bundle* appended:
 //!
 //! ```text
-//! [ fogu executable ][ bundle (JSON) ][ bundle length: u64 LE ][ MAGIC ]
+//! [ fogu executable ][ bundle: JSON + raw embedded files ][ bundle length: u64 LE ][ MAGIC ]
 //! ```
+//!
+//! The JSON lists the sources as text and each embedded file as `[offset, length]`
+//! into the bytes that follow it (no base64: an embedded file costs its own size).
+//! Bundles written before 0.8.7 kept the embedded files in the JSON as base64; both
+//! are read.
 //!
 //! The bundle holds the program's entry file, every `.fg` file it imports
 //! (followed transitively) and the packages it uses, laid out as a small
@@ -16,6 +21,11 @@
 //! Other files can be embedded too (`"embed": ["dist", "templates/*.html"]`
 //! in fogu.json, or `--embed <glob>`); the program finds them with
 //! `Fogu.asset("dist")`, which also works when running from the sources.
+//! Only what the program needs to run goes in: an embedded folder or glob leaves
+//! out tests (`*.test.fg`, `tests/`, `test/`), examples, benchmarks, hidden files
+//! (`.git`, `.env`…), `node_modules`, `fogu_modules`, `target`, the output folder,
+//! the sources already bundled and what fogu.json `"exclude"` lists. A file named
+//! exactly (not a glob) is always embedded.
 //!
 //! Cross-platform: `--target linux-arm64` (or a list, or `all`) appends the
 //! same bundle to the Fogu runtime of that platform — a `fogu-<target>`
@@ -81,8 +91,10 @@ struct Bundle {
     modules: std::collections::BTreeSet<String>,
     /// `fogu:vm` can import any module at run time: only the full runtime fits
     dynamic: bool,
-    /// embedded files (any content), base64
-    assets: BTreeMap<String, String>,
+    /// embedded files (any content)
+    assets: BTreeMap<String, Vec<u8>>,
+    /// files of the embedded folders and globs left out (tests, examples…)
+    left_out: usize,
     /// `"service"` of fogu.json (null when absent)
     service: Json,
 }
@@ -193,7 +205,7 @@ pub fn build(args: &[String]) -> i32 {
         return fail("usage: fogu build --compile [entry.fg] [-o <folder>] [--embed <glob>]... [--target <platform>] [--minimal | --full] [--service [--service-name <n>] [--display-name <n>] [--description <t>] [--start-type auto|manual|delayed]]\n       fogu build --lib [entry.fg] [-o <folder>] [--embed <glob>]... [--target <platform>] [--runtime <libfogu_rt>]");
     }
     let started = std::time::Instant::now();
-    let bundle = match collect(entry_arg.as_deref(), &embed) {
+    let bundle = match collect(entry_arg.as_deref(), &embed, &out_dir) {
         Ok(b) => b,
         Err(e) => return fail(&e),
     };
@@ -265,12 +277,19 @@ pub fn build(args: &[String]) -> i32 {
         println!("  {} {}", ui::dim("+"), f);
     }
     if !bundle.assets.is_empty() {
-        let bytes: usize = bundle.assets.values().map(|b| b.len() * 3 / 4).sum();
+        let bytes: usize = bundle.assets.values().map(Vec::len).sum();
         println!(
             "  {} {} embedded file(s) {}",
             ui::dim("+"),
             bundle.assets.len(),
             ui::dim(&format!("({})", ui::human_size(bytes as u64)))
+        );
+    }
+    if bundle.left_out > 0 {
+        println!(
+            "  {} {}",
+            ui::dim("-"),
+            ui::dim(&format!("{} file(s) not needed to run left out (tests, examples, hidden files, \"exclude\")", bundle.left_out))
         );
     }
     if let Some(s) = &service {
@@ -819,7 +838,7 @@ fn library_header(bundle: &Bundle, functions: &[(String, Vec<String>)]) -> Strin
 /// `fogu build --lib`: the program as a shared library for each target.
 fn build_lib(entry_arg: Option<&str>, embed: &[String], targets: &[String], runtime: Option<&Path>, out_dir: &Path) -> i32 {
     let started = std::time::Instant::now();
-    let bundle = match collect(entry_arg, embed) {
+    let bundle = match collect(entry_arg, embed, out_dir) {
         Ok(b) => b,
         Err(e) => return fail(&e),
     };
@@ -904,7 +923,7 @@ fn fail(msg: &str) -> i32 {
 }
 
 /// Finds the entry file and every module it needs.
-fn collect(entry_arg: Option<&str>, extra_embed: &[String]) -> Result<Bundle, String> {
+fn collect(entry_arg: Option<&str>, extra_embed: &[String], out_dir: &Path) -> Result<Bundle, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let root = pkg::find_root(&cwd);
     let manifest = root.as_ref().and_then(|r| Manifest::load(&r.join(MANIFEST)).ok());
@@ -949,8 +968,8 @@ fn collect(entry_arg: Option<&str>, extra_embed: &[String]) -> Result<Bundle, St
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut packages: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut modules: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    // imported data files (`import cfg from "./config.json"`), base64
-    let mut data: BTreeMap<String, String> = BTreeMap::new();
+    // imported data files (`import cfg from "./config.json"`)
+    let mut data: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut queue: VecDeque<(PathBuf, Option<(String, PathBuf)>)> = VecDeque::new();
     queue.push_back((entry_path.clone(), None));
 
@@ -1026,9 +1045,8 @@ fn collect(entry_arg: Option<&str>, extra_embed: &[String]) -> Result<Bundle, St
                     })?),
                 };
                 if !data.contains_key(&vpath) {
-                    use base64::Engine as _;
                     let bytes = std::fs::read(&target).map_err(|e| format!("error reading '{}': {}", target.display(), e))?;
-                    data.insert(vpath, base64::engine::general_purpose::STANDARD.encode(bytes));
+                    data.insert(vpath, bytes);
                 }
                 continue;
             }
@@ -1074,21 +1092,21 @@ fn collect(entry_arg: Option<&str>, extra_embed: &[String]) -> Result<Bundle, St
         .filter_map(|v| v.as_str().map(String::from))
         .collect();
     patterns.extend(extra_embed.iter().cloned());
-    let mut assets = collect_assets(&base, &patterns)?;
+    let skip = EmbedSkip::new(&base, out_dir, &files);
+    let (mut assets, left_out) = collect_assets(&base, &patterns, &skip)?;
     // imported data files: text ones go with the sources (the in-memory file
     // system of a WebAssembly build serves them), the others are assets
-    {
-        use base64::Engine as _;
-        for (vpath, b64) in data {
-            let bytes = base64::engine::general_purpose::STANDARD.decode(&b64).unwrap_or_default();
-            let binary = crate::runtime::module::data_kind(Path::new(&vpath)) == Some(crate::runtime::module::DataKind::Binary);
-            match String::from_utf8(bytes) {
-                Ok(text) if !binary => {
-                    files.insert(vpath, text);
-                }
-                _ => {
-                    assets.insert(vpath, b64);
-                }
+    for (vpath, bytes) in data {
+        let binary = crate::runtime::module::data_kind(Path::new(&vpath)) == Some(crate::runtime::module::DataKind::Binary);
+        match String::from_utf8(bytes) {
+            Ok(text) if !binary => {
+                files.insert(vpath, text);
+            }
+            Ok(text) => {
+                assets.insert(vpath, text.into_bytes());
+            }
+            Err(e) => {
+                assets.insert(vpath, e.into_bytes());
             }
         }
     }
@@ -1102,32 +1120,93 @@ fn collect(entry_arg: Option<&str>, extra_embed: &[String]) -> Result<Bundle, St
         modules,
         dynamic,
         assets,
+        left_out,
         service,
     })
 }
 
+/// Folders an embedded folder or glob never takes: tests, examples, benchmarks,
+/// dependencies and build output — nothing a program reads to run.
+const EMBED_SKIP_DIRS: &[&str] = &["tests", "test", "examples", "example", "bench", "benches", "node_modules", "fogu_modules", "target"];
+
+/// What an embedded folder or glob leaves out (see the module comment).
+struct EmbedSkip {
+    /// fogu.json `"exclude"` of the project
+    excludes: Vec<String>,
+    /// the output folder (`dist/` by default), when it is inside the project
+    out_dir: Option<PathBuf>,
+    /// the sources already in the bundle
+    bundled: HashSet<String>,
+}
+
+impl EmbedSkip {
+    fn new(base: &Path, out_dir: &Path, files: &BTreeMap<String, String>) -> Self {
+        let out = std::env::current_dir().map(|c| c.join(out_dir)).unwrap_or_else(|_| out_dir.to_path_buf());
+        EmbedSkip {
+            excludes: package_excludes(base),
+            out_dir: out.canonicalize().ok().filter(|o| o.starts_with(base)),
+            bundled: files.keys().cloned().collect(),
+        }
+    }
+
+    /// Whether the folder `p` (relative path `rel`) is left out whole.
+    fn dir(&self, p: &Path, rel: &str) -> bool {
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        name.starts_with('.')
+            || EMBED_SKIP_DIRS.contains(&name.as_str())
+            || self.out_dir.as_deref().is_some_and(|o| o == p)
+            || (!rel.is_empty() && excluded(&format!("{}/", rel), &self.excludes))
+    }
+
+    /// Whether the file `rel` (relative to the project, with `/`) is left out.
+    fn file(&self, rel: &str) -> bool {
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        name.starts_with('.')
+            || name.ends_with(".test.fg")
+            || self.bundled.contains(rel)
+            || rel.split('/').rev().skip(1).any(|d| d.starts_with('.') || EMBED_SKIP_DIRS.contains(&d))
+            || excluded(rel, &self.excludes)
+    }
+}
+
 /// Files (any content) matching the embed patterns: a file, a folder (taken
 /// whole) or a glob with `*`, `?` and `**`, relative to the project root.
-fn collect_assets(base: &Path, patterns: &[String]) -> Result<BTreeMap<String, String>, String> {
-    use base64::Engine as _;
-    fn add(base: &Path, p: &Path, out: &mut BTreeMap<String, String>) -> Result<(), String> {
-        if p.is_dir() {
-            let entries = std::fs::read_dir(p).map_err(|e| format!("embed: {}: {}", p.display(), e))?;
-            for ent in entries.flatten() {
-                let name = ent.file_name().to_string_lossy().to_string();
-                if name == ".git" || name == "node_modules" {
-                    continue;
-                }
-                add(base, &ent.path(), out)?;
-            }
-            return Ok(());
-        }
-        let rel = p.strip_prefix(base).map_err(|_| format!("embed: '{}' is outside the project folder", p.display()))?;
-        let data = std::fs::read(p).map_err(|e| format!("embed: {}: {}", p.display(), e))?;
-        out.insert(virtual_path(rel), base64::engine::general_purpose::STANDARD.encode(data));
-        Ok(())
+/// Returns them with the number of files left out (see [`EmbedSkip`]): a file
+/// named exactly is always taken; the contents of folders and the matches of
+/// globs are filtered.
+fn collect_assets(base: &Path, patterns: &[String], skip: &EmbedSkip) -> Result<(BTreeMap<String, Vec<u8>>, usize), String> {
+    struct Walk<'a> {
+        base: &'a Path,
+        skip: &'a EmbedSkip,
+        out: BTreeMap<String, Vec<u8>>,
+        left_out: usize,
     }
-    let mut out = BTreeMap::new();
+    impl Walk<'_> {
+        /// `named`: the path was written as it is (no glob), so it is taken.
+        fn add(&mut self, p: &Path, named: bool) -> Result<(), String> {
+            let rel = virtual_path(p.strip_prefix(self.base).map_err(|_| format!("embed: '{}' is outside the project folder", p.display()))?);
+            if p.is_dir() {
+                if !named && self.skip.dir(p, &rel) {
+                    self.left_out += count_files(p);
+                    return Ok(());
+                }
+                let mut entries: Vec<_> = std::fs::read_dir(p).map_err(|e| format!("embed: {}: {}", p.display(), e))?.flatten().collect();
+                entries.sort_by_key(|e| e.file_name());
+                for ent in entries {
+                    self.add(&ent.path(), false)?;
+                }
+                return Ok(());
+            }
+            if !named && self.skip.file(&rel) {
+                self.left_out += 1;
+                return Ok(());
+            }
+            let data = std::fs::read(p).map_err(|e| format!("embed: {}: {}", p.display(), e))?;
+            self.out.insert(rel, data);
+            Ok(())
+        }
+    }
+    let mut w = Walk { base, skip, out: BTreeMap::new(), left_out: 0 };
     for pat in patterns {
         let full = base.join(pat);
         let matches: Vec<PathBuf> = if pat.contains(['*', '?']) {
@@ -1143,12 +1222,22 @@ fn collect_assets(base: &Path, patterns: &[String]) -> Result<BTreeMap<String, S
         if matches.is_empty() {
             return Err(format!("embed: '{}' matches no file", pat));
         }
+        let glob = pat.contains(['*', '?']);
         for m in matches {
             let m = m.canonicalize().unwrap_or(m);
-            add(base, &m, &mut out)?;
+            // named as it is: taken (a folder still loses its tests, examples,
+            // hidden files… inside it)
+            w.add(&m, !glob)?;
         }
     }
-    Ok(out)
+    Ok((w.out, w.left_out))
+}
+
+/// Files under `dir` (for the count of what was left out).
+fn count_files(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|it| it.flatten().map(|e| if e.path().is_dir() { count_files(&e.path()) } else { 1 }).sum())
+        .unwrap_or(0)
 }
 
 /// `import ... from "spec"` and `export ... from "spec"` specifiers of a
@@ -1268,16 +1357,27 @@ fn write_bundled(bundle: &Bundle, service: Option<&super::service::ServiceSpec>,
     if let Some((start, _)) = find_bundle(&bytes) {
         bytes.truncate(start);
     }
+    // the embedded files follow the JSON as they are: [offset, length] each
+    let mut blob: Vec<u8> = Vec::with_capacity(bundle.assets.values().map(Vec::len).sum());
+    let mut index = serde_json::Map::new();
+    if target != Some("wasm") {
+        for (rel, data) in &bundle.assets {
+            index.insert(rel.clone(), json!([blob.len(), data.len()]));
+            blob.extend_from_slice(data);
+        }
+    }
     let mut payload = json!({
         "name": bundle.name,
         "entry": bundle.entry,
         "files": bundle.files,
-        "assets": bundle.assets,
+        "assets": index,
     });
     if let Some(s) = service {
         payload["service"] = s.to_json();
     }
-    let payload = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+    let mut payload = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+    payload.extend_from_slice(&blob);
+    drop(blob);
     if target == Some("wasm") {
         // WebAssembly: the bundle goes into the module's memory (wasm_embed.rs)
         bytes = super::wasm_embed::embed(&bytes, &payload).map_err(|e| format!("{}: {}", exe.display(), e))?;
@@ -1333,7 +1433,7 @@ pub fn embedded_entry() -> Option<Result<PathBuf, String>> {
     }
     let payload = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
     Some((|| {
-        let j: Json = serde_json::from_slice(payload).map_err(|e| format!("corrupted bundle: {}", e))?;
+        let (j, _) = split_payload(payload)?;
         let entry = j["entry"].as_str().ok_or("corrupted bundle: no entry")?.to_string();
         let files = j["files"].as_object().ok_or("corrupted bundle: no files")?;
         crate::runtime::vfs::install(files.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())));
@@ -1422,9 +1522,36 @@ fn read_tail(exe: &Path) -> Option<Vec<u8>> {
     Some(payload)
 }
 
+/// The JSON of a bundle and the bytes after it (the embedded files).
+fn split_payload(payload: &[u8]) -> Result<(Json, &[u8]), String> {
+    let mut it = serde_json::Deserializer::from_slice(payload).into_iter::<Json>();
+    let j = match it.next() {
+        Some(Ok(j)) => j,
+        Some(Err(e)) => return Err(format!("corrupted bundle: {}", e)),
+        None => return Err("corrupted bundle: empty".into()),
+    };
+    Ok((j, &payload[it.byte_offset()..]))
+}
+
+/// The bytes of an embedded file: `[offset, length]` into `blob`, or base64
+/// (bundles written before 0.8.7).
+#[cfg(not(target_family = "wasm"))]
+fn asset_bytes<'a>(data: &Json, blob: &'a [u8]) -> Option<std::borrow::Cow<'a, [u8]>> {
+    use base64::Engine as _;
+    match data {
+        Json::Array(a) => {
+            let at = a.first()?.as_u64()? as usize;
+            let len = a.get(1)?.as_u64()? as usize;
+            blob.get(at..at.checked_add(len)?).map(std::borrow::Cow::Borrowed)
+        }
+        Json::String(s) => base64::engine::general_purpose::STANDARD.decode(s).ok().map(std::borrow::Cow::Owned),
+        _ => None,
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn extract(payload: &[u8], memory: bool) -> Result<Embedded, String> {
-    let j: Json = serde_json::from_slice(payload).map_err(|e| format!("corrupted bundle: {}", e))?;
+    let (j, blob) = split_payload(payload)?;
     let entry = j["entry"].as_str().ok_or("corrupted bundle: no entry")?.to_string();
     let service = super::service::ServiceSpec::from_json(&j["service"], j["name"].as_str().unwrap_or("app"))
         .map_err(|e| format!("corrupted bundle: {}", e))?;
@@ -1449,11 +1576,9 @@ fn extract(payload: &[u8], memory: bool) -> Result<Embedded, String> {
         }
         // sources embedded with --embed (modules loaded at run time, e.g. workers)
         if let Some(assets) = j["assets"].as_object() {
-            use base64::Engine as _;
             for (rel, data) in assets {
                 if kept_in_memory(rel) && !rel.split('/').any(|c| c == ".." || c.is_empty()) {
-                    let decoded = base64::engine::general_purpose::STANDARD.decode(data.as_str().unwrap_or_default());
-                    if let Some(text) = decoded.ok().and_then(|b| String::from_utf8(b).ok()) {
+                    if let Some(text) = asset_bytes(data, blob).and_then(|b| String::from_utf8(b.into_owned()).ok()) {
                         kept.push((rel.clone(), text));
                     }
                 }
@@ -1477,7 +1602,6 @@ fn extract(payload: &[u8], memory: bool) -> Result<Embedded, String> {
                 .map_err(|e| format!("{}: {}", p.display(), e))?;
         }
         if let Some(assets) = j["assets"].as_object() {
-            use base64::Engine as _;
             for (rel, data) in assets {
                 if rel.split('/').any(|c| c == ".." || c.is_empty()) {
                     return Err(format!("corrupted bundle: invalid path '{}'", rel));
@@ -1485,14 +1609,12 @@ fn extract(payload: &[u8], memory: bool) -> Result<Embedded, String> {
                 if memory && kept_in_memory(rel) {
                     continue;
                 }
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(data.as_str().unwrap_or_default())
-                    .map_err(|_| format!("corrupted bundle: bad data for '{}'", rel))?;
+                let bytes = asset_bytes(data, blob).ok_or_else(|| format!("corrupted bundle: bad data for '{}'", rel))?;
                 let p = dir.join(rel);
                 if let Some(parent) = p.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| format!("{}: {}", parent.display(), e))?;
                 }
-                std::fs::write(&p, bytes).map_err(|e| format!("{}: {}", p.display(), e))?;
+                std::fs::write(&p, &*bytes).map_err(|e| format!("{}: {}", p.display(), e))?;
             }
         }
         std::fs::write(&done, b"").map_err(|e| e.to_string())?;
@@ -1526,6 +1648,41 @@ mod tests {
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(MAGIC);
         assert_eq!(find_bundle(&bytes), Some((10, 2)));
+    }
+
+    #[test]
+    fn embedded_files_follow_the_json_raw() {
+        let mut payload = serde_json::to_vec(&json!({ "entry": "main.fg", "files": {}, "assets": { "a.bin": [0, 3], "b.txt": [3, 2] } })).unwrap();
+        payload.extend_from_slice(b"\x00\xffzok");
+        let (j, blob) = split_payload(&payload).unwrap();
+        assert_eq!(&*asset_bytes(&j["assets"]["a.bin"], blob).unwrap(), b"\x00\xffz");
+        assert_eq!(&*asset_bytes(&j["assets"]["b.txt"], blob).unwrap(), b"ok");
+        assert!(asset_bytes(&json!([4, 9]), blob).is_none());
+        // a bundle of an earlier version: base64 in the JSON
+        assert_eq!(&*asset_bytes(&json!("b2s="), b"").unwrap(), b"ok");
+    }
+
+    #[test]
+    fn embedding_leaves_out_what_does_not_run() {
+        let dir = std::env::temp_dir().join(format!("fogu-embed-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for f in ["web/index.html", "web/app.test.fg", "web/tests/t.fg", "web/examples/e.fg", "web/.env", "web/.git/HEAD", "web/lib.fg", "web/node_modules/x.js", "web/notes.tmp"] {
+            let p = dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "x").unwrap();
+        }
+        std::fs::write(dir.join("fogu.json"), r#"{"exclude": ["*.tmp"]}"#).unwrap();
+        let base = dir.canonicalize().unwrap();
+        let mut files = BTreeMap::new();
+        files.insert("web/lib.fg".to_string(), String::new());
+        let skip = EmbedSkip::new(&base, Path::new("dist"), &files);
+        let (assets, left_out) = collect_assets(&base, &["web".to_string()], &skip).unwrap();
+        assert_eq!(assets.keys().collect::<Vec<_>>(), ["web/index.html"]);
+        assert_eq!(left_out, 8);
+        // a file named as it is is always taken
+        let (assets, _) = collect_assets(&base, &["web/app.test.fg".to_string()], &skip).unwrap();
+        assert_eq!(assets.keys().collect::<Vec<_>>(), ["web/app.test.fg"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

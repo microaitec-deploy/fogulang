@@ -13,6 +13,10 @@
 #     under the names other tools and scripts look for;
 #   - fogu-amd64.deb, fogu-arm64.deb, fogu-armhf.deb: Debian/Ubuntu/Raspberry Pi
 #     OS packages (/usr/bin/fogu);
+#   - fogu-core, fogu-<platform>-core, fogu-core.exe, fogu-windows-x86-core.exe:
+#     the "core" runtime of each platform (no optional standard library area:
+#     `--no-default-features`), which `fogu build --compile` downloads for a
+#     program that imports none of them — a third of the full executable;
 #   - fogu-src.tar.gz: the sources (one folder, fogu-<version>/);
 #   - fogu-vscode.vsix: the VS Code extension (editors/vscode);
 #   - SHA256SUMS.
@@ -162,6 +166,17 @@ jobs:
             fi
           fi
 
+      - name: Build the core runtime
+        if: matrix.name != 'wasm'
+        shell: bash
+        run: |
+          # its own target folder: other features, so other builds of the crates
+          if [ "${{ matrix.zig }}" = true ]; then
+            cargo zigbuild --release --locked -p fogu --no-default-features --features vendored-openssl --target ${{ matrix.target }}.2.17 --target-dir target-core
+          else
+            cargo build --release --locked -p fogu --no-default-features --target ${{ matrix.target }} --target-dir target-core
+          fi
+
       - name: Collect
         shell: bash
         run: |
@@ -169,6 +184,12 @@ jobs:
           d=target/${{ matrix.target }}/release
           cp "$d/${{ matrix.exe }}" "out/${{ matrix.out_exe }}"
           if [ -n "${{ matrix.lib }}" ]; then cp "$d/${{ matrix.lib }}" "out/${{ matrix.out_lib }}"; fi
+          if [ "${{ matrix.name }}" != wasm ]; then
+            # fogu → fogu-core, fogu-linux-arm64 → fogu-linux-arm64-core, fogu.exe → fogu-core.exe
+            out="${{ matrix.out_exe }}"
+            case "$out" in *.exe) core="${out%.exe}-core.exe" ;; *) core="$out-core" ;; esac
+            cp "target-core/${{ matrix.target }}/release/${{ matrix.exe }}" "out/$core"
+          fi
           ls -l out
           if [ "${{ matrix.zig }}" = true ]; then
             # the newest glibc symbol must be 2.17 or older
@@ -195,6 +216,10 @@ jobs:
           got=$($run check.fg | tr -d '\r')
           echo "$got"
           if [ "$got" != "42 nil" ]; then echo "unexpected output"; exit 1; fi
+          out="${{ matrix.out_exe }}"
+          case "$out" in *.exe) core="out/${out%.exe}-core.exe" ;; *) core="out/$out-core" ;; esac
+          got=$(${run%$exe}$core check.fg | tr -d '\r')
+          if [ "$got" != "42 nil" ]; then echo "the core runtime: unexpected output: $got"; exit 1; fi
           ver=$($run --version | tr -d '\r' | awk '{print $NF}')
           want=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
           if [ "$ver" != "$want" ]; then echo "version $ver, Cargo.toml says $want"; exit 1; fi

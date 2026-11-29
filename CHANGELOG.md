@@ -6,6 +6,20 @@ be incompatible changes (spec §75).
 
 ## [Unreleased]
 
+### Changed
+
+- `fogu build --compile`: embedded files follow the bundle's JSON as raw bytes instead of base64
+  (an embedded file costs its own size, and is no longer decoded at start). Executables built by
+  earlier versions are still read.
+- `fogu build --compile`: an embedded folder or glob leaves out what a program does not need to
+  run — tests (`*.test.fg`, `tests/`, `test/`), examples, benchmarks, hidden files (`.git`,
+  `.env`…), `node_modules`, `fogu_modules`, `target`, the output folder, the sources already
+  bundled and fogu.json `"exclude"`. A file named exactly is always embedded. The build prints how
+  many files were left out.
+- Releases ship a "core" runtime per platform (`fogu-core`, `fogu-<platform>-core`,
+  `fogu-core.exe`: no optional standard library area), which `fogu build --compile` downloads for
+  a program that imports none of them — about a third of the full executable.
+
 ## [0.8.6] - 2026-11-27
 
 Socket.IO across several servers and across lost connections, and the limits the FoguOne (an IoT
