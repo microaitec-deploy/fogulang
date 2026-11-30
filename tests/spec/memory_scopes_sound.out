@@ -1,0 +1,7 @@
+Node([[a,1,],[k,Node(nil),],])
+[[[[[~,~,~,],1,p,],1,p,],1,p,],1,p,]
+{got:[{got:[{got:~,id:~,},],id:1,},],id:1,}
+{got:[1,2,],id:2,}
+{got:Node(nil),id:3,} 3
+{got:{a:1,b:2,},id:4,}
+{got:{tag:d,},id:5,}

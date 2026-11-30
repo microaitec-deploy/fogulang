@@ -16,6 +16,10 @@ bytecode VM):
 | `channel_waiters` | 20 000 tasks blocked on one channel at once (senders, receivers, `select`): wake-ups stay linear |
 | `closures_local` | 200 000 calls of a handler with local helpers and closures kept in its scope: memory stays flat |
 
+`scopes_diff.py` is apart: a differential test of scope-end emptying (random programs, the same
+output with `FOGU_SCOPES=load` and `FOGU_SCOPES=0`), to run after any change to `runtime/escape.rs`:
+`python3 tests/stress/scopes_diff.py target/release/fogu 1 2000`.
+
 ```bash
 target/release/fogu tests/stress/run.fg          # all of them
 target/release/fogu tests/stress/run.fg tasks    # the ones whose name has "tasks"

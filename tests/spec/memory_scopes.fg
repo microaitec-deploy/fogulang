@@ -1,0 +1,194 @@
+// Containers a function keeps to itself are emptied when their scope ends
+// (docs/architecture/memory-scopes.md, phase 2). Every answer below must be
+// the same with FOGU_SCOPES=0, which leaves everything to reference counting:
+// tests/cli.rs runs this file both ways.
+import json from "fogu:json"
+import sync from "fogu:sync"
+
+struct Node {
+    value = 0
+    prev = nil
+    next = nil
+}
+
+// rows made in a loop, kept by a list of the function, each linked back to its page
+fn render(items) {
+    const page = { title: "items", total: 0 }
+    const rows = []
+    for item in items {
+        const row = { name: item, page: page }
+        rows.push(row)
+        row.page.total += 1
+    }
+    page.rows = rows
+    return `${page.title}: ${page.total} (${rows.map((r) => r.name.upper()).join(",")})`
+}
+print(render(["a", "b", "c"]))
+
+// a doubly linked list of structs, walked both ways
+fn chain(n) {
+    const first = new Node()
+    first.value = 1
+    let last = first
+    for i in 2..n + 1 {
+        const node = new Node()
+        node.value = i
+        node.prev = last
+        last.next = node
+        last = node
+    }
+    let forward = 0
+    let cur = first
+    while cur != nil { forward += cur.value; cur = cur.next }
+    let backward = ""
+    cur = last
+    while cur != nil { backward += str(cur.value); cur = cur.prev }
+    return forward, backward
+}
+print(chain(5))
+
+// a graph under computed keys, with edges both ways
+fn graph(names) {
+    const nodes = {}
+    for name in names { nodes[name] = { name: name, edges: [] } }
+    for i in 0..names.len() - 1 {
+        const a = nodes[names[i]]
+        const b = nodes[names[i + 1]]
+        a.edges.push(b)
+        b.edges.push(a)
+    }
+    let degree = 0
+    for name, node in nodes { degree += node.edges.len() }
+    return degree, nodes.keys()
+}
+print(graph(["x", "y", "z"]))
+
+// a pair made and let go at every turn of a loop
+fn pairs(n) {
+    let sum = 0
+    for i in 0..n {
+        const a = { n: i }
+        const b = { n: i * 2, peer: a }
+        a.peer = b
+        sum += a.peer.n + b.peer.n
+    }
+    return sum
+}
+print(pairs(100))
+
+// the ways out: an early return, an error through `?`, a defer
+fn half(x: int): (int, error) {
+    if x % 2 != 0 { return 0, error("odd") }
+    return x / 2, nil
+}
+fn ways(x: int): (str, error) {
+    const box = { x: x }
+    const lid = { box: box }
+    box.lid = lid
+    defer print("  leaving ways", x)
+    if x == 0 { return "zero", nil }
+    const h = half(lid.box.x)?
+    return `half ${h}`, nil
+}
+print(ways(0))
+print(ways(8))
+print(ways(7))
+
+// what is read out of such a container and returned is whole
+fn inside(shared) {
+    const holder = { shared: shared, own: { label: "mine", list: [1, 2, 3] } }
+    const back = { holder: holder }
+    holder.back = back
+    return holder.own                            // not a local: a value of its own
+}
+const kept = [10, 20]
+const own = inside(kept)
+print(own, kept)
+fn foreign(shared) {
+    const holder = { shared: shared }
+    const back = { holder: holder }
+    holder.back = back
+    shared.push(30)
+    return shared.len()
+}
+print(foreign(kept), kept)                       // the caller's list is the caller's
+
+// what does leave is left alone: returned, captured, stored outside, sent
+fn returned() {
+    const a = { n: 1 }
+    const b = { a: a }
+    a.b = b
+    return a
+}
+print(returned().b.a.n)
+fn captured() {
+    const a = { n: 2 }
+    const b = { a: a }
+    a.b = b
+    return () => a.b.a.n
+}
+print(captured()())
+const registry = []
+fn stored() {
+    const a = { n: 3 }
+    const b = { a: a }
+    a.b = b
+    registry.push(b)
+}
+stored()
+print(registry[0].a.b.a.n)
+fn sent(out) {
+    const a = { n: 4 }
+    const b = { a: a }
+    a.b = b
+    out <- a
+}
+const pipe = chan(1)
+sent(pipe)
+print((<-pipe).b.a.n)
+
+// natives that only read, a helper with structures of its own, tasks
+fn helper(n) {
+    const up = { n: n }
+    const down = { up: up }
+    up.down = down
+    return down.up.n * 2
+}
+fn report(n) {
+    const data = { n: n, parts: [] }
+    const meta = { data: data }
+    data.meta = meta
+    for i in 0..3 { data.parts.push(helper(i)) }
+    print(" ", len(data.parts), json.stringify(data.parts), typeof(meta))
+    return data.parts.reduce((a, b) => a + b, 0)
+}
+print(report(1))
+const wg = sync.WaitGroup()
+let done = 0
+fn task(id) {
+    defer wg.done()
+    const mine = { id: id }
+    const link = { mine: mine }
+    mine.link = link
+    done += link.mine.id
+}
+for id in 1..5 {
+    wg.add(1)
+    fg task(id)
+}
+wg.wait()
+print(done)
+
+// the value of an if branch lives on around it
+fn choose(flag) {
+    const picked = if flag {
+        const a = { name: "a" }
+        const b = { a: a }
+        a.b = b
+        a
+    } else {
+        { name: "none" }
+    }
+    return picked.name
+}
+print(choose(true), choose(false))

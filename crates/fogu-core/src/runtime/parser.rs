@@ -663,11 +663,18 @@ impl Parser {
         self.expect(Token::Eq, "expected '=' after the variable name")?;
         let init = self.parse_expr()?;
         self.consume_semicolon();
+        // a container made here may be one to empty at the end of its scope:
+        // undecided until the escape analysis runs (`escape::loaded`)
+        let scoped = match &init {
+            Expr::List(_) | Expr::Map(_) | Expr::New { .. } => super::escape::UNDECIDED,
+            _ => 0,
+        };
         Ok(Stmt::Let {
             name,
             mutable,
             init,
             ty,
+            scoped: std::cell::Cell::new(scoped),
         })
     }
 
@@ -1216,6 +1223,7 @@ impl Parser {
                         mutable,
                         init,
                         ty,
+                        ..
                     } => ExportKind::Let {
                         name,
                         mutable,

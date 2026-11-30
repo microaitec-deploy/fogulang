@@ -23,6 +23,18 @@ made in the same path, with an A/A control: every `bench/` program within the no
   function is an error before the program runs. It is a contextual word: `defer(x)` and `const defer = 1` still
   work. A function without `defer` pays nothing (the parser wraps only bodies that have one); functions with
   `defer` run on the tree-walker (the JIT and the VM leave them).
+- **Local data cycles are freed** (`docs/architecture/memory-scopes.md`, phase 2). A container a function makes
+  and keeps to itself, when something of the function was stored in it — a page and its rows that point back at
+  it, a doubly linked list, a graph — is emptied when its scope ends, so reference counting frees the cycle: no
+  collector, no pause, nothing scanned. 200,000 calls of such a handler end with 12 MB instead of 349 MB
+  (`bench/cycles.fg`) and run 1.05–1.25× faster; every other `bench/` program is within the noise of the build
+  without it. The escape analysis that proves it (`fogu check --escape` shows
+  `[emptied at the end of its scope]`) runs once a program has run for 100× what the analysis costs, so starting
+  a program costs what it did (a 4,000-line file: 11.1 ms, as before). Everything else is allocated, counted and
+  freed as before, and a program without such structures runs exactly as it did. `FOGU_SCOPES=0` turns it off;
+  `FOGU_SCOPES=load` analyzes when a file is loaded. Limits: a container whose elements go to a callback
+  (`rows.map(f)`), handed to another function, or stored through a loop variable is not proved local and is left
+  to reference counting — the rule "break cycles in long-lived data" stays.
 - **The conditional operator** `c ? a : b` (right-associative), the same value as `if c { a } else { b }`. A `?`
   followed on its line by `expr : expr` is the conditional; any other `?` keeps propagating errors (`f()?`,
   `f()? ? a : b`).
@@ -84,6 +96,10 @@ made in the same path, with an A/A control: every `bench/` program within the no
 
 ### Changed
 
+- `fogu check --escape` is stricter in three places a differential test found (`tests/stress/scopes_diff.py`:
+  random programs, the same output with and without emptying): a map that may hold a function under a method's
+  name (`m[key] = v`, then `m.entries()`), a list stored in itself and given to a callback, and a store through a
+  name that may be a value from outside (`let a = if c { p } else { mine }`). Containers they reach are now shared.
 - Examples, tests, the guide, the reference and the site's tour use `const v, err = f()`, `defer` and `c ? a : b`
   where they read better (`tests/spec/tuples.fg` keeps the bracket form, which stays valid; the published
   libraries keep it too, so they run on released versions).

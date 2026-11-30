@@ -842,10 +842,12 @@ executables (`build --compile`) and shared libraries (`build --lib`).
 **Known gaps:**
 
 - **Memory:** values are reference counted, without a cycle collector. A scope and
-  the closures stored in it are freed when nothing else holds them, but a plain data
-  cycle — a list that contains itself, two structs or maps that point at each other —
-  is never freed: in a long-running program, break such cycles (set a field to
-  `nil`) when they are no longer needed.
+  the closures stored in it are freed when nothing else holds them, and so is a data
+  cycle among containers a function makes and keeps to itself (a page and its rows
+  pointing back at it: emptied when the function ends). Any other data cycle — a list
+  that contains itself, structs or maps that point at each other and are returned,
+  stored or passed on — is never freed: in a long-running program, break such cycles
+  (set a field to `nil`) when they are no longer needed.
 - **Destructuring:** `const a, b = xs` splits a tuple or a list written in the
   declaration; any other list is one value (`a` is the list, `b` is `nil`). Index
   the list instead; `fogu check` warns (W0005).

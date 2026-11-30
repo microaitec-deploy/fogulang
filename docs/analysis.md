@@ -686,6 +686,16 @@ method until called (making the access fail needs every native type's `methods()
   refuses a `return`, `break`, `continue` or `defer` that would leave the branch.
 - **`const v, err = f()`**: one more form of `parse_let`, the same `Stmt::LetList`.
 
+- **Local cycles emptied at scope end** (memory-scopes phase 2; the one part of the `memory-scopes` branch that
+  went to `main`). `escape::mark` sets `Stmt::Let::scoped`; `exec_let` notes a `Weak` in the scope
+  (`Environment::note_scoped`), and `release` / `reset` / `Drop` empty what was noted. The analysis is deferred
+  (`escape::loaded` keeps the files, `escape::undecided` runs it after the program has run 4 µs per source byte),
+  because at load it added 40% to a 4,000-line file. Differential test (`tests/stress/scopes_diff.py`,
+  2026-11-30): seeds 1–400, 5001–6500 found 7 differing programs — three unsound rules of the phase-1 analysis
+  (hidden map method, self-containing list with a callback, store through a possibly-foreign name), fixed and
+  pinned in `escape.rs` tests and `tests/spec/memory_scopes_sound.fg`; after the fixes seeds 1–1200, 5001–6500,
+  10001–13000 and 20001–24000 (9,700 programs, ~116,000 functions): 0 differ.
+
 Known limits: functions with `defer` are not compiled by the JIT or the VM; Go's `recover` and named
 results changed by a deferred call do not exist.
 

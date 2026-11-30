@@ -285,6 +285,7 @@ impl ModuleCache {
             .parse_program()
             .map_err(|e| format!("{}: {}", display_path(canonical), e))?;
         super::fnsrc::register(canonical, parser.take_fn_spans());
+        let program = super::escape::loaded(program, source.len());
         super::resolver::check(&program, &interp.builtin_names())
             .map_err(|e| format!("{}: {}", display_path(canonical), e))?;
 

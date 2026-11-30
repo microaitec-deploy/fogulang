@@ -2613,7 +2613,8 @@ impl<'a, 'f> Gen<'a, 'f> {
                 self.b.def_var(self.line_var, l);
                 Ok(())
             }
-            Stmt::Let { name, mutable, init, ty } => {
+            Stmt::Let { scoped, .. } if matches!(scoped.get(), 1 | 2) => return bail("a container emptied at the end of its scope"),
+            Stmt::Let { name, mutable, init, ty, .. } => {
                 let (mut v, mut t) = self.expr(init)?;
                 if let Some(ty) = ty {
                     // an int under a float annotation is that float (`interpreter::as_annotated`)

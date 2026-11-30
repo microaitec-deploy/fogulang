@@ -452,9 +452,12 @@ while true { time.delay(100ms) }</script>
       <p>Values are reference counted: a value is freed the moment its last reference goes, with no collector, no pauses
       and no memory held for later. Strings are 16 bytes (up to 15 bytes inline, copy-on-write beyond), a
       <code>list&lt;u8&gt;</code> … <code>list&lt;f64&gt;</code> stores the numbers themselves, and a struct instance is one vector
-      sharing its type's layout. The one rule this asks of a program: a value that refers to itself is not freed. The
-      common case — a closure kept in the scope it captures — is detected and freed; the rest is documented in
-      <code>docs/architecture/closure-cycles.md</code>.</p>
+      sharing its type's layout. The one rule this asks of a program: a value that refers to itself is not freed. Two
+      common cases are handled: a closure kept in the scope it captures is detected and freed
+      (<code>docs/architecture/closure-cycles.md</code>), and containers a function makes, links together and keeps to
+      itself — a page and its rows pointing back at it — are emptied when the function ends, so they are freed too
+      (<code>docs/architecture/memory-scopes.md</code>; <code>fogu check --escape</code> shows which). Cycles in data that is
+      returned, stored or passed on are yours to break (set a field to <code>nil</code>).</p>
 
       <h3 class="mt-8 text-xl font-semibold">Concurrency and parallelism</h3>
       <p><code>fg</code> starts a light task on the thread that runs it; tasks switch only where they wait (a channel, a
@@ -581,6 +584,11 @@ print(typeof(bytes("hi")))  // buffer  — mutable bytes: b[0], b.hex(), b.readU
       an MCP server may answer with one, and <code>mcp.notifications()</code> gives a server's notifications — the progress of a
       call — as one. <a class="underline" href="#mod-cron">fogu:cron</a> jobs <code>stop()</code>, <code>start()</code>,
       <code>restart()</code> and <code>reset()</code>, one by one or all, and a <code>tick()</code> with nothing due looks at no job.</p>
+
+      <p class="mt-4">Memory, still without a collector: containers a function makes, links to each other and keeps to itself — a
+      page and its rows pointing back at it — are now emptied when the function ends, so that cycle is freed
+      (200,000 calls of such a handler: 12 MB instead of 349 MB). See <a class="underline" href="#architecture">Runtime architecture</a>;
+      <code>fogu check --escape</code> shows which containers it applies to.</p>
 
       <p class="mt-4">Tools: <code>fogu doc</code> writes Markdown of what files export; <code>fogu audit</code> checks every package of
       <code>fogu.lock</code> (installed, unchanged, its license); <code>fogu check --escape</code> lists, per function, the lists,

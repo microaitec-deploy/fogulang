@@ -267,7 +267,13 @@ impl Compiler {
                     self.emit(Op::Line(*n));
                 }
             }
-            Stmt::Let { name, mutable, init, ty } => {
+            // bytecode does not empty containers: a function with one to empty
+            // stays on the tree-walker, so the answer is needed now
+            Stmt::Let { scoped, .. } if scoped.get() == super::super::super::escape::UNDECIDED && super::super::super::escape::decide(scoped, true) != 0 => {
+                return bail("a container emptied at the end of its scope")
+            }
+            Stmt::Let { scoped, .. } if matches!(scoped.get(), 1 | 2) => return bail("a container emptied at the end of its scope"),
+            Stmt::Let { name, mutable, init, ty, .. } => {
                 // the initializer does not see the new name
                 let r = self.alloc()?;
                 self.into(init, r)?;

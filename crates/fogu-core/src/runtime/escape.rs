@@ -30,6 +30,8 @@
 //! the last pass knew every store of that pass).
 
 use super::ast::*;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// What a candidate is.
@@ -68,6 +70,10 @@ pub struct Local {
     /// A scoped local that outlives the scope it is declared in: the local of
     /// the outer scope that keeps it (it lives until that scope ends).
     pub kept_by: Option<String>,
+    /// Phase 2: a scoped local that can be part of a cycle (something of the
+    /// function was stored in it or in a value that holds it): the runtime
+    /// empties it when its scope ends. The others need nothing.
+    pub emptied: bool,
 }
 
 /// The candidates of one function (`<module>` is the top level of the file).
@@ -107,6 +113,161 @@ const COMPARING: &[&str] = &["contains", "index_of"];
 
 /// Analyzes a parsed file.
 pub fn analyze(program: &[Stmt]) -> Vec<Function> {
+    settled(program).report()
+}
+
+/// `Stmt::Let::scoped` of a container literal the analysis has not seen yet.
+pub const UNDECIDED: u8 = 3;
+
+/// When programs get their marks (phase 2).
+#[derive(Clone, Copy, PartialEq)]
+enum When {
+    /// `FOGU_SCOPES=0`: never; the runtime is what it was without this
+    Never,
+    /// `FOGU_SCOPES=load`: when a file is loaded (what the tests use: every
+    /// run is the same)
+    Load,
+    /// the default: once the program has run for long enough that the
+    /// analysis is under 1% of it, so starting a program costs nothing
+    Later,
+}
+
+fn when() -> When {
+    static WHEN: std::sync::OnceLock<When> = std::sync::OnceLock::new();
+    *WHEN.get_or_init(|| match std::env::var("FOGU_SCOPES").as_deref() {
+        Ok("0") => When::Never,
+        Ok("load") => When::Load,
+        _ => When::Later,
+    })
+}
+
+/// What the analysis costs for a byte of source, with a wide margin (measured:
+/// ~40 ns), times 100: the nanoseconds a program must have run for each byte
+/// of its files before they are analyzed.
+const RUN_PER_BYTE: u128 = 4_000;
+
+/// The files of this thread's program that wait for their marks.
+#[derive(Default)]
+struct Waiting {
+    programs: Vec<Rc<Vec<Stmt>>>,
+    bytes: u128,
+    since: Option<std::time::Instant>,
+    /// undecided declarations that ran
+    seen: u32,
+    /// the files were analyzed: one loaded from now on is analyzed at once
+    done: bool,
+}
+
+thread_local! {
+    static WAITING: RefCell<Waiting> = RefCell::new(Waiting::default());
+}
+
+/// A file was parsed (`bytes` of source): it is marked now or kept to be
+/// marked later, as [`When`] says. The program is returned shared, so that
+/// the marks reach the functions made from it.
+pub fn loaded(program: Vec<Stmt>, bytes: usize) -> Rc<Vec<Stmt>> {
+    let program = Rc::new(program);
+    match when() {
+        When::Never => {}
+        When::Load => {
+            mark(&program);
+        }
+        When::Later => {
+            let now = WAITING.with(|w| {
+                let mut w = w.borrow_mut();
+                if w.done {
+                    return true;
+                }
+                w.programs.push(Rc::clone(&program));
+                w.bytes += bytes as u128;
+                w.since.get_or_insert_with(std::time::Instant::now);
+                false
+            });
+            if now {
+                mark(&program);
+            }
+        }
+    }
+    program
+}
+
+/// An undecided declaration ran. Once the program has run for long enough,
+/// its files are analyzed here and every declaration gets its mark; until
+/// then, and for code that was never given to [`loaded`], the answer is 0
+/// (nothing is emptied, which is always correct). Returns the mark of `cell`.
+#[cold]
+#[inline(never)]
+pub fn undecided(cell: &Cell<u8>) -> u8 {
+    decide(cell, false)
+}
+
+/// The mark of an undecided declaration, analyzing the waiting files now
+/// (`now`: the bytecode compiler, which must know before it compiles the
+/// function) or when the program has run for long enough.
+pub fn decide(cell: &Cell<u8>, now: bool) -> u8 {
+    let programs = WAITING.with(|w| {
+        let mut w = w.borrow_mut();
+        if !w.done {
+            if w.programs.is_empty() {
+                // nothing waits (FOGU_SCOPES=0 or load, or a thread whose
+                // code was not registered): nothing will be decided later
+                w.done = true;
+            } else {
+                w.seen = w.seen.wrapping_add(1);
+                // the clock is read once in 256 declarations
+                let early = w.seen & 255 != 0 || w.since.is_some_and(|t| t.elapsed().as_nanos() < w.bytes * RUN_PER_BYTE);
+                if early && !now {
+                    return None;
+                }
+                w.done = true;
+            }
+        }
+        Some(std::mem::take(&mut w.programs))
+    });
+    let Some(programs) = programs else { return 0 };
+    for p in &programs {
+        mark(p);
+    }
+    if cell.get() == UNDECIDED {
+        // not a declaration of a file that was analyzed
+        cell.set(0);
+    }
+    cell.get()
+}
+
+/// The process ends without freeing the program (`runtime::last_run`): the
+/// files still waiting are not freed either.
+pub fn forget() {
+    WAITING.with(|w| std::mem::forget(std::mem::take(&mut w.borrow_mut().programs)));
+}
+
+/// Phase 2: marks the declarations (`Stmt::Let::scoped`) whose container is
+/// scoped **and** can be part of a cycle — something of the function was
+/// stored in it, or in a value that holds it. Those are emptied when their
+/// scope ends (1) or, when an outer scope of the function keeps them, when the
+/// function ends (2). A container nothing was stored in is freed by reference
+/// counting alone and is left unmarked: it costs nothing. Returns how many
+/// declarations were marked.
+pub fn mark(program: &[Stmt]) -> usize {
+    let mut a = settled(program);
+    let mut n = 0;
+    for i in 0..a.cands.len() {
+        let r = a.find(i as u32) as usize;
+        let class = &a.classes[r];
+        let c = &a.cands[i];
+        let Some(mark) = c.mark else { continue };
+        mark.set(0);
+        if c.escape.is_some() || !(class.elems || class.computed || !class.fields.is_empty()) {
+            continue;
+        }
+        mark.set(if class.shallow < c.depth { 2 } else { 1 });
+        n += 1;
+    }
+    n
+}
+
+/// The analysis at its fixed point.
+fn settled(program: &[Stmt]) -> An<'_> {
     let mut seed: Vec<Inner> = Vec::new();
     // each pass can only find more; a file this does not settle on (it
     // always does: the facts are finite) is answered with everything a read
@@ -115,11 +276,11 @@ pub fn analyze(program: &[Stmt]) -> Vec<Function> {
         let mut a = pass(program, std::mem::take(&mut seed), round == 31);
         let found = a.inner_flags();
         if found == a.seed || round == 31 {
-            return a.report();
+            return a;
         }
         seed = found;
     }
-    Vec::new()
+    pass(program, Vec::new(), true)
 }
 
 /// Where the containers of a function were stored inside a class: as an
@@ -148,10 +309,12 @@ fn pass<'a>(program: &'a [Stmt], seed: Vec<Inner<'a>>, pessimistic: bool) -> An<
     a
 }
 
-struct Cand {
+struct Cand<'a> {
     name: String,
     line: u32,
     kind: Kind,
+    /// the declaration's mark (`Stmt::Let::scoped`), for [`mark`]
+    mark: Option<&'a std::cell::Cell<u8>>,
     func: usize,
     /// the scope it is declared in
     depth: u32,
@@ -199,6 +362,13 @@ struct Var<'a> {
     captured: bool,
     /// `import x from "fogu:…"`
     module: Option<&'a str>,
+    /// it may name a value this function did not make (a parameter, something
+    /// read or returned, a choice between values): what is stored through it
+    /// may land outside the function
+    foreign: bool,
+    /// the function's containers stored through it while it named only
+    /// containers of the function (they leave if it is assigned a foreign value)
+    stored: Vec<u32>,
 }
 
 struct FnRec {
@@ -209,7 +379,7 @@ struct FnRec {
 #[derive(Default)]
 struct An<'a> {
     classes: Vec<Class<'a>>,
-    cands: Vec<Cand>,
+    cands: Vec<Cand<'a>>,
     vars: Vec<Var<'a>>,
     /// the variables of each name, innermost last (indexes into `vars`)
     by_name: HashMap<&'a str, Vec<u32>>,
@@ -306,7 +476,8 @@ impl<'a> An<'a> {
     /// (the analysis does not follow the order statements run in).
     fn settle(&mut self, root: u32) {
         let c = &self.classes[root as usize];
-        let why = if c.callback && c.members.len() > 1 {
+        // (a container stored in itself is alone in its class, and still reaches the function)
+        let why = if c.callback && (c.members.len() > 1 || c.elems || c.computed || !c.fields.is_empty()) {
             "a local stored in it reaches the function given to one of its methods"
         } else if c.compared && c.has_struct {
             "compared with '==', which runs the struct's 'equals' method"
@@ -389,13 +560,13 @@ impl<'a> An<'a> {
 
     fn declare(&mut self, name: &'a str, class: Option<u32>) -> usize {
         let depth = self.depth();
-        self.vars.push(Var { name, class, cand: None, depth, captured: false, module: None });
+        self.vars.push(Var { name, class, cand: None, depth, captured: false, module: None, foreign: true, stored: Vec::new() });
         self.by_name.entry(name).or_default().push(self.vars.len() as u32 - 1);
         self.vars.len() - 1
     }
 
     /// A new candidate, declared by `name` in the current scope.
-    fn candidate(&mut self, name: &'a str, kind: Kind) -> u32 {
+    fn candidate(&mut self, name: &'a str, kind: Kind, mark: Option<&'a std::cell::Cell<u8>>) -> u32 {
         let id = self.classes.len() as u32;
         let depth = self.depth();
         self.classes.push(Class {
@@ -404,7 +575,7 @@ impl<'a> An<'a> {
             shallow: depth,
             owner: name,
             members: vec![id],
-            has_struct: kind == Kind::Struct,
+            has_struct: false,
             elems: self.seed.get(id as usize).is_some_and(|s| s.0),
             computed: self.seed.get(id as usize).is_some_and(|s| s.1),
             fields: self.seed.get(id as usize).map(|s| s.2.clone()).unwrap_or_default(),
@@ -413,9 +584,10 @@ impl<'a> An<'a> {
             hides: false,
             took_args: false,
         });
-        self.cands.push(Cand { name: name.to_string(), line: self.line, kind, func: self.cur_fn, depth, escape: None });
+        self.cands.push(Cand { name: name.to_string(), line: self.line, kind, mark, func: self.cur_fn, depth, escape: None });
         let v = self.declare(name, Some(id));
         self.vars[v].cand = Some(id);
+        self.vars[v].foreign = false;
         // the top level of the file is not a scope that ends
         if self.scopes.len() == 1 {
             self.escape(Some(id), || "a module-level variable lives as long as the program".into());
@@ -514,7 +686,7 @@ impl<'a> An<'a> {
     }
 
     /// `let name = init`.
-    fn let_decl(&mut self, name: &'a str, init: &'a Expr) {
+    fn let_decl(&mut self, name: &'a str, init: &'a Expr, mark: Option<&'a std::cell::Cell<u8>>) {
         match init {
             Expr::List(items) => {
                 // the elements first: the name is not declared yet
@@ -525,7 +697,7 @@ impl<'a> An<'a> {
                     }
                     self.join(acc, v)
                 });
-                let c = self.candidate(name, Kind::List);
+                let c = self.candidate(name, Kind::List, mark);
                 self.join(Some(c), inside);
             }
             Expr::Map(entries) => {
@@ -538,7 +710,7 @@ impl<'a> An<'a> {
                     }
                     self.join(acc, v)
                 });
-                let c = self.candidate(name, Kind::Map);
+                let c = self.candidate(name, Kind::Map, mark);
                 self.join(Some(c), inside);
                 if hides {
                     self.hide(c);
@@ -561,7 +733,11 @@ impl<'a> An<'a> {
                         self.escape(v, || format!("passed to the constructor of '{}'", ty));
                     }
                 }
-                let c = self.candidate(name, Kind::Struct);
+                let c = self.candidate(name, Kind::Struct, mark);
+                // `==` only runs user code for a struct that has an `equals` method
+                if matches!(known, Some(Some(d)) if d.methods.iter().any(|(m, _, _)| m == "equals")) || !plain {
+                    self.classes[c as usize].has_struct = true;
+                }
                 if plain {
                     self.join(Some(c), inside);
                 } else {
@@ -578,8 +754,20 @@ impl<'a> An<'a> {
             }
             _ => {
                 let v = self.ex(init);
-                self.declare(name, v);
+                let foreign = self.foreign(init);
+                let i = self.declare(name, v);
+                self.vars[i].foreign = foreign;
             }
+        }
+    }
+
+    /// Whether `e` may be a value this function did not make: everything but
+    /// a container written here, `nil`, and the name of a declared container.
+    fn foreign(&self, e: &Expr) -> bool {
+        match e {
+            Expr::List(_) | Expr::Map(_) | Expr::New { .. } | Expr::Nil => false,
+            Expr::Ident(n) => !self.lookup(&n.text).is_some_and(|i| self.vars[i].cand.is_some()),
+            _ => true,
         }
     }
 
@@ -601,7 +789,7 @@ impl<'a> An<'a> {
     fn stmt(&mut self, s: &'a Stmt) {
         match s {
             Stmt::Line(n) => self.line = *n,
-            Stmt::Let { name, init, .. } => self.let_decl(name, init),
+            Stmt::Let { name, init, scoped, .. } => self.let_decl(name, init, Some(scoped)),
             Stmt::LetList { names, init, .. } => {
                 let v = self.ex(init);
                 for n in names {
@@ -650,7 +838,7 @@ impl<'a> An<'a> {
                     self.declare(name, None);
                     self.function(name.clone(), params, body, false);
                 }
-                ExportKind::Let { name, init, .. } => self.let_decl(name, init),
+                ExportKind::Let { name, init, .. } => self.let_decl(name, init, None),
                 ExportKind::LetList { names, init, .. } => {
                     let v = self.ex(init);
                     for n in names {
@@ -800,8 +988,11 @@ impl<'a> An<'a> {
                 let (l, r) = (self.ex(left), self.ex(right));
                 match op {
                     BinaryOp::Eq | BinaryOp::Ne => {
-                        self.compared(l);
-                        self.compared(r);
+                        // against `nil` no `equals` method runs
+                        if !matches!(&**left, Expr::Nil) && !matches!(&**right, Expr::Nil) {
+                            self.compared(l);
+                            self.compared(r);
+                        }
                         None
                     }
                     BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => None,
@@ -891,6 +1082,13 @@ impl<'a> An<'a> {
                     self.escape(v, || format!("assigned to '{}', which is not a local", n.text));
                     return v;
                 };
+                if !self.vars[i].foreign && self.foreign(value) {
+                    // what was stored through `x` may have been stored outside
+                    self.vars[i].foreign = true;
+                    for c in std::mem::take(&mut self.vars[i].stored) {
+                        self.escape(Some(c), || format!("stored through '{}', which may name a value this function did not make", n.text));
+                    }
+                }
                 // `x = …`: what `x` declared is no longer the only thing it names
                 if let Some(c) = self.vars[i].cand {
                     self.escape(Some(c), || format!("'{}' is assigned again", n.text));
@@ -938,6 +1136,16 @@ impl<'a> An<'a> {
         let v = self.ex(value);
         if let (Some(c), true) = (c, hides) {
             self.hide(c);
+        }
+        if let (Some(_), Some(val)) = (c, v) {
+            // `obj` gave a container of the function, but is it only that?
+            match obj {
+                Expr::Ident(n) if self.lookup(&n.text).is_some_and(|i| !self.vars[i].foreign) => {
+                    let i = self.lookup(&n.text).unwrap();
+                    self.vars[i].stored.push(val);
+                }
+                _ => self.escape(v, || format!("stored into {}, which may be a value this function did not make", describe(target))),
+            }
         }
         if let Some(val) = v {
             match c {
@@ -1018,6 +1226,11 @@ impl<'a> An<'a> {
             }
             // a function held by the map (or an error): it gets the arguments
             self.pass(args, || format!("{}.{}", name, method));
+            if kind == Kind::Map && MAP_METHODS.contains(&method) {
+                // …or the map holds no function there and this is the method
+                // after all: it may give the map or anything stored in it
+                return Some(self.find(c));
+            }
             return None;
         }
         if CALLBACKS.contains(&method) && !args.is_empty() {
@@ -1070,7 +1283,9 @@ impl<'a> An<'a> {
             let c = &self.cands[i];
             let kept = c.escape.is_none() && self.classes[r].shallow < c.depth;
             let kept_by = kept.then(|| self.classes[r].owner.to_string());
-            out[c.func].locals.push(Local { name: c.name.clone(), line: c.line, kind: c.kind, escape: c.escape.clone(), kept_by });
+            let class = &self.classes[r];
+            let emptied = c.escape.is_none() && (class.elems || class.computed || !class.fields.is_empty());
+            out[c.func].locals.push(Local { name: c.name.clone(), line: c.line, kind: c.kind, escape: c.escape.clone(), kept_by, emptied });
         }
         out.retain(|f| !f.locals.is_empty());
         out
@@ -1514,8 +1729,23 @@ mod tests {
         // `==` runs `equals`, here or wherever the two facts meet
         let src = "struct P {\n    x = 0\n    fn equals(o) { return this.x == o.x }\n}\nfn f(other) {\n    const p = new P()\n    return p == other\n}\n";
         assert_eq!(run(src), ["f/p: compared with '==', which runs the struct's 'equals' method"]);
-        let src = "struct P { x = 0 }\nfn f(other) {\n    const xs = []\n    const hit = xs.contains(other)\n    const p = new P()\n    xs.push(p)\n    return hit\n}\n";
+        let src = "struct P {\n    x = 0\n    fn equals(o) { return this.x == o.x }\n}\nfn f(other) {\n    const xs = []\n    const hit = xs.contains(other)\n    const p = new P()\n    xs.push(p)\n    return hit\n}\n";
         assert!(!scoped(src, "p"));
+        // a struct without `equals`, or a comparison with nil: no code of the program runs
+        let src = "struct P { x = 0 }\nfn f(other) {\n    const xs = []\n    const hit = xs.contains(other)\n    const p = new P()\n    xs.push(p)\n    return hit\n}\n";
+        assert!(scoped(src, "p"));
+        let src = "struct P {\n    x = 0\n    next = nil\n    fn equals(o) { return this.x == o.x }\n}\nfn f() {\n    const p = new P()\n    const q = new P()\n    p.next = q\n    let n = 0\n    let cur = p\n    while cur != nil { n += 1; cur = cur.next }\n    return n\n}\n";
+        assert!(scoped(src, "p"));
+        // a name that may be a container of the function or a value from outside
+        assert!(!scoped("fn f(p, flag) {\n    const c = [1]\n    let a = if flag { p } else { c }\n    a.x = c\n}\n", "c"));
+        assert!(!scoped("fn f(p, flag) {\n    const c = { b: p }\n    const d = {}\n    let a = c.b\n    if flag { a = c }\n    a.x = d\n}\n", "d"));
+        assert!(!scoped("fn f(p) {\n    const c = {}\n    const d = {}\n    let a = c\n    a.x = d\n    a = p\n}\n", "d"));
+        assert!(scoped("fn f() {\n    const c = {}\n    const d = {}\n    let a = c\n    a.x = d\n    return 1\n}\n", "d"));
+        // a list stored in itself is an element the callback gets
+        assert!(!scoped("fn keep(x) {}\nfn f() {\n    const xs = [1]\n    xs.push(xs)\n    xs.each((x) => keep(x))\n}\n", "xs"));
+        // a map that may hide a method: the call is that function or the method, whose result may be an element
+        assert!(!scoped("struct P { x = 0 }\nfn f(key) {\n    const m = { a: 1 }\n    const p = new P()\n    m[key] = p\n    return m.entries()\n}\n", "p"));
+        assert!(!scoped("fn f(key) {\n    const m = { a: 1 }\n    const row = {}\n    m[key] = row\n    return m.values()\n}\n", "row"));
         // locals of a method are analyzed as those of a function
         let src = "struct S {\n    n = 0\n    fn sum() {\n        const xs = [this.n]\n        return len(xs)\n    }\n}\n";
         assert_eq!(run(src), ["S.sum/xs: scoped"]);

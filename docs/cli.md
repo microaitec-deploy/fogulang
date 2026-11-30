@@ -22,7 +22,8 @@ fogu --version | --help
 Options: `--no-jit`, `--jit-stats`, `--jit-debug`, `--jit-dump`, `--engine <tree|vm>`,
 `--strict`, `--cores <n|cpus>`.
 Environment: `FOGU_HOME`, `NO_COLOR`, `FOGU_JIT=0`, `FOGU_JIT_CALLS`, `FOGU_JIT_LOOPS`,
-`FOGU_ENGINE=vm`, `FOGU_VM_DEBUG=1`, `FOGU_DOTENV=0`, `FOGU_CORES`.
+`FOGU_ENGINE=vm`, `FOGU_VM_DEBUG=1`, `FOGU_DOTENV=0`, `FOGU_CORES`, `FOGU_SCOPES` (`0`: local data cycles are
+not emptied at scope end; `load`: the escape analysis runs when a file is loaded instead of later).
 
 `--engine=vm` (or `FOGU_ENGINE=vm`) runs function bodies on the bytecode VM
 instead of the tree-walking interpreter. It is opt-in in 0.8.1: the output is

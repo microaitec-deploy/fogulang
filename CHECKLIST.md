@@ -177,7 +177,7 @@ Fundamental API (§44):
 - [~] Pipeline Lexer → Parser → AST → Resolver → tree-walking interpreter + Cranelift JIT. The spec asks for Bytecode → VM
 - [x] Resolver (static name, type-name, `?` and `match` checks) — `src/runtime/resolver.rs`, runs before execution
 - [~] Bytecode and VM (§55): opt-in `--engine=vm`, per function (closures, `match`, `fg`, `?.` run on the interpreter); the conformance suite runs on the three engines (0.8.1, `docs/bytecode.md`)
-- [~] Memory management with `Rc`: a scope and the closures stored in it are freed together (0.8.1, `docs/architecture/closure-cycles.md`); plain data cycles are not collected, no GC (§56)
+- [~] Memory management with `Rc`: a scope and the closures stored in it are freed together (0.8.1, `docs/architecture/closure-cycles.md`); data cycles among containers a function keeps to itself are emptied at scope end (0.8.7, `docs/architecture/memory-scopes.md` phase 2); other data cycles are not freed (§56)
 - [x] Diagnostics (§58): `error[E0201]: …`, `--> file:line:column`, excerpt with `^^^`, `= help:` — `src/toolkit/diag.rs`, `error_diagnostic.fg`
 - [x] Errors inside functions of another module point to that module's file — `error_other_module.fg`
 

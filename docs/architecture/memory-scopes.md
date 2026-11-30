@@ -1,12 +1,14 @@
 # Memory without a collector: Rust's ownership with Goose's scopes
 
-Status (2026-11-30): **phase 1 — the analysis — is implemented; nothing else is.** Phase 1 only
-answers a question (`fogu check --escape`, `runtime/escape.rs`): no program runs it, and how values
-are allocated, counted and freed is exactly what it was. Phases 2–5 are **research on hold**: Fogu is
-stabilizing its memory use, and no structural change to the memory system is made in that period.
-They change a fundamental (the memory model), so by `engineering-principles.md` none of them lands
-without the acceptance criteria below, the measurements and the full suite. No garbage collector or
-cycle collector is part of it, now or later.
+Status (2026-11-30): **phases 1 and 2 are implemented.** Phase 1 is the analysis
+(`fogu check --escape`, `runtime/escape.rs`). Phase 2 uses it at run time for one thing only:
+a container the analysis proves local to its function *and* able to be part of a cycle is
+**emptied when its scope ends**, so the cycle is freed by reference counting — no collector, no
+pause, nothing scanned. Every other value is allocated, counted and freed exactly as before, and
+`FOGU_SCOPES=0` turns phase 2 off. Phases 3–5 are **research on hold**; they change a fundamental
+(the memory model), so by `engineering-principles.md` none of them lands without the acceptance
+criteria below, the measurements and the full suite. No garbage collector or cycle collector is
+part of it, now or later.
 
 ## The problem
 
@@ -191,9 +193,9 @@ series, behind its own switch until the next release):
 1. **Analysis only — done.** `runtime/escape.rs`, `fogu check --escape` (text and `--json`), 13 unit
    tests that pin each rule, `tests/escape/handler.fg` pinned by `tests/cli.rs`, and the analysis
    run over every program of the repository. No runtime change; a program that runs does not call it.
-2. *(on hold)* **Scope-end clearing of Tier 1 values** in the interpreter, with `FOGU_ESCAPE_CHECK`.
-   Measure: a new `bench/cycles.fg` (the FoguOne back-link pattern, 200,000 requests: today 147 MB
-   kept, target ~0), and no change on the others.
+2. **Scope-end emptying of Tier 1 containers that can be in a cycle — done** (interpreter; see
+   "Phase 2" below). Measured with `bench/cycles.fg` (the FoguOne back-link pattern, 200,000
+   requests): 349 MB kept → 12 MB, and no change on the others.
 3. *(on hold)* **Moves on the last use** in the interpreter and the VM. Measure: count updates per
    run, `bench/records.fg`, `maps.fg`, `orders.fg`, `wordfreq.fg`.
 4. *(on hold; first, if the research goes on)* **Per-function summaries**: which parameters, and
@@ -204,6 +206,92 @@ series, behind its own switch until the next release):
 
 A phase whose regression cannot be removed is not merged; the user documentation changes only with
 what has landed.
+
+## Phase 2: emptying at the end of the scope (in `main` since 2026-11-30)
+
+Of the prototype measured on the branch `memory-scopes`, one part went to `main`: the one that
+frees memory. It is described here as it is in the code.
+
+**What it does.** The analysis marks (`Stmt::Let::scoped`, `escape::mark`) the declarations whose
+container is scoped *and* can be part of a cycle — something of the function was stored in it, or
+in a value that holds it. A container nothing was stored in is left alone: reference counting
+frees it. When a marked declaration runs, the interpreter notes a **weak** reference to its
+container in its scope (or, when an outer scope of the function keeps it, in the scope of the
+function call; `Environment::note_scoped`). The notes live in a table beside the scopes, keyed by
+the scope (`environment::NOTED`), and a scope only carries a flag: a first version kept the list in
+`Environment`, which made every scope 24 bytes bigger and `bench/orders.fg` 2.5–3% slower with
+nothing to empty — not acceptable, removed. When that scope ends — a block, a turn of a loop, the
+call — the containers noted there are **emptied**, shallowly, which breaks every cycle that ran
+through them. Nothing is kept alive by being noted, and what the container held is only dropped,
+never emptied itself: a value read out of it and returned, or a caller's value stored in it, is
+untouched.
+
+**When the analysis runs.** Not when a file is loaded — that cost ~1 µs per source line, 40% of
+the load of a 4,000-line program. A declaration of a container literal starts *undecided*
+(`escape::UNDECIDED`, set by the parser); the files of a program wait (`escape::loaded`), and they
+are analyzed once the program has **run for 100 times what the analysis costs** (4 µs per byte of
+source, checked every 256 undecided declarations that run; `escape::undecided`). So the analysis
+is under 1% of the time the program had already run, a short script never pays it, and a server
+pays it once in its first moments. Until then nothing is emptied, which is always correct. A file
+loaded after that is analyzed when it loads. `FOGU_SCOPES=load` analyzes at load (what the tests
+use, so that every run is the same); `FOGU_SCOPES=0` never does.
+
+**Engines.** The tree-walker empties. The bytecode VM (`--engine=vm`) asks for the marks when it
+compiles a function with an undecided declaration, and leaves a function with a marked one to the
+tree-walker. The JIT does the same for a marked declaration; a function it compiled before the
+marks existed is not emptied (it compiles numeric code, which builds no such structure).
+
+| | `FOGU_SCOPES=0` (as before) | default |
+| --- | --- | --- |
+| `bench/cycles.fg`: 200,000 calls of a handler whose page and rows refer to each other — memory at the end | 349 MB | **12 MB** (29× less) |
+| the same — time | 0.86–1.05 s (0.8.7 without this: 0.83–0.96 s) | 0.79–0.85 s (1.05–1.25× faster) |
+| `memory_scopes_flat.fg`: 100,000 calls, maps and structs — memory growth | 201 MB | **under 16 MB**, on the three engines |
+| loading a 4,000-line program with 1,200 containers | 11.0 ms | 11.1–11.3 ms (0.8.7 without this: 11.2 ms) |
+| loading a small script (`bench/startup.fg`) | 2.6 ms | 2.6 ms |
+| `fib loop mandel strings maps records sort orders parser wordfreq` | — | within the A/A noise of the build without it (two copies of it differ by more) |
+
+So the memory of structures a function links together is 20–30× lower, that code runs faster, and
+a program without such structures runs exactly as before. It is **not** a general 2×.
+
+**Checked.**
+
+- `tests/spec/memory_scopes.fg`: 18 emptied declarations across lists, maps, structs, loops, early
+  returns, `?`, `defer`, tasks, values read out and returned, and the ways out that must be left
+  alone (returned, captured, stored outside, sent).
+- `tests/stress/scopes_diff.py`, a **differential test**: random functions that make containers,
+  link them and let some out through every way the generator knows; the output with
+  `FOGU_SCOPES=load` must be that of `FOGU_SCOPES=0`. It found three unsound rules in the phase-1
+  analysis before this landed — each is now a unit test of `escape.rs` and a case of
+  `tests/spec/memory_scopes_sound.fg`:
+  1. a map that may hold a function under a method's name (`m[key] = v`): `m.entries()` was taken
+     as a call of that function only; it may be the method, whose result holds the map's values;
+  2. a list stored in itself, alone in its class, was not seen as reaching the callback of
+     `xs.each(f)`;
+  3. a name that is a container of the function *or* a value from outside
+     (`let a = if c { p } else { mine }`): a store through it was taken as a store into the local.
+     Now a store of one of the function's containers through anything but a name that only ever
+     names declared containers (or `nil`) makes it shared.
+  After the fixes: 0 differences in the runs recorded in `docs/analysis.md`.
+- `tests/cli.rs` runs both spec files with `load`, `0` and the default on the three engines.
+- The whole suite passes with `FOGU_SCOPES=load`.
+
+**How far it reaches.** Over the Fogu programs of the repository, no declaration is emptied except
+in the benchmark and the tests written for this: that code builds no linked structure inside a
+function. The leak this removes is real where it happens (FoguOne: 147 MB), but it is a particular
+shape. What it does not catch, in the order it matters:
+
+1. **A callback over the container** (`rows.map((r) => …)`): the elements reach a function the
+   analysis does not look into, so the whole structure is taken as shared. It needs the
+   per-function summaries of phase 4, at least for a function literal written at the call.
+2. **A store through a loop variable or a value read out** (`for row in rows { row.page = page }`):
+   rule 3 above takes `row` as possibly foreign. Knowing that a container only ever held values of
+   the function would lift it.
+3. **Cycles among containers that are not declared** (`nodes[name] = { edges: [] }`, then edges
+   both ways): the literals have no declaration to mark.
+4. Until the analysis has run (the first moments of a program) nothing is emptied.
+
+The rule of the user documentation stays: break cycles in long-lived data. This only frees the
+ones the analysis can prove local.
 
 ## Open questions
 

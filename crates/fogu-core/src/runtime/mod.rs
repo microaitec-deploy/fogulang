@@ -45,7 +45,7 @@ pub const MAIN_STACK: usize = 1024 * 1024 * 1024;
 
 /// Reads, parses and checks a file; returns the prepared interpreter and
 /// program (nothing has run yet).
-fn load(path: &Path) -> Result<(Interpreter, Vec<ast::Stmt>, String), String> {
+fn load(path: &Path) -> Result<(Interpreter, std::rc::Rc<Vec<ast::Stmt>>, String), String> {
     let source = match vfs::read(path) {
         Some(s) => s,
         None => std::fs::read_to_string(path).map_err(|e| format!("error reading '{}': {}", path.display(), e))?,
@@ -64,6 +64,7 @@ fn load(path: &Path) -> Result<(Interpreter, Vec<ast::Stmt>, String), String> {
         .parse_program()
         .map_err(|e| format!("{}: {}", filename, e))?;
     fnsrc::register(path, parser.take_fn_spans());
+    let program = escape::loaded(program, source.len());
 
     mark("parsed");
     let interp = Interpreter::new();
@@ -106,6 +107,7 @@ pub fn run_file(path: &Path) -> Result<(), String> {
         // the process ends after this run: giving every value of the program
         // back to the allocator one by one first would only delay the exit
         std::mem::forget(program);
+        escape::forget();
         std::mem::forget(interp);
     }
     result
@@ -390,6 +392,7 @@ pub fn run_source(source: &str, label: &str) -> Result<(), String> {
     let tokens = lexer.tokenize().map_err(|e| format!("{}: {}", label, e))?;
     let mut parser = Parser::new(tokens);
     let program = parser.parse_program().map_err(|e| format!("{}: {}", label, e))?;
+    let program = escape::loaded(program, source.len());
     let interp = Interpreter::new();
     resolver::check(&program, &interp.builtin_names()).map_err(|e| format!("{}: {}", label, e))?;
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));

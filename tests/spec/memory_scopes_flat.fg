@@ -1,0 +1,47 @@
+// The memory of structures a function links together comes back when it
+// returns (docs/architecture/memory-scopes.md, phase 2): 100,000 calls of a
+// handler whose page and rows refer to each other. Measured where /proc exists.
+import fs from "fogu:fs"
+
+fn rss() {
+    if !fs.exists("/proc/self/status") { return nil }
+    for line in fs.readText("/proc/self/status").lines() {
+        if line.starts_with("VmRSS:") {
+            return int(line.replace("VmRSS:", "").replace("kB", "").trim())
+        }
+    }
+    return nil
+}
+
+struct Node {
+    value = 0
+    prev = nil
+    next = nil
+}
+
+fn handle(id) {
+    const page = { id: id, title: "orders" }
+    const rows = []
+    for i in 0..4 {
+        const row = { n: i, page: page }
+        rows.push(row)
+    }
+    page.rows = rows
+    const head = new Node()
+    const tail = new Node()
+    head.next = tail
+    tail.prev = head
+    let sum = 0
+    for row in rows { sum += row.n + row.page.id % 7 }
+    return sum
+}
+
+let total = 0
+for id in 0..20000 { total += handle(id) }               // warm up
+const before = rss()
+for id in 0..100000 { total += handle(id) }
+const after = rss()
+// kept, these 100,000 pages would be about 200 MB
+const grew = if before == nil { 0 } else { after - before }
+print(total, "memory flat:", grew < 16000)
+if grew >= 16000 { print("grew by", grew, "kB") }

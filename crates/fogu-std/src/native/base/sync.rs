@@ -776,6 +776,8 @@ mod worker {
                     .and_then(|t| Parser::new(t).parse_program())
                     .map_err(|e| format!("{}: {}", name, e))
                     .and_then(|p| {
+                        // a worker is a program of its own: its containers too
+                        let p = crate::runtime::escape::loaded(p, code.len());
                         interp.embed_eval(&p).map(|_| ()).map_err(|e| {
                             let (f, line) = interp.error_location();
                             format!("{}:{}: {}", f, line, plain(e))

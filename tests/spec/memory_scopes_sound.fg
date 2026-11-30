@@ -1,0 +1,107 @@
+// Containers that look local and are not: each of these was once emptied
+// by mistake (docs/architecture/memory-scopes.md, phase 2), found by the
+// differential test tests/stress/scopes_diff.py. What a function lets out
+// must still be whole afterwards — the same output with FOGU_SCOPES=0.
+struct Node {
+    a = nil
+    v = 0
+}
+
+let kept = []
+fn keep(x) { kept.push(x) }
+
+fn show(v, depth) {
+    if depth > 4 { return "~" }
+    const t = typeof(v)
+    if t == "list" {
+        let s = "["
+        for x in v { s += show(x, depth + 1) + "," }
+        return s + "]"
+    }
+    if t == "map" {
+        let s = "{"
+        for k, x in v { s += k + ":" + show(x, depth + 1) + "," }
+        return s + "}"
+    }
+    if t == "struct" { return "Node(" + show(v.a, depth + 1) + ")" }
+    return str(v)
+}
+
+// a map that may hold a function under a method's name: `entries` is then
+// that function — or the method, which gives the map's values
+fn hidden(key) {
+    const m = { a: 1 }
+    const node = new Node()
+    node.v = 7
+    m[key] = node
+    const out = new Node()
+    out.a = m.entries()
+    return out
+}
+print(show(hidden("k"), 0))
+
+// a list stored in itself hands itself to the callback
+fn itself(p) {
+    const xs = [1, p]
+    xs.insert(0, xs)
+    xs.each((x) => keep(x))
+}
+itself("p")
+print(show(kept, 0))
+kept = []
+
+// a name that is a container of the function or a value from outside
+fn either(p, flag) {
+    const mine = [1]
+    let a = if flag { p } else { mine }
+    const other = [flag ? a : "s"]
+    if typeof(a) == "map" { a.got = if flag { other } else { p } }
+}
+const p1 = { id: 1 }
+either(p1, true)
+print(show(p1, 0))
+
+fn through(p, flag) {
+    const mine = [1, 2]
+    let a = if flag { p } else { mine }
+    if typeof(a) == "map" { a.got = mine }
+}
+const p2 = { id: 2 }
+through(p2, true)
+print(show(p2, 0))
+
+fn node_through(p, flag) {
+    const node = new Node()
+    node.v = 3
+    let a = if flag { node } else { p }
+    if typeof(a) == "map" { a.got = node }
+}
+const p3 = { id: 3 }
+node_through(p3, false)
+print(show(p3, 0), p3.got.v)
+
+// read out of a container that holds the outside value, assigned later
+fn read_out(p, flag) {
+    const mine = { a: 1, b: 2 }
+    let box = { a: 1, b: p }
+    let a = box.b
+    if flag { a = box }
+    if typeof(a) == "map" { a.got = mine }
+}
+const p4 = { id: 4 }
+read_out(p4, false)
+print(show(p4, 0))
+
+// stored through a name that names an outside value only afterwards
+fn later(p, n) {
+    const c = {}
+    const d = { tag: "d" }
+    let a = c
+    for i in 0..n {
+        a.got = d
+        a = p
+    }
+}
+const p5 = { id: 5 }
+later(p5, 2)
+print(show(p5, 0))

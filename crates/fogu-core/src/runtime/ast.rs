@@ -343,6 +343,14 @@ pub enum Stmt {
         init: Expr,
         /// `let x: int = ...` — checked after evaluating `init`.
         ty: Option<TypeExpr>,
+        /// Set by the escape analysis (`escape::mark`, docs/architecture/memory-scopes.md,
+        /// phase 2): the container this declares never leaves its function and
+        /// may be part of a cycle, so it is emptied when its scope ends (1) or,
+        /// when an outer scope of the function keeps it, when the function ends
+        /// (2). 0: nothing is done. `escape::UNDECIDED`: a container literal the
+        /// analysis has not seen yet (it runs once the program has worked for a
+        /// while, `escape::loaded`).
+        scoped: std::cell::Cell<u8>,
     },
     /// Checks that a parameter matches its annotation (function prologue).
     CheckType {

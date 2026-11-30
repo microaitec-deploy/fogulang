@@ -46,7 +46,8 @@ on `127.0.0.1`.
 Environment: `FOGU_HOME` (default `~/.fogu`), `NO_COLOR`, `FOGU_JIT=0`,
 `FOGU_JIT_DEBUG`, `FOGU_JIT_CALLS` (default 2), `FOGU_JIT_LOOPS` (default 200),
 `FOGU_ENGINE=vm` (the bytecode VM, as `--engine=vm`), `FOGU_VM_DEBUG=1` (what it compiles),
-`FOGU_DOTENV=0` (skip loading `./.env`, done by `toolkit::load_dotenv` at startup).
+`FOGU_DOTENV=0` (skip loading `./.env`, done by `toolkit::load_dotenv` at startup),
+`FOGU_SCOPES=0` (no scope-end emptying) / `FOGU_SCOPES=load` (analyze at load: deterministic, for tests).
 
 ## Architecture (Cargo workspace)
 
@@ -55,9 +56,11 @@ Environment: `FOGU_HOME` (default `~/.fogu`), `NO_COLOR`, `FOGU_JIT=0`,
   - `runtime/`: `lexer.rs`, `token.rs`, `parser.rs`, `ast.rs` (errors always with
     `line:column`); `resolver.rs` (static checks before running: names, types, `?`,
     `match`, a conservative type inference — `Ty::Any` is never reported —, warnings;
-    `analyze` collects everything for `fogu check`, `check` returns the first error); `escape.rs` (escape analysis, only run by
-    `fogu check --escape`: which containers a function makes never leave it — `docs/architecture/memory-scopes.md`,
-    phase 1; nothing at run time reads it); `interpreter.rs` — **semantic reference**;
+    `analyze` collects everything for `fogu check`, `check` returns the first error); `escape.rs` (escape analysis: which containers a function makes never
+    leave it — `docs/architecture/memory-scopes.md`. `fogu check --escape` prints it; at run time `escape::loaded` keeps
+    each parsed file and, once the program has run for a while, `mark` sets `Stmt::Let::scoped` on the local containers
+    that can be in a cycle, which `exec_let` notes in the scope (`Environment::note_scoped`) and the scope empties when
+    it ends. A wrong "local" is silent data loss: after any change run `tests/stress/scopes_diff.py`); `interpreter.rs` — **semantic reference**;
     `environment.rs` (lexical scope, FxHash, each top-level env knows its module;
     loop bodies reuse their scope via `LoopScope` unless a closure captured it);
     `value.rs` (`Value` uses `Rc<RefCell<..>>` → **not `Send`**; a struct instance is a
