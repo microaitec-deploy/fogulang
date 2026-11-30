@@ -31,7 +31,7 @@ RUN install -m 0755 "/tmp/bin/fogu-${TARGETARCH}" /usr/local/bin/fogu \
 FROM base
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="Fogu" \
-      org.opencontainers.image.description="Fogu: one language, from automation to devices. The Fogu Runtime and the FoguScript language." \
+      org.opencontainers.image.description="Fogu: a general-purpose programming language and runtime. One language, from software to hardware." \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.url="https://fogulang.microaitec.com" \
       org.opencontainers.image.source="https://github.com/microaitec-deploy/fogulang" \

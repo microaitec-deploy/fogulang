@@ -9,7 +9,8 @@ in `docs/analysis.md`.
 ## Shipped in 0.8.0 (2026-11-13)
 
 - **#1 The vision**: `FOGU_VISION.md`, the six domains, the README and the site
-  ("One language. From automation to devices.", About Fogu).
+  ("One language. From automation to devices.", About Fogu; since 0.8.7:
+  "General-purpose programming language & runtime. One language. From software to hardware.").
 - **#12c `sync.Worker(fn)`**: a worker from a function's source;
   `w.call(...args)` runs it.
 - **#12d Captures checked before the thread starts**, with errors that name the

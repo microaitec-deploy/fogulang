@@ -1,7 +1,9 @@
-# Fogu — One language. From automation to devices.
+# Fogu — General-purpose programming language & runtime
 
-**Fogu** (`.fg` files) is an independent programming language and runtime for
-connecting software, systems, services and devices: **configuration,
+**One language. From software to hardware.**
+
+**Fogu** (`.fg` files) is a general-purpose programming language with its own
+runtime, for building applications, services, systems, automation and devices: **configuration,
 automation, integration, infrastructure, applications and devices**, with one
 syntax, errors as values and cooperative tasks (`fg`, channels, `select`).
 Dynamically typed, with optional type annotations. See

@@ -131,5 +131,5 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
           repository: ${{ env.IMAGE }}
-          short-description: "Fogu: one language, from automation to devices"
+          short-description: "Fogu: a general-purpose language and runtime. From software to hardware."
           readme-filepath: docker/README.md

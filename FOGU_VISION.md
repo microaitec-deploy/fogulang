@@ -1,4 +1,6 @@
-# Fogu — One language. From automation to devices.
+# Fogu — General-purpose programming language & runtime
+
+**One language. From software to hardware.**
 
 This document says what Fogu is for, what it values and how it decides. It
 guides the roadmap (see [docs/roadmap.md](docs/roadmap.md)), the
@@ -7,16 +9,25 @@ the proposal changes or this document does — explicitly, in a commit of its ow
 
 ## What Fogu is
 
-Fogu is an independent programming language and runtime for **connecting
-software, systems, services and devices**. One language — its syntax, its
-errors, its concurrency, its standard library — from a configuration script to
-a service, a desktop tool or the firmware of a board.
+Fogu is a **general-purpose programming language with its own runtime**: an
+independent language — its syntax, its errors, its concurrency, its standard
+library — and the engine that runs it. One language for applications, services,
+systems, automation and devices, from a configuration script to a server, a
+desktop tool or the firmware of a board.
 
-Fogu is not positioned as a replacement for Rust, Go, Python or JavaScript.
-It is for the work *around* the code people already have: reading and checking
-configuration, automating operations, gluing APIs and databases together,
-administering hosts, shipping small tools, and talking to hardware — the work
-that today is split between shell, Python, YAML, a bit of Go and a vendor SDK.
+It began as the language for the work *around* the code people already have —
+configuration, automation, gluing APIs and databases, administering hosts,
+talking to hardware — and that work stays at its centre. But what was built for
+it (a JIT, cooperative tasks and workers, servers, databases, tools, executables
+for every platform) is what a general-purpose language is made of, and Fogu is
+presented as what it is.
+
+Two things this does not mean. Fogu does not have to be better than Rust, Go,
+Python or JavaScript at everything: it has to offer its own combination of ease,
+performance, safety, predictability and reach. And general-purpose does not
+mean every platform is equally mature: the firmware of a microcontroller, for
+one, is written in a subset of the language. What is ready, and where, is in
+`docs/production-readiness.md`.
 
 The name comes from **Fôgu** — *fire* in Forro, the creole of São Tomé and
 Príncipe.
@@ -140,7 +151,7 @@ architectural change requires.
 
 ## Where Fogu stands: reliability before reach
 
-The vision stays broad — one language from automation to devices. The current
+The vision stays broad — one language from software to hardware. The current
 phase is not to make Fogu look bigger but to make it more reliable: to show that
 what it already does, it does correctly, for a long time and on machines other
 than its author's. 0.8.1 is that kind of release: the fixes of two rounds of
@@ -157,10 +168,12 @@ What exists, what is missing and what would change this is kept in
 
 ## Public message
 
-> **Fogu — One language. From automation to devices.**
+> **Fogu — General-purpose programming language & runtime.**
+> **One language. From software to hardware.**
 >
-> Fogu is an independent programming language and runtime for connecting
-> software, systems, services and devices. From configuration and automation
-> to infrastructure, applications and embedded development, it gives one
-> coherent way to build and integrate solutions across domains — with its own
-> language design, execution model and concurrency, built on Rust.
+> Fogu is a general-purpose programming language with its own runtime, for
+> building applications, services, systems, automation and devices. From
+> configuration and automation to servers, infrastructure, desktop tools and
+> embedded development, it gives one coherent way to build and integrate
+> solutions across domains — with its own language design, execution model and
+> concurrency, built on Rust.

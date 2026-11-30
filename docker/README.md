@@ -1,7 +1,7 @@
 # Fogu on Docker
 
-`microaitec/fogu` — the Fogu Runtime and the FoguScript language ("One language. From automation to
-devices.") on Debian slim, for `linux/amd64`, `linux/arm64` and `linux/arm/v7` (Raspberry Pi 32-bit).
+`microaitec/fogu` — Fogu, a general-purpose programming language and runtime ("One language. From software to
+hardware.": the Fogu Runtime and the FoguScript language) on Debian slim, for `linux/amd64`, `linux/arm64` and `linux/arm/v7` (Raspberry Pi 32-bit).
 Docs: https://fogulang.microaitec.com
 
 ```sh
