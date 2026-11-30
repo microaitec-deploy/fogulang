@@ -1,0 +1,20 @@
+items: 3 (A,B,C)
+[15, 54321]
+[4, [x, y, z]]
+14850
+  leaving ways 0
+[zero, nil]
+  leaving ways 8
+[half 4, nil]
+  leaving ways 7
+[nil, error: odd]
+{label: mine, list: [1, 2, 3]} [10, 20]
+3 [10, 20, 30]
+1
+2
+3
+4
+  3 [0,2,4] map
+6
+10
+a none

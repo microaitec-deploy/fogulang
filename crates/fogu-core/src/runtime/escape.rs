@@ -446,7 +446,7 @@ impl<'a> An<'a> {
             shallow: depth,
             owner: name,
             members: vec![id],
-            has_struct: kind == Kind::Struct,
+            has_struct: false,
             elems: self.seed.get(id as usize).is_some_and(|s| s.0),
             computed: self.seed.get(id as usize).is_some_and(|s| s.1),
             fields: self.seed.get(id as usize).map(|s| s.2.clone()).unwrap_or_default(),
@@ -604,6 +604,10 @@ impl<'a> An<'a> {
                     }
                 }
                 let c = self.candidate(name, Kind::Struct, mark);
+                // `==` only runs user code for a struct that has an `equals` method
+                if matches!(known, Some(Some(d)) if d.methods.iter().any(|(m, _, _)| m == "equals")) || !plain {
+                    self.classes[c as usize].has_struct = true;
+                }
                 if plain {
                     self.join(Some(c), inside);
                 } else {
@@ -842,8 +846,11 @@ impl<'a> An<'a> {
                 let (l, r) = (self.ex(left), self.ex(right));
                 match op {
                     BinaryOp::Eq | BinaryOp::Ne => {
-                        self.compared(l);
-                        self.compared(r);
+                        // against `nil` no `equals` method runs
+                        if !matches!(&**left, Expr::Nil) && !matches!(&**right, Expr::Nil) {
+                            self.compared(l);
+                            self.compared(r);
+                        }
                         None
                     }
                     BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => None,
@@ -1558,8 +1565,13 @@ mod tests {
         // `==` runs `equals`, here or wherever the two facts meet
         let src = "struct P {\n    x = 0\n    fn equals(o) { return this.x == o.x }\n}\nfn f(other) {\n    const p = new P()\n    return p == other\n}\n";
         assert_eq!(run(src), ["f/p: compared with '==', which runs the struct's 'equals' method"]);
-        let src = "struct P { x = 0 }\nfn f(other) {\n    const xs = []\n    const hit = xs.contains(other)\n    const p = new P()\n    xs.push(p)\n    return hit\n}\n";
+        let src = "struct P {\n    x = 0\n    fn equals(o) { return this.x == o.x }\n}\nfn f(other) {\n    const xs = []\n    const hit = xs.contains(other)\n    const p = new P()\n    xs.push(p)\n    return hit\n}\n";
         assert!(!scoped(src, "p"));
+        // a struct without `equals`, or a comparison with nil: no code of the program runs
+        let src = "struct P { x = 0 }\nfn f(other) {\n    const xs = []\n    const hit = xs.contains(other)\n    const p = new P()\n    xs.push(p)\n    return hit\n}\n";
+        assert!(scoped(src, "p"));
+        let src = "struct P {\n    x = 0\n    next = nil\n    fn equals(o) { return this.x == o.x }\n}\nfn f() {\n    const p = new P()\n    const q = new P()\n    p.next = q\n    let n = 0\n    let cur = p\n    while cur != nil { n += 1; cur = cur.next }\n    return n\n}\n";
+        assert!(scoped(src, "p"));
         // locals of a method are analyzed as those of a function
         let src = "struct S {\n    n = 0\n    fn sum() {\n        const xs = [this.n]\n        return len(xs)\n    }\n}\n";
         assert_eq!(run(src), ["S.sum/xs: scoped"]);
