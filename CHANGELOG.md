@@ -6,6 +6,14 @@ be incompatible changes (spec §75).
 
 ## [Unreleased]
 
+## [0.8.7] - 2026-11-30
+
+The language reads better — `defer`, `c ? a : b`, statements in an `if` value, `const v, err = f()` — and the
+runtime is checked harder: stress tests with flat memory, a fuzz test of the front end, contracts of the CLI. Fogu is
+presented as what it has become: a general-purpose programming language with its own runtime ("One language. From
+software to hardware.", `FOGU_VISION.md`). No benchmark is slower than in 0.8.6 (measured against a build of 0.8.6
+made in the same path, with an A/A control: every `bench/` program within the noise).
+
 ### Added
 
 - **`defer`**, as Go's: `defer f(x)`, `defer obj.close()`, `defer wg.done()`, `defer { … }`. The function (or the
@@ -51,6 +59,13 @@ be incompatible changes (spec §75).
 - `fogu:cron`: a `tick()` with nothing due costs one comparison whatever the number of jobs (it looked at every job);
   `cron_load.fg` (10,000 jobs and 100,000 ticks, 100,000 jobs made and removed with memory back, 1,000 jobs due
   together, a job slower than its interval: no overlap, missed runs skipped).
+- **`fogu:stream` with `fogu:ai` and MCP.** The answer of `client.stream(req)` is a stream: `for piece in s`,
+  `stream.from(s).map(f).pipe(dest)` (a WebSocket, a chan, a `web.stream()` response), `s.close()`, `s.error`;
+  `take(n)` and `close()` drop the request to the provider. `mcp.notifications()` gives what an MCP server sends
+  without being asked (progress, log messages) as a stream, and `callTool(name, args, { progress: true })` asks
+  for the progress of a call there (they were discarded). A tool of an `ai.mcpServer` may return a stream — the
+  answer of a model, a `fogu:stream`, a readable: it is read to its end and joined as the result, each piece sent
+  as `notifications/progress` to a client that asked (stdio transport). `stream.is(v)`. `ai_streams.fg`.
 - **The Docker Hub image** `microaitec/fogu` (`linux/amd64`, `linux/arm64`, `linux/arm/v7`): `docker/` builds it from the
   Linux executables of a GitHub release (`docker/fetch.sh` checks them against `SHA256SUMS`), and
   `.github/workflows/docker.yml` pushes `:<version>`, `:<major>.<minor>` and `:latest` after the release workflow of

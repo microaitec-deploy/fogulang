@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.7
 
-For the next Fogu release.
+For Fogu 0.8.7.
 
 - `defer` (contextual: `defer f()`, `defer wg.done()`, `defer { … }`, not `defer(x)`) is highlighted as a keyword, is
   in the completion list and has snippets (`defer`, and `wg`: a `sync.WaitGroup` with `fg` tasks and

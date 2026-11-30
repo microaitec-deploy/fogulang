@@ -667,7 +667,7 @@ default (`pool: 8` for PostgreSQL/MySQL servers: with more than one connection, 
 session `SET` could land on another one). Unknown members of native objects still give a bound
 method until called (making the access fail needs every native type's `methods()` to be complete).
 
-## Unreleased — defer, the conditional operator, statements in an `if` value
+## 0.8.7 — defer, the conditional operator, statements in an `if` value
 
 - **`defer`** (`Stmt::Defer`, `Stmt::Deferring`). The parser wraps the statements of a body that has a
   `defer` of its own in one `Deferring` (after the prologue, which the resolver, the JIT and the VM read

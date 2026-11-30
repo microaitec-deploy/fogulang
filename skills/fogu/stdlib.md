@@ -902,7 +902,7 @@ import stream from "fogu:stream"
 Streams of values: a sequence consumed a value at a time, finite or infinite. Streams are **pulled**: the operators work when the consumer asks for the next value, so a chain holds one value per stage and the consumer sets the pace (backpressure). The only buffer is the one of `stream.create`, where tasks push values. Design: `docs/architecture/value-streams.md`.
 
 - `stream.create({ buffer = 16 })` → Stream — Written by tasks, read by a consumer: `s.write(v)` → nil · error waits while `buffer` values are unread; `s.close()` ends it after the values written; `s.fail(err)` ends it with an error.
-- `stream.from(list | range | str | chan | readable | WebSocket | stream) · stream.of(...values)` → Stream — A readable of `fs` / `http` gives its chunks (or lines); a [WebSocket](#foguwebsocket) its messages until it closes; a chan its values until it is closed.
+- `stream.from(list | range | str | chan | readable | WebSocket | AiStream | McpNotifications | stream) · stream.of(...values) · stream.is(v)` → Stream · bool — A readable of `fs` / `http` gives its chunks (or lines); a [WebSocket](#foguwebsocket) its messages until it closes; a chan its values until it is closed; the answer of [ai](#foguai)'s `client.stream` its pieces of text; the `notifications()` of an MCP client its messages. `stream.is(v)`: whether `v` is a stream or something read a piece at a time.
 - `stream.range(start, end?, step = 1) · stream.generate(fn(i)) · stream.interval(d)` → Stream — No `end`: infinite · `fn(0), fn(1)…` until it returns `nil` · 0, 1, 2… one every `d`.
 - `s.map(fn) · s.filter(fn) · s.take(n) · s.skip(n) · s.takeWhile(fn) · s.chunk(n) · s.tap(fn) · s.enumerate()` → Stream — A new stream; nothing runs yet. `chunk`: lists of `n`; `enumerate`: `(index, value)`.
 - `for v in s · s.next()` → value · nil · error — One value at a time; `nil` at the end. An error ends a `for` and stays in `s.error`.
@@ -3151,7 +3151,7 @@ LLMs over HTTP: OpenAI-compatible APIs (OpenAI, Groq, OpenRouter, DeepSeek, Mist
 
 - `ai.client({ provider, model, apiKey, baseUrl, timeout, headers, maxTokens } | "provider/model")` → AiClient — Provider `compatible` + `baseUrl` for any OpenAI-style server.
 - `client.chat(prompt | { messages, prompt, system, model, temperature, maxTokens, topP, stop, tools, toolChoice, json })` → map · error — `{ text, toolCalls, finishReason, usage: { inputTokens, outputTokens }, model, message }`.
-- `client.stream(same)` → AiStream · error — `next(timeout?)` → the next piece of text or nil at the end; `collect()` → like `chat`; fields `text done result`.
+- `client.stream(same)` → AiStream · error — The answer a piece at a time, as a stream: `for piece in s`, or `stream.from(s)` for the operators of [fogu:stream](#fogustream) — `stream.from(s).pipe(dest)` sends the answer to a WebSocket, a chan or a `web.stream()` response as it comes. Also `next(timeout?)` → the next piece of text or nil at the end; `collect()` → like `chat`; `close()` stops reading (so does `take(n)`); fields `text done result error`.
 - `client.models()` → list · error — `[{ id, name }]`.
 - `client.embed(text | [texts], { model })` → list · error — Vectors (OpenAI-style and Gemini).
 - `message: { role: "system" | "user" | "assistant" | "tool", content, toolCalls, toolCallId, name }` — `result.message` can be appended to continue the conversation.
@@ -3171,9 +3171,11 @@ import ai from "fogu:ai"
 const llm = ai.client({ provider: "anthropic" })?          // $ANTHROPIC_API_KEY
 print(llm.chat("Say hi in Portuguese, one word")?.text)
 
-const s = llm.stream("Count to 3")?
-while true { const t = s.next()?; if t == nil { break }; Fogu.write(t) }
+const s = llm.stream("Count to 3")?                         // a stream: the pieces as they come
+for piece in s { Fogu.write(piece) }
 print()
+// with fogu:stream (import stream from "fogu:stream"): the answer sent on as it comes
+//   stream.from(llm.stream("Tell a story")?).pipe(ws)      a WebSocket, a chan, a web.stream() response
 
 const weather = ai.tool("weather", "Current temperature of a city",
     { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
@@ -3196,13 +3198,14 @@ weather {city: Lisbon}
 ### MCP servers and clients
 
 - `ai.mcpServer({ name, version, title, instructions })` → McpServer — A [Model Context Protocol](https://modelcontextprotocol.io) server (protocol 2025-06-18, also 2025-03-26 and 2024-11-05) that Claude Desktop, Claude Code, IDEs and agents can use.
-- `server.tool(ai.tool(…)) · server.tool(name, description, schema, run)` → McpServer — A tool; `run(args)` returns a value (sent as text, maps also as `structuredContent`) or an `error` (sent as `isError`). A runtime error in a tool is reported to the client, the server keeps running.
+- `server.tool(ai.tool(…)) · server.tool(name, description, schema, run)` → McpServer — A tool; `run(args)` returns a value (sent as text, maps also as `structuredContent`) or an `error` (sent as `isError`). It may also return a **stream** — the answer of `client.stream(…)`, a [fogu:stream](#fogustream), a readable: it is read to its end and joined as the result, and a client that asked for progress gets each piece as it comes (over stdio; the HTTP transport answers once). A runtime error in a tool is reported to the client, the server keeps running.
 - `server.resource(uri, { name, description, mimeType }, fn() → text) · server.prompt(name, { description, arguments: [{ name, required }] }, fn(args) → text | [{ role, text }])` → McpServer
 - `server.serveStdio()` → nil — Serves on stdin/stdout until stdin closes — the transport of local servers. Do not `print` anything else in this mode (use `log` on stderr).
 - `server.listen(port, { path = "/mcp", host = "127.0.0.1", token, origins })` → int · error — Streamable HTTP (JSON answers). `token` requires `Authorization: Bearer`; requests from browsers are only accepted from `localhost` or `origins`.
 - `server.handle(message)` → map · list · nil — One JSON-RPC message (str or map) → the answer: tests, or another transport.
 - `ai.mcpClient({ command, args, env, cwd, stderr } | { url, headers }, { timeout = 30s })` → McpClient · error — Starts a local server (stdio) or connects to a remote one (Streamable HTTP, JSON or SSE answers); fields `serverInfo protocolVersion capabilities instructions closed`.
-- `mcp.listTools() · callTool(name, args) · listResources() · readResource(uri) · listPrompts() · getPrompt(name, args) · ping() · close()` — `callTool` → the structured result, else the text; a tool's `isError` is an error value.
+- `mcp.notifications()` → McpNotifications — What the server sends without being asked — progress, log messages, lists that changed — as a stream of `{ method, params }`: `for n in mcp.notifications()`, `stream.from(…)`, `next(timeout?)`, `close()`; it ends when the client closes. Nothing is kept before it is asked for; at most 1024 wait to be read. `callTool(name, args, { progress: true })` (or a token of your own) asks the server to report the progress of that call there (`notifications/progress`, with `params.progressToken`).
+- `mcp.listTools() · callTool(name, args, { progress }?) · listResources() · readResource(uri) · listPrompts() · getPrompt(name, args) · ping() · close()` — `callTool` → the structured result, else the text; a tool's `isError` is an error value.
 - `mcp.tools()` → list — The server's tools as `ai.tool` values: `ai.agent({ client, tools: mcp.tools()? })` lets a model use any MCP server.
 
 ```fogu

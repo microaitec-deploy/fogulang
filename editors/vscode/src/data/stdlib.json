@@ -1379,16 +1379,23 @@
     },
     {
      "name": "from",
-     "signature": "stream.from(list | range | str | chan | readable | WebSocket | stream)",
-     "returns": "Stream",
-     "doc": "A readable of `fs` / `http` gives its chunks (or lines); a [WebSocket](#foguwebsocket) its messages until it closes; a chan its values until it is closed.",
+     "signature": "stream.from(list | range | str | chan | readable | WebSocket | AiStream | McpNotifications | stream)",
+     "returns": "Stream · bool",
+     "doc": "A readable of `fs` / `http` gives its chunks (or lines); a [WebSocket](#foguwebsocket) its messages until it closes; a chan its values until it is closed; the answer of [ai](#foguai)'s `client.stream` its pieces of text; the `notifications()` of an MCP client its messages. `stream.is(v)`: whether `v` is a stream or something read a piece at a time.",
      "kind": "function"
     },
     {
      "name": "of",
      "signature": "stream.of(...values)",
-     "returns": "Stream",
-     "doc": "A readable of `fs` / `http` gives its chunks (or lines); a [WebSocket](#foguwebsocket) its messages until it closes; a chan its values until it is closed.",
+     "returns": "Stream · bool",
+     "doc": "A readable of `fs` / `http` gives its chunks (or lines); a [WebSocket](#foguwebsocket) its messages until it closes; a chan its values until it is closed; the answer of [ai](#foguai)'s `client.stream` its pieces of text; the `notifications()` of an MCP client its messages. `stream.is(v)`: whether `v` is a stream or something read a piece at a time.",
+     "kind": "function"
+    },
+    {
+     "name": "is",
+     "signature": "stream.is(v)",
+     "returns": "Stream · bool",
+     "doc": "A readable of `fs` / `http` gives its chunks (or lines); a [WebSocket](#foguwebsocket) its messages until it closes; a chan its values until it is closed; the answer of [ai](#foguai)'s `client.stream` its pieces of text; the `notifications()` of an MCP client its messages. `stream.is(v)`: whether `v` is a stream or something read a piece at a time.",
      "kind": "function"
     },
     {
@@ -3226,7 +3233,7 @@
   {
    "name": "cron",
    "alias": "cron",
-   "summary": "Jobs run when the program calls `cron.tick()` (typically in its main loop).",
+   "summary": "Jobs run when the program calls `cron.tick()` (typically in its main loop). `tick()` runs the jobs that are due one after the other and returns when they have ended: two runs of a job never overlap, and a job slower than its interval skips the runs it missed instead of queuing them. A `tick()` with nothing due costs one comparison, whatever the number of jobs.",
    "members": [
     {
      "name": "every",
@@ -3616,7 +3623,7 @@
     },
     {
      "name": "callTool",
-     "signature": "ai.callTool(name, args)",
+     "signature": "ai.callTool(name, args, { progress }?)",
      "doc": "`callTool` → the structured result, else the text; a tool's `isError` is an error value.",
      "kind": "function"
     },
