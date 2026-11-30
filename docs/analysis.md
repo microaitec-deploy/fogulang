@@ -688,3 +688,10 @@ method until called (making the access fail needs every native type's `methods()
 
 Known limits: functions with `defer` are not compiled by the JIT or the VM; Go's `recover` and named
 results changed by a deferred call do not exist.
+
+Streams with `fogu:ai` and MCP (`ai_streams.fg`), what is and is not checked: the answer of
+`client.stream` as a stream is tested against a stand-in for a provider in the same program (the OpenAI
+streaming protocol); no test of the suite talks to a real provider, and the Anthropic and Gemini
+streaming formats are covered only by the unit tests of their parsers. Progress piece by piece of a
+tool that answers with a stream is sent over the stdio transport only: the HTTP transport of
+`ai.mcpServer` answers once, with the joined result.

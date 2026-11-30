@@ -715,6 +715,26 @@ impl Parser {
         Ok(conditional(cond, then, other))
     }
 
+    /// At a `{` that starts a line of a value branch: the expression it begins,
+    /// when it is one (a map literal, or one followed by `.method()`, `[k]`…)
+    /// and a `}`, a `;` or a new line follows. Parsed ahead; undone otherwise.
+    fn map_ahead(&mut self) -> Option<Expr> {
+        if !self.check(&Token::LBrace) {
+            return None;
+        }
+        let (pos, spans, params, no_pipe) = (self.pos, self.fn_spans.len(), self.type_params.len(), self.no_pipe);
+        if let Ok(e) = self.parse_expr() {
+            if self.check(&Token::RBrace) || self.check(&Token::Semicolon) || self.check(&Token::Eof) || self.nl_before() {
+                return Some(e);
+            }
+        }
+        self.pos = pos;
+        self.fn_spans.truncate(spans);
+        self.type_params.truncate(params);
+        self.no_pipe = no_pipe;
+        None
+    }
+
     /// A branch of an `if` used as a value: `{ value }` or `{ stmts…; value }`
     /// (the last line is the value, as in Rust).
     fn parse_branch_expr(&mut self) -> Result<Expr, String> {
@@ -723,7 +743,13 @@ impl Parser {
         self.skip_semicolons();
         while !self.check(&Token::RBrace) && !self.check(&Token::Eof) {
             body.push(Stmt::Line(self.line()));
-            body.push(self.parse_stmt()?);
+            // `{` here: a map (`if c { { a: 1 } } else { {} }`) when it reads as
+            // one and the branch or the line ends after it, else a block
+            let stmt = match self.map_ahead() {
+                Some(e) => Stmt::Expr(e),
+                None => self.parse_stmt()?,
+            };
+            body.push(stmt);
             self.skip_semicolons();
         }
         let close = self.here();
