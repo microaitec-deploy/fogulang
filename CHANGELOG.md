@@ -6,8 +6,42 @@ be incompatible changes (spec §75).
 
 ## [Unreleased]
 
+### Added
+
+- **`defer`**, as Go's: `defer f(x)`, `defer obj.close()`, `defer wg.done()`, `defer { … }`. The function (or the
+  method's receiver) and the arguments are evaluated at the `defer`; the call runs when the function returns — at
+  its end, at a `return`, when `?` propagates an error or when a runtime error stops it — last deferred, first run.
+  The first error wins (a deferred call's error is reported only when the body had none). `defer` outside a
+  function is an error before the program runs. It is a contextual word: `defer(x)` and `const defer = 1` still
+  work. A function without `defer` pays nothing (the parser wraps only bodies that have one); functions with
+  `defer` run on the tree-walker (the JIT and the VM leave them).
+- **The conditional operator** `c ? a : b` (right-associative), the same value as `if c { a } else { b }`. A `?`
+  followed on its line by `expr : expr` is the conditional; any other `?` keeps propagating errors (`f()?`,
+  `f()? ? a : b`).
+- **Statements in the branches of an `if` used as a value**: `const d = if c { const t = f(x); t * 2 } else { 0 }`.
+  The last line of a branch is its value (a `match` there too); the statements run in a scope of their own, and a
+  `return`, `break`, `continue` or `defer` that would leave the branch is a syntax error.
+- **`const v, err = f()`** (and `let a, b = …`, `const _, err = …`): the same destructuring as `const [v, err] = f()`,
+  which keeps working.
+- **The Docker Hub image** `microaitec/fogu` (`linux/amd64`, `linux/arm64`, `linux/arm/v7`): `docker/` builds it from the
+  Linux executables of a GitHub release (`docker/fetch.sh` checks them against `SHA256SUMS`), and
+  `.github/workflows/docker.yml` pushes `:<version>`, `:<major>.<minor>` and `:latest` after the release workflow of
+  each `v*` tag, once the amd64 image has run a program. Needs the `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets.
+- Documentation: **Runtime architecture** (`/docs/architecture`), every part of the runtime in one diagram; `defer`,
+  the conditional operator and statements in an `if` value in the language sections, the grammar, the guide and the
+  skill; `docs/architecture/memory-scopes.md`, the design of memory without a collector (Rust's ownership with
+  Goose's scopes), not implemented yet.
+- VS Code extension: `defer`, the conditional and `const v, err` (highlighting, completion, outline, snippets).
+
+### Removed
+
+- `docker/Dockerfile` that cross-built the runtimes: every GitHub release has the runtimes of all platforms, and
+  `fogu build --compile --target` downloads the one it needs.
+
 ### Changed
 
+- `fogu fmt` keeps the space the author wrote before `?` and `:` (`c ? a : b` stays as it is; `f()?` and
+  `{ a: 1 }` are unchanged).
 - `fogu build --compile`: embedded files follow the bundle's JSON as raw bytes instead of base64
   (an embedded file costs its own size, and is no longer decoded at start). Executables built by
   earlier versions are still read.
