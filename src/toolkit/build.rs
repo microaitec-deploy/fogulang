@@ -1359,8 +1359,8 @@ fn write_bundled(bundle: &Bundle, service: Option<&super::service::ServiceSpec>,
         bytes.truncate(start);
     }
     // the embedded files follow the JSON as they are: [offset, length] each —
-    // or, for a runtime from before 0.8.7 (`--runtime`, a desktop host), inside
-    // the JSON as base64, the only layout it reads
+    // or, for a runtime not known to read that (one from before 0.8.7 given with
+    // `--runtime`, a desktop host), inside the JSON as base64, which all read
     let legacy = target != Some("wasm") && reads_only_base64(&bytes);
     let mut blob: Vec<u8> = Vec::with_capacity(if legacy { 0 } else { bundle.assets.values().map(Vec::len).sum() });
     let mut index = serde_json::Map::new();
@@ -1531,31 +1531,30 @@ fn read_tail(exe: &Path) -> Option<Vec<u8>> {
     Some(payload)
 }
 
-/// A message only a runtime that reads raw embedded files has (0.8.7 on), and
-/// one every runtime that reads bundles has: how the writer tells them apart.
+/// What tells the writer that a runtime reads raw embedded files: this mark, kept
+/// in every runtime from 0.8.8 on, or the message below, which the 0.8.7 runtimes
+/// have (not all of them: where the compiler builds short texts in code, as on
+/// macOS x64, it is not in the file — such a runtime gets base64, which it reads too).
+#[used]
+static RAW_MARK: [u8; 24] = *b"FOGU-BUNDLE-RAW-FILES-01";
 const RAW_READER: &str = "corrupted bundle: empty";
-const ANY_READER: &str = "corrupted bundle: no entry";
 
-/// Is `runtime` a Fogu runtime from before 0.8.7? It reads a bundle as one JSON
-/// document, so bytes after the JSON are "trailing characters" to it.
+/// Must the embedded files go into the JSON as base64? Yes unless `runtime` is
+/// known to read them raw: a runtime from before 0.8.7 reads a bundle as one JSON
+/// document, so bytes after the JSON are "trailing characters" to it, and base64
+/// is what every runtime reads.
 fn reads_only_base64(runtime: &[u8]) -> bool {
-    // one pass: both messages start with the same words
-    const PREFIX: &[u8] = b"corrupted bundle: ";
-    let (any, raw) = (&ANY_READER.as_bytes()[PREFIX.len()..], &RAW_READER.as_bytes()[PREFIX.len()..]);
-    let (mut has_any, mut has_raw) = (false, false);
-    let mut at = 0;
-    while let Some(i) = runtime[at..].iter().position(|&b| b == PREFIX[0]) {
-        let rest = &runtime[at + i..];
-        if rest.starts_with(PREFIX) {
-            has_any |= rest[PREFIX.len()..].starts_with(any);
-            has_raw |= rest[PREFIX.len()..].starts_with(raw);
-            if has_raw {
-                return false;
+    fn has(hay: &[u8], needle: &[u8]) -> bool {
+        let mut at = 0;
+        while let Some(i) = hay[at..].iter().position(|&b| b == needle[0]) {
+            if hay[at + i..].starts_with(needle) {
+                return true;
             }
+            at += i + 1;
         }
-        at += i + 1;
+        false
     }
-    has_any
+    !has(runtime, &RAW_MARK) && !has(runtime, RAW_READER.as_bytes())
 }
 
 /// The JSON of a bundle and the bytes after it (the embedded files).
@@ -1588,7 +1587,7 @@ fn asset_bytes<'a>(data: &Json, blob: &'a [u8]) -> Option<std::borrow::Cow<'a, [
 #[cfg(not(target_family = "wasm"))]
 fn extract(payload: &[u8], memory: bool) -> Result<Embedded, String> {
     let (j, blob) = split_payload(payload)?;
-    let entry = j["entry"].as_str().ok_or(ANY_READER)?.to_string();
+    let entry = j["entry"].as_str().ok_or("corrupted bundle: no entry")?.to_string();
     let service = super::service::ServiceSpec::from_json(&j["service"], j["name"].as_str().unwrap_or("app"))
         .map_err(|e| format!("corrupted bundle: {}", e))?;
     let files = j["files"].as_object().ok_or("corrupted bundle: no files")?;
@@ -1682,7 +1681,11 @@ mod tests {
         let new = b"\x7fELF..corrupted bundle: no entry..corrupted bundle: empty..".to_vec();
         assert!(reads_only_base64(&old));
         assert!(!reads_only_base64(&new));
-        assert!(!reads_only_base64(b"not a Fogu runtime: corrupted"));
+        assert!(!reads_only_base64(b"..FOGU-BUNDLE-RAW-FILES-01.."));
+        // unknown (a 0.8.6 macOS x64 runtime has neither text): what every runtime reads
+        assert!(reads_only_base64(b"\xcf\xfa\xed\xfe corrupted bundle: "));
+        // this very executable reads raw files
+        assert!(!reads_only_base64(&std::fs::read(std::env::current_exe().unwrap()).unwrap()));
 
         let dir = std::env::temp_dir().join(format!("fogu-bundle-compat-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
