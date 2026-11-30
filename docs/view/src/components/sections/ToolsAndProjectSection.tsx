@@ -100,7 +100,7 @@ fogu init | add | remove | install | update | list | pm`}
               <tr><td className="py-2 pr-4"><code>E0206</code></td><td><code>?</code> outside a function, or in a function whose return type has no <code>error</code></td></tr>
               <tr><td className="py-2 pr-4"><code>E0207</code> · <code>E0208</code></td><td>type mismatch · unknown type</td></tr>
               <tr><td className="py-2 pr-4"><code>E0209</code> · <code>E0210</code></td><td>wrong number of arguments · operator not applicable to these types</td></tr>
-              <tr><td className="py-2 pr-4"><code>W0001</code> · <code>W0002</code> · <code>W0003</code> · <code>W0004</code></td><td>warnings: unused variable · unused import · unreachable code · shadowed variable</td></tr>
+              <tr><td className="py-2 pr-4"><code>W0001</code> · <code>W0002</code> · <code>W0003</code> · <code>W0004</code> · <code>W0007</code></td><td>warnings: unused variable · unused import · unreachable code · shadowed variable · a <code>const</code> whose content is changed</td></tr>
               <tr><td className="py-2 pr-4"><code>E0300</code></td><td>deadlock between tasks</td></tr>
             </tbody>
           </table>

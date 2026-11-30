@@ -162,7 +162,8 @@ export { area as default }
 
 ```ebnf
 let_decl      = ( "let" | "const" ) let_target "=" expr [ ";" ] ;
-               /* "let" is mutable, "const" is not; the initializer is required */
+               /* "let" is mutable, "const" is not (nor is what it holds, through it:
+                  a warning of "fogu check", an error from 0.9.0); the initializer is required */
 let_target    = IDENT [ ":" type ]
               | "[" let_name { "," let_name } "]"     /* no trailing comma */
               | let_name "," let_name { "," let_name } ;

@@ -347,6 +347,9 @@ struct Scope {
     /// Names of this scope that cannot be assigned: `const`, functions,
     /// structs, interfaces, imports, loop variables, `match` bindings, `this`.
     immutable: HashSet<String>,
+    /// Names of this scope declared with `const` (a subset of `immutable`):
+    /// what they hold is not to be changed through them either.
+    consts: HashSet<String>,
     /// The annotation of the variables declared here with one (`let x: int`).
     annotated: HashMap<String, TypeExpr>,
     /// The structs declared directly in this scope (L11: `S()`, `new N(1)`, methods).
@@ -500,6 +503,36 @@ fn declared_by(s: &Stmt) -> Vec<String> {
             ExportKind::Names { .. } | ExportKind::All { .. } | ExportKind::Default(_) => Vec::new(),
         },
         _ => Vec::new(),
+    }
+}
+
+/// The names a list of statements declares with `const`.
+fn consts(stmts: &[Stmt]) -> HashSet<String> {
+    fn of(s: &Stmt, out: &mut HashSet<String>) {
+        match s {
+            Stmt::Let { mutable: false, .. } | Stmt::LetList { mutable: false, .. } => out.extend(declared_by(s)),
+            Stmt::Export(e) => match &**e {
+                ExportKind::Let { mutable: false, .. } | ExportKind::LetList { mutable: false, .. } => out.extend(declared_by(s)),
+                ExportKind::DefaultDecl(d) => of(d, out),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    let mut out = HashSet::new();
+    for s in stmts {
+        of(s, &mut out);
+    }
+    out
+}
+
+/// The name an assignment target starts at: `cfg` of `cfg.a[0].b`.
+fn root_name(target: &Expr) -> Option<&str> {
+    match target {
+        Expr::Ident(n) => Some(n.as_str()),
+        Expr::Access { target, .. } | Expr::OptAccess { target, .. } | Expr::Index { target, .. } => root_name(target),
+        Expr::OptChain(inner) => root_name(inner),
+        _ => None,
     }
 }
 
@@ -772,6 +805,7 @@ impl Resolver<'_> {
         immutable.extend(declared.iter().filter(|n| !fn_boundary || *n == "this").cloned());
         self.scopes.push(Scope {
             immutable,
+            consts: consts(stmts),
             declared,
             all,
             fn_boundary,
@@ -877,6 +911,22 @@ impl Resolver<'_> {
             }
         }
         None
+    }
+
+    /// Warns that what the `const` `name` holds is changed through it (by an
+    /// assignment to a field or an element, or by `method`). An error from 0.9.0.
+    fn const_changed(&mut self, name: &str, method: Option<&str>) {
+        if name.starts_with('_') || !self.binding(name).is_some_and(|s| s.consts.contains(name)) {
+            return;
+        }
+        let how = match method {
+            Some(m) => format!("'{}.{}()' changes it", name, m),
+            None => "this assignment changes it".to_string(),
+        };
+        self.warnings.push(format!(
+            "line {}: const '{}' is changed: {} (an error from Fogu 0.9.0; declare it with 'let')",
+            self.line, name, how
+        ));
     }
 
     fn type_of(&self, name: &str) -> Ty {
@@ -1511,6 +1561,12 @@ impl Resolver<'_> {
             Expr::Assign { target, value, op } => {
                 let value_ty = self.expr_ty(value)?;
                 self.expr(target)?;
+                // `cfg.replicas = 5`, `xs[0] = 1` of a `const`: what it holds is changed
+                if !matches!(&**target, Expr::Ident(_)) {
+                    if let Some(name) = root_name(target) {
+                        self.const_changed(name, None);
+                    }
+                }
                 if let Expr::Ident(name) = &**target {
                     if self.binding(name).is_some_and(|s| s.immutable.contains(name.as_str())) {
                         return self.fail(format!("cannot assign to '{}' because it is a const binding", name));
@@ -1599,6 +1655,17 @@ impl Resolver<'_> {
             arg_tys.push(self.expr_ty(a)?);
         }
         if let Expr::Access { target, field } = callee {
+            // `xs.push(1)`, `m.set(k, v)` of a `const` known to be a list or a map
+            if let Expr::Ident(name) = &**target {
+                let changes = match self.type_of(name) {
+                    Ty::List => matches!(field.as_str(), "push" | "pop" | "shift" | "unshift" | "insert" | "remove" | "clear"),
+                    Ty::Map => matches!(field.as_str(), "set" | "remove" | "clear"),
+                    _ => false,
+                };
+                if changes {
+                    self.const_changed(name, Some(field));
+                }
+            }
             match &**target {
                 // `"s".foo()`, `[1].pushh(2)`: the methods of str and list are known
                 Expr::Str(_) | Expr::List(_) => {
@@ -1782,6 +1849,20 @@ mod tests {
                 "line 1: unused import 'json'",
             ]
         );
+    }
+
+    #[test]
+    fn warns_about_a_const_whose_content_is_changed() {
+        let src = "const cfg = {a: 1}\ncfg.a = 2\ncfg[\"b\"] = 3\nconst xs = [1]\nxs.push(2)\nxs[0] = 5\nprint(cfg, xs)\n";
+        let r = run(src);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(r.warnings.len(), 4, "{:?}", r.warnings);
+        assert!(r.warnings[0].starts_with("line 2: const 'cfg' is changed: this assignment changes it"), "{:?}", r.warnings);
+        assert!(r.warnings[2].contains("'xs.push()' changes it"), "{:?}", r.warnings);
+        // `let`, reads, methods that change nothing, `this` and names with `_` are left alone
+        let ok = "let m = {a: 1}\nm.a = 2\nconst ys = [2, 1]\nprint(ys.sort(), ys[0], ys.len())\nconst _z = {}\n_z.a = 1\nstruct P { x: int\n fn set(v) { this.x = v } }\nprint(m)\n";
+        let r = run(ok);
+        assert!(r.errors.is_empty() && r.warnings.is_empty(), "{:?} {:?}", r.errors, r.warnings);
     }
 
     #[test]

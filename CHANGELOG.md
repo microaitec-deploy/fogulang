@@ -6,6 +6,16 @@ be incompatible changes (spec §75).
 
 ## [Unreleased]
 
+### Changed
+
+- **A `const` is a constant: what it holds is not to be changed through it.** `fogu check` warns (W0007) about
+  `cfg.port = 1`, `xs[0] = 1` and `xs.push(1)` when `cfg` and `xs` are declared with `const` — an assignment to a
+  field or an element at any depth, and the methods that change a list (`push pop shift unshift insert remove
+  clear`) or a map (`set remove clear`) when the name is known to hold one. The program still runs: this becomes
+  an error in Fogu 0.9.0, so declare with `let` what the program changes. Checked by name, before the program
+  runs (no cost at run time): another name of the same value (`let b = cfg`) can still change it, and a native
+  object (a server, a `WaitGroup`, a database connection) is used as before.
+
 ## [0.8.7] - 2026-11-30
 
 The language reads better — `defer`, `c ? a : b`, statements in an `if` value, `const v, err = f()` — and the

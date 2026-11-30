@@ -18,7 +18,8 @@ cannot match an annotation, wrong number of arguments). Folders are searched
 recursively (skipping hidden folders, node_modules, target, dist and
 fogu_modules); without paths, every .fg file under the current folder.
 
-Warnings: unused variables and imports, unreachable code, shadowed variables
+Warnings: unused variables and imports, unreachable code, shadowed variables,
+a const whose content is changed through it (an error from Fogu 0.9.0)
 (prefix a name with '_' to silence the warnings about it).
 
 Options:

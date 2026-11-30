@@ -568,7 +568,9 @@ Immutable binding:
 const name = "Fogu"
 ```
 
-`const` makes the binding immutable, not necessarily the referenced object.
+`const` declares a constant: the binding is immutable, and what it holds is not to be changed
+through it (`fogu check` warns, W0007; an error from Fogu 0.9.0). Another name of the same value may
+still change it.
 
 Example:
 

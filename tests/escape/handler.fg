@@ -2,7 +2,7 @@
 // `fogu check --escape` answers for the shapes a request handler has.
 import json from "fogu:json"
 
-const routes = {}
+let routes = {}
 
 struct Point {
     x = 0
@@ -11,21 +11,21 @@ struct Point {
 
 fn render(items) {
     // the back-link shape that reference counting alone never frees
-    const page = { title: "items" }
-    const rows = []
+    let page = { title: "items" }
+    let rows = []
     for item in items {
         const row = { name: item, page: page }
         rows.push(row)
     }
     page.rows = rows
-    const origin = new Point()
+    let origin = new Point()
     origin.x = len(items)
     return json.stringify({ title: page.title, count: len(rows), x: origin.x })
 }
 
 fn collect(items) {
-    const seen = {}
-    const out = []
+    let seen = {}
+    let out = []
     for item in items {
         if !seen.has(item) {
             seen.set(item, true)

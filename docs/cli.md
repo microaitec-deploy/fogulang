@@ -205,7 +205,9 @@ default value), and a variadic `...rest` accepts any number.
 
 **Warnings** — unused local variables (W0001) and imports (W0002), code after
 `return`/`break`/`continue` (W0003), a variable that shadows another one of an
-enclosing block of the same function (W0004). Prefix a name with `_` to
+enclosing block of the same function (W0004), a `const` whose content is changed
+through it — `cfg.port = 1`, `xs[0] = 1`, `xs.push(1)` (W0007: an error from Fogu 0.9.0; for a
+method, only when the name is known to hold a list or a map). Prefix a name with `_` to
 silence the warnings about it. Warnings never fail the check unless
 `--strict`/`--deny-warnings` is given.
 

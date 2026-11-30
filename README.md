@@ -123,7 +123,7 @@ fogu test                  # run the *.test.fg tests
 
 ```fogu
 let counter = 0           // mutable
-const name = "Fogu"       // immutable binding (the object may still change)
+const name = "Fogu"       // a constant: not assigned again, its content not changed
 
 print(typeof(42))         // int    (64-bit signed; 1_000_000, 0xff, 0b1010)
 print(typeof(3.14))       // float  (IEEE 754; 1e-9)

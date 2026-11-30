@@ -36,7 +36,7 @@ servers, workers) must be started in the background and tested with a client.
 
 ```fogu
 let count = 0                     // mutable;  `var` does NOT exist
-const name = "Fogu"               // immutable binding
+const name = "Fogu"               // a constant (use let for a map or list you change)
 const msg = `Hi ${name}, ${count + 1}`   // template string
 // types: nil bool int float str duration list map buffer fn struct chan error
 const wait = 1500ms               // durations: 500ms 2s 5m 1h 1d; 1s + 500ms == 1500ms

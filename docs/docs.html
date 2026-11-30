@@ -542,8 +542,10 @@ for i in 1..4 {
     <!-- ================= LANGUAGE ================= -->
     <section id="variables" data-group="Language" data-title="Variables and types" class="scroll-mt-20 mt-16">
       <h2 class="text-2xl font-bold">Variables and types</h2>
-      <p><code>let</code> creates a mutable variable; <code>const</code> an immutable binding (the referenced object may
-      still change). Scope is lexical, each <code>{ }</code> block creates a new scope and there is <strong>no hoisting</strong>.
+      <p><code>let</code> creates a mutable variable; <code>const</code> a constant: the name
+      cannot be assigned again and what it holds — a map, a list, a struct — is not to be changed through it
+      (<code>cfg.port = 1</code>, <code>xs.push(1)</code>: <code>fogu check</code> warns, W0007, and Fogu 0.9.0 refuses it;
+      declare with <code>let</code> what the program changes). Scope is lexical, each <code>{ }</code> block creates a new scope and there is <strong>no hoisting</strong>.
       Declaring the same name twice in the same scope is an error.</p>
       <script type="text/x-fogu">let counter = 0
 counter += 1
@@ -1602,7 +1604,8 @@ export const origin = [floor(0.5), root(4), m.abs(-1)]
 export { area as default }</script>
       <h3 id="grammar-3-declarations" class="text-lg font-semibold mt-8">3. Declarations</h3>
       <script type="text/x-fogu" data-lang="ebnf" data-title="EBNF">let_decl      = ( "let" | "const" ) let_target "=" expr [ ";" ] ;
-               /* "let" is mutable, "const" is not; the initializer is required */
+               /* "let" is mutable, "const" is not (nor is what it holds, through it:
+                  a warning of "fogu check", an error from 0.9.0); the initializer is required */
 let_target    = IDENT [ ":" type ]
               | "[" let_name { "," let_name } "]"     /* no trailing comma */
               | let_name "," let_name { "," let_name } ;
@@ -4392,7 +4395,7 @@ fogu init | add | remove | install | update | list | pm</script>
             <tr><td class="py-2 pr-4"><code>E0206</code></td><td><code>?</code> outside a function, or in a function whose return type has no <code>error</code></td></tr>
             <tr><td class="py-2 pr-4"><code>E0207</code> · <code>E0208</code></td><td>type mismatch · unknown type</td></tr>
             <tr><td class="py-2 pr-4"><code>E0209</code> · <code>E0210</code></td><td>wrong number of arguments · operator not applicable to these types</td></tr>
-            <tr><td class="py-2 pr-4"><code>W0001</code> · <code>W0002</code> · <code>W0003</code> · <code>W0004</code></td><td>warnings: unused variable · unused import · unreachable code · shadowed variable</td></tr>
+            <tr><td class="py-2 pr-4"><code>W0001</code> · <code>W0002</code> · <code>W0003</code> · <code>W0004</code> · <code>W0007</code></td><td>warnings: unused variable · unused import · unreachable code · shadowed variable · a <code>const</code> whose content is changed</td></tr>
             <tr><td class="py-2 pr-4"><code>E0300</code></td><td>deadlock between tasks</td></tr>
           </tbody>
         </table>

@@ -12,8 +12,10 @@ export const LanguageSection: React.FC<Props> = ({ onRun }) => {
       <section id="variables" data-group="Language" data-title="Variables and types" className="scroll-mt-20 mt-16">
         <h2 className="text-2xl font-bold">Variables and types</h2>
         <p>
-          <code>let</code> creates a mutable variable; <code>const</code> an immutable binding (the referenced object may
-          still change). Scope is lexical, each <code>{`{ }`}</code> block creates a new scope and there is <strong>no hoisting</strong>.
+          <code>let</code> creates a mutable variable; <code>const</code> a constant: the name
+          cannot be assigned again and what it holds — a map, a list, a struct — is not to be changed through it
+          (<code>cfg.port = 1</code>, <code>xs.push(1)</code>: <code>fogu check</code> warns, W0007, and Fogu 0.9.0 refuses it;
+          declare with <code>let</code> what the program changes). Scope is lexical, each <code>{`{ }`}</code> block creates a new scope and there is <strong>no hoisting</strong>.
           Declaring the same name twice in the same scope is an error.
         </p>
         <DocCodeBlock
