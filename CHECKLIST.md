@@ -278,7 +278,6 @@ to what already exists.
 
 - [~] AST → bytecode compiler, VM (0.8.1, opt-in); closures in bytecode: not yet
 - [ ] Integrate the JIT with the VM
-- [ ] GC (tracing, or reference counting with cycle collection)
 - [~] Fuzzing of the lexer and the parser (`tests/fuzz.rs`, see §15); the bytecode compiler and the VM: not yet
 
 ### Phase J — Extensibility and ecosystem (high)
