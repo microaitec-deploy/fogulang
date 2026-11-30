@@ -61,7 +61,7 @@ print(err)
                 "api": [
                     ("ai.client({ provider, model, apiKey, baseUrl, timeout, headers, maxTokens } | \"provider/model\")", "AiClient", "Provider <code>compatible</code> + <code>baseUrl</code> for any OpenAI-style server."),
                     ("client.chat(prompt | { messages, prompt, system, model, temperature, maxTokens, topP, stop, tools, toolChoice, json })", "map · error", "<code>{ text, toolCalls, finishReason, usage: { inputTokens, outputTokens }, model, message }</code>."),
-                    ("client.stream(same)", "AiStream · error", "<code>next(timeout?)</code> → the next piece of text or nil at the end; <code>collect()</code> → like <code>chat</code>; fields <code>text done result</code>."),
+                    ("client.stream(same)", "AiStream · error", "The answer a piece at a time, as a stream: <code>for piece in s</code>, or <code>stream.from(s)</code> for the operators of <a class=\"underline\" href=\"#mod-stream\">fogu:stream</a> — <code>stream.from(s).pipe(dest)</code> sends the answer to a WebSocket, a chan or a <code>web.stream()</code> response as it comes. Also <code>next(timeout?)</code> → the next piece of text or nil at the end; <code>collect()</code> → like <code>chat</code>; <code>close()</code> stops reading (so does <code>take(n)</code>); fields <code>text done result error</code>."),
                     ("client.models()", "list · error", "<code>[{ id, name }]</code>."),
                     ("client.embed(text | [texts], { model })", "list · error", "Vectors (OpenAI-style and Gemini)."),
                     ("message: { role: \"system\" | \"user\" | \"assistant\" | \"tool\", content, toolCalls, toolCallId, name }", "", "<code>result.message</code> can be appended to continue the conversation."),
@@ -82,9 +82,11 @@ import ai from "fogu:ai"
 const llm = ai.client({ provider: "anthropic" })?          // $ANTHROPIC_API_KEY
 print(llm.chat("Say hi in Portuguese, one word")?.text)
 
-const s = llm.stream("Count to 3")?
-while true { const t = s.next()?; if t == nil { break }; Fogu.write(t) }
+const s = llm.stream("Count to 3")?                         // a stream: the pieces as they come
+for piece in s { Fogu.write(piece) }
 print()
+// with fogu:stream (import stream from "fogu:stream"): the answer sent on as it comes
+//   stream.from(llm.stream("Tell a story")?).pipe(ws)      a WebSocket, a chan, a web.stream() response
 
 const weather = ai.tool("weather", "Current temperature of a city",
     { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
@@ -101,13 +103,14 @@ print(answer.steps[0].toolCalls[0].name, answer.steps[0].toolCalls[0].arguments)
                 "h3": "MCP servers and clients",
                 "api": [
                     ("ai.mcpServer({ name, version, title, instructions })", "McpServer", "A <a class=\"underline\" href=\"https://modelcontextprotocol.io\">Model Context Protocol</a> server (protocol 2025-06-18, also 2025-03-26 and 2024-11-05) that Claude Desktop, Claude Code, IDEs and agents can use."),
-                    ("server.tool(ai.tool(…)) · server.tool(name, description, schema, run)", "McpServer", "A tool; <code>run(args)</code> returns a value (sent as text, maps also as <code>structuredContent</code>) or an <code>error</code> (sent as <code>isError</code>). A runtime error in a tool is reported to the client, the server keeps running."),
+                    ("server.tool(ai.tool(…)) · server.tool(name, description, schema, run)", "McpServer", "A tool; <code>run(args)</code> returns a value (sent as text, maps also as <code>structuredContent</code>) or an <code>error</code> (sent as <code>isError</code>). It may also return a <strong>stream</strong> — the answer of <code>client.stream(…)</code>, a <a class=\"underline\" href=\"#mod-stream\">fogu:stream</a>, a readable: it is read to its end and joined as the result, and a client that asked for progress gets each piece as it comes (over stdio; the HTTP transport answers once). A runtime error in a tool is reported to the client, the server keeps running."),
                     ("server.resource(uri, { name, description, mimeType }, fn() → text) · server.prompt(name, { description, arguments: [{ name, required }] }, fn(args) → text | [{ role, text }])", "McpServer", ""),
                     ("server.serveStdio()", "nil", "Serves on stdin/stdout until stdin closes — the transport of local servers. Do not <code>print</code> anything else in this mode (use <code>log</code> on stderr)."),
                     ("server.listen(port, { path = \"/mcp\", host = \"127.0.0.1\", token, origins })", "int · error", "Streamable HTTP (JSON answers). <code>token</code> requires <code>Authorization: Bearer</code>; requests from browsers are only accepted from <code>localhost</code> or <code>origins</code>."),
                     ("server.handle(message)", "map · list · nil", "One JSON-RPC message (str or map) → the answer: tests, or another transport."),
                     ("ai.mcpClient({ command, args, env, cwd, stderr } | { url, headers }, { timeout = 30s })", "McpClient · error", "Starts a local server (stdio) or connects to a remote one (Streamable HTTP, JSON or SSE answers); fields <code>serverInfo protocolVersion capabilities instructions closed</code>."),
-                    ("mcp.listTools() · callTool(name, args) · listResources() · readResource(uri) · listPrompts() · getPrompt(name, args) · ping() · close()", "", "<code>callTool</code> → the structured result, else the text; a tool's <code>isError</code> is an error value."),
+                    ("mcp.notifications()", "McpNotifications", "What the server sends without being asked — progress, log messages, lists that changed — as a stream of <code>{ method, params }</code>: <code>for n in mcp.notifications()</code>, <code>stream.from(…)</code>, <code>next(timeout?)</code>, <code>close()</code>; it ends when the client closes. Nothing is kept before it is asked for; at most 1024 wait to be read. <code>callTool(name, args, { progress: true })</code> (or a token of your own) asks the server to report the progress of that call there (<code>notifications/progress</code>, with <code>params.progressToken</code>)."),
+                    ("mcp.listTools() · callTool(name, args, { progress }?) · listResources() · readResource(uri) · listPrompts() · getPrompt(name, args) · ping() · close()", "", "<code>callTool</code> → the structured result, else the text; a tool's <code>isError</code> is an error value."),
                     ("mcp.tools()", "list", "The server's tools as <code>ai.tool</code> values: <code>ai.agent({ client, tools: mcp.tools()? })</code> lets a model use any MCP server."),
                 ],
                 "example": r'''

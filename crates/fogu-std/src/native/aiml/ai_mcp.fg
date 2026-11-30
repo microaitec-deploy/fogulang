@@ -3,6 +3,7 @@
 // helper that turns any error of a handler into an error value. The value of the
 // last line is the factory `ai.mcpServer` calls.
 import json from "fogu:json"
+import stream from "fogu:stream"
 import system from "fogu:system"
 import web from "fogu:web"
 
@@ -22,6 +23,7 @@ const pick = fn(cond, yes, no) {
 
 const asText = fn(v) {
     if typeof(v) == "str" { return v }
+    if typeof(v) == "buffer" { return v.text() }
     return json.stringify(v)
 }
 
@@ -32,7 +34,7 @@ const createServer = fn(options) {
     const tools = {}
     const resources = {}
     const prompts = {}
-    const server = { info: info }
+    const server = { info: info, notify: nil }
 
     const ok = (id, result) => ({ jsonrpc: "2.0", id: id, result: result })
     const fail = (id, code, message) => ({ jsonrpc: "2.0", id: id, error: { code: code, message: message } })
@@ -100,7 +102,26 @@ const createServer = fn(options) {
         "tools/call": fn(params) {
             const t = tools[params?.name ?? ""]
             if t == nil { return nil, error("unknown tool: " + str(params?.name)) }
-            return toolResult(safeCall(t.run, params.arguments ?? {}))
+            const r = safeCall(t.run, params.arguments ?? {})
+            const v = unpair(r)
+            // a tool that answers with a stream (an ai.stream answer, a fogu:stream, a
+            // readable): read to its end and joined as the result. A client that asked
+            // for progress gets each piece as it comes, where the transport can send it.
+            if stream.is(v) {
+                const token = params._meta?.progressToken
+                const parts = []
+                for piece in v {
+                    const text = asText(piece)
+                    parts.push(text)
+                    if token != nil && server.notify != nil {
+                        server.notify({ jsonrpc: "2.0", method: "notifications/progress",
+                            params: { progressToken: token, progress: parts.len(), message: text } })
+                    }
+                }
+                if v.error != nil { return toolResult(v.error) }
+                return toolResult(parts.join(""))
+            }
+            return toolResult(r)
         },
         "resources/list": fn(params) {
             return { resources: resources.values().map(fn(r) {
@@ -193,6 +214,8 @@ const createServer = fn(options) {
 
     // the stdio transport: one JSON message per line on stdin/stdout (Claude Desktop, Claude Code…)
     server.serveStdio = fn() {
+        // this transport can speak first: progress of a tool that answers with a stream
+        server.notify = (msg) => print(json.stringify(msg))
         while true {
             const line = system.readLine()
             if line == nil { break }                             // the client closed stdin

@@ -10,8 +10,8 @@
 //! const claude = ai.client({ provider: "anthropic" })?     // $ANTHROPIC_API_KEY
 //! print(claude.chat("Say hi in Portuguese")?.text)
 //!
-//! const s = claude.stream({ system: "Be brief", messages: [{ role: "user", content: "A haiku" }] })? 
-//! while true { const t = s.next()?; if t == nil { break }; print(t) }
+//! const s = claude.stream({ system: "Be brief", messages: [{ role: "user", content: "A haiku" }] })?
+//! for piece in s { print(piece) }             // a stream: also stream.from(s).pipe(ws)
 //!
 //! const weather = { name: "weather", description: "Current weather of a city",
 //!     parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
@@ -1214,6 +1214,8 @@ struct StreamState {
     text: String,
     result: Option<ChatRes>,
     error: Option<String>,
+    /// `close()`: the answer is not read any further
+    closed: bool,
 }
 
 impl StreamState {
@@ -1223,7 +1225,7 @@ impl StreamState {
         if let Some(e) = &self.error {
             return Some(Err(e.clone()));
         }
-        if self.result.is_some() {
+        if self.result.is_some() || self.closed {
             return Some(Ok(None));
         }
         loop {
@@ -1269,10 +1271,47 @@ impl FoguObject for StreamValue {
         let s = self.state.borrow();
         Some(match field {
             "text" => Value::Str(s.text.clone().into()),
-            "done" => Value::Bool(s.result.is_some() || s.error.is_some()),
+            "done" => Value::Bool(s.result.is_some() || s.error.is_some() || s.closed),
             "result" => s.result.as_ref().map_or(Value::Nil, res_value),
+            // what ended it early (`for piece in s`, `stream.from(s)` read it)
+            "error" => match &s.error {
+                Some(e) => Value::Error(Rc::new(crate::runtime::value::ErrorValue {
+                    message: e.strip_prefix(crate::runtime::value::ERR_VALUE_PREFIX).unwrap_or(e).to_string(),
+                    cause: Value::Nil,
+                    trace: Vec::new(),
+                })),
+                None => Value::Nil,
+            },
             _ => return None,
         })
+    }
+
+    fn call(&mut self, method: &str, args: &[Value]) -> Result<Value, String> {
+        let mut s = self.state.borrow_mut();
+        match method {
+            // close(): stop reading; the request to the provider is dropped
+            "close" | "cancel" => {
+                max_args(args, 0, method)?;
+                if s.result.is_none() && !s.closed {
+                    s.closed = true;
+                    // the reader thread stops at its next send
+                    s.rx = channel().1;
+                }
+                Ok(Value::Nil)
+            }
+            // the `for` loop records the error that ended it
+            "__fail" => {
+                if s.error.is_none() {
+                    s.error = Some(match args.first() {
+                        Some(Value::Error(e)) => e.message.clone(),
+                        Some(other) => other.to_display_string(),
+                        None => "the stream failed".into(),
+                    });
+                }
+                Ok(Value::Nil)
+            }
+            other => Err(format!("method '{}' does not exist on AiStream (next collect close)", other)),
+        }
     }
 
     fn start_async(&mut self, method: &str, args: &[Value]) -> Option<Result<Poller, String>> {
@@ -1324,7 +1363,7 @@ impl FoguObject for StreamValue {
     }
 
     fn methods(&self) -> Vec<&'static str> {
-        vec!["next", "collect"]
+        vec!["next", "collect", "close"]
     }
 }
 
@@ -1371,7 +1410,7 @@ impl FoguObject for ClientValue {
                     let req = parse_req(&cfg, args.first(), "stream")?;
                     let (tx, rx) = channel();
                     std::thread::spawn(move || run_stream(cfg, req, tx));
-                    let state = Rc::new(RefCell::new(StreamState { rx, text: String::new(), result: None, error: None }));
+                    let state = Rc::new(RefCell::new(StreamState { rx, text: String::new(), result: None, error: None, closed: false }));
                     // wait until the provider accepted the request
                     Box::new(move || {
                         let mut s = state.borrow_mut();

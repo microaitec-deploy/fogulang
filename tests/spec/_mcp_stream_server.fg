@@ -1,0 +1,12 @@
+// The MCP server ai_streams.fg starts as a child: a tool that answers with a stream.
+import ai from "fogu:ai"
+import stream from "fogu:stream"
+import time from "fogu:time"
+
+const mcp = ai.mcpServer({ name: "streams", version: "0.1.0" })
+// each piece takes a moment, as a model's answer does
+mcp.tool("spell", "Spells a word, a letter at a time", { type: "object", properties: { word: { type: "string" } } }, fn(args) {
+    return stream.from(args.word).tap((c) => time.delay(2ms)).map((c) => c.upper())
+})
+mcp.tool("plain", "Answers at once", {}, (args) => "done")
+mcp.serveStdio()

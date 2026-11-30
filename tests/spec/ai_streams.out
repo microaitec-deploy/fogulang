@@ -1,0 +1,21 @@
+true false false false
+true
+[Fogu , is , one , language.] nil true Fogu is one language.
+[FOGU, IS, LANGUAGE.] nil
+4 nil
+Fogu |is |one |language.
+[Fogu , is ] true
+Fogu 
+nil true
+nil true
+{"content":[{"text":"abc","type":"text"}],"isError":false}
+{"content":[{"text":"Fogu is one language.","type":"text"}],"isError":false}
+{"content":[{"text":"the source went away","type":"text"}],"isError":true}
+[{"message":"a","progress":1,"progressToken":"t1"},{"message":"b","progress":2,"progressToken":"t1"},{"message":"c","progress":3,"progressToken":"t1"}]
+0
+true
+FOGU
+[1:F, 2:O, 3:G, 4:U]
+AB 0
+done 0
+nil true

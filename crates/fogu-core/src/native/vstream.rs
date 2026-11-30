@@ -691,7 +691,12 @@ fn from(args: &[Value]) -> Result<Value, String> {
         Some(Value::Str(s)) => Kind::Items(s.chars().map(|c| Value::Str(c.into())).collect::<Vec<_>>().into_iter()),
         Some(Value::Object(o)) if is_value_stream(o) => return Ok(Value::Object(o.clone())),
         Some(Value::Object(o)) if crate::runtime::interpreter::is_stream(o) => Kind::Readable(o.clone()),
-        Some(other) => return Err(format!("stream.from: expects a list, a range, a chan, a text, a readable, a WebSocket or a gRPC stream, got '{}'", other.type_name())),
+        Some(other) => {
+            return Err(format!(
+                "stream.from: expects a list, a range, a chan, a text, a readable, a WebSocket, a gRPC stream, an answer of ai.stream or the notifications of an MCP client, got '{}'",
+                other.type_name()
+            ))
+        }
         None => Kind::Items(Vec::new().into_iter()),
     };
     Ok(value(Node::new(kind, None)))
@@ -718,6 +723,14 @@ pub fn build() -> ModuleValue {
         }),
     );
     e.insert("from".into(), nfn_var("from", 0, from));
+    // is(v): a stream of values, or something `for` and `stream.from` read a piece at a time
+    e.insert(
+        "is".into(),
+        nfn_var("is", 1, |args| {
+            crate::native::util::max_args(args, 1, "stream.is")?;
+            Ok(Value::Bool(matches!(&args[0], Value::Object(o) if is_value_stream(o) || crate::runtime::interpreter::is_stream(o))))
+        }),
+    );
     e.insert("of".into(), nfn_var("of", 0, |args| Ok(value(Node::new(Kind::Items(args.to_vec().into_iter()), None)))));
     // range(start, end?, step = 1): end excluded; no end = infinite
     e.insert(

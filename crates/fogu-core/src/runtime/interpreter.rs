@@ -3772,7 +3772,7 @@ fn array_equal(a: &Value, b: &Value) -> bool {
 /// Is `o` a readable stream (`for x in o` reads it a piece at a time)? A
 /// WebSocket is one too: its messages until it closes, and so is a gRPC stream.
 pub fn is_stream(o: &NativeObjectRef) -> bool {
-    o.with_name(|n| matches!(n, "ReadStream" | "HttpStream" | "Stream" | "WebSocket" | "GrpcStream"))
+    o.with_name(|n| matches!(n, "ReadStream" | "HttpStream" | "Stream" | "WebSocket" | "GrpcStream" | "AiStream" | "McpNotifications"))
 }
 
 /// The message of a value a sized list cannot hold.

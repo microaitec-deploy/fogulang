@@ -79,3 +79,24 @@ The lines of a 200 000-line file, filtered, parsed and summed through a stream: 
 request, an infinite chain with `take`, a producer task and a consumer with a buffer of 2 (the
 buffer never holds more), every terminal and operator, errors from a function of the chain and
 from `fail`, a writer stopped by cancellation, `interval`, a channel and a file as sources.
+
+## 0.8.7: the answers of models and MCP
+
+No new mechanism: two more sources, in the shape `for` already reads (an object with an
+asynchronous `next()` that gives a value, or nil at the end).
+
+- **`fogu:ai`**: the answer of `client.stream(req)` is a readable — `for piece in s`,
+  `stream.from(s).map(f).pipe(ws)`. `take(n)` and `close()` stop reading it: the request to the
+  provider is dropped. An error that ends it is in `s.error`, as for any readable.
+- **MCP client**: `client.notifications()` is what the server sends without being asked, as a
+  readable of `{ method, params }`. Nothing is queued until the program asks for it, and at most
+  1024 wait to be read (the oldest go): a server that talks to nobody costs no memory.
+  `callTool(name, args, { progress: true })` asks for the progress of one call there.
+- **MCP server**: a tool may *return* a stream. The server reads it to its end and joins it as
+  the result; when the client asked for progress and the transport can speak first (stdio), each
+  piece goes out as `notifications/progress`. So a tool that relays a model's answer shows it as
+  it comes, and a client that did not ask sees one result.
+
+`stream.is(v)` tells a stream (or a readable) from any other value. Checked in
+`tests/spec/ai_streams.fg`: a stand-in for a provider in the same program, a tool that answers with
+a stream, and an MCP server started as a child that reports progress letter by letter.

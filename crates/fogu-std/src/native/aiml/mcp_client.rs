@@ -2,6 +2,10 @@
 //! a local program spoken to over stdio (`{ command, args, env, cwd }`) or a
 //! remote one over Streamable HTTP (`{ url, headers }`). `client.tools()` turns
 //! the server's tools into `ai.tool` values that `ai.agent` can use.
+//! `client.notifications()` is what the server sends without being asked —
+//! progress, log messages, lists that changed — as a stream (`for n in …`,
+//! `stream.from(…)`); `callTool(name, args, { progress: true })` asks the
+//! server to report the progress of that call there.
 
 use ahash::AHashMap as HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -36,6 +40,35 @@ fn rpc_error(e: &Json) -> String {
 
 type Slot = Arc<Mutex<Option<Result<Json, String>>>>;
 
+/// What the server sends without being asked (`notifications/progress`,
+/// `notifications/message`…), kept for `client.notifications()`. Nothing is
+/// kept until the program asks for them, and at most [`NOTES_MAX`] wait to be
+/// read: beyond that the oldest go.
+#[derive(Default)]
+struct Notes {
+    wanted: AtomicBool,
+    queue: Mutex<std::collections::VecDeque<Json>>,
+    /// tokens of `callTool(…, { progress: true })`
+    tokens: AtomicU64,
+}
+
+const NOTES_MAX: usize = 1024;
+
+impl Notes {
+    fn push(&self, msg: &Json) {
+        if !self.wanted.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut q = lock(&self.queue);
+        if q.len() >= NOTES_MAX {
+            q.pop_front();
+        }
+        q.push_back(msg.clone());
+        drop(q);
+        sched::wake();
+    }
+}
+
 // ---------------------------------------------------------------------
 // transports
 // ---------------------------------------------------------------------
@@ -46,6 +79,7 @@ struct Stdio_ {
     child: Mutex<Option<Child>>,
     pending: Mutex<HashMap<u64, Slot>>,
     error: Mutex<Option<String>>,
+    notes: Arc<Notes>,
 }
 
 impl Stdio_ {
@@ -92,7 +126,9 @@ fn read_loop(io: Arc<Stdio_>, stdout: std::process::ChildStdout) {
                     sched::wake();
                 }
             }
-            _ => {} // notifications (logging, progress…)
+            // a notification (progress, logging, a list that changed)
+            (Some(_), None) => io.notes.push(&msg),
+            _ => {}
         }
     }
     io.fail_all("the MCP server exited");
@@ -104,6 +140,7 @@ struct Http {
     url: String,
     headers: Vec<(String, String)>,
     session: Mutex<Option<String>>,
+    notes: Arc<Notes>,
 }
 
 async fn http_post(h: Arc<Http>, msg: Json, timeout: Duration) -> Result<Json, String> {
@@ -138,13 +175,18 @@ async fn http_post(h: Arc<Http>, msg: Json, timeout: Duration) -> Result<Json, S
     }
     // an SSE answer: the `data:` event that carries our id
     let answer: Json = if sse {
-        text.split("\n\n")
+        let events: Vec<Json> = text
+            .split("\n\n")
             .filter_map(|ev| {
                 let data: String = ev.lines().filter_map(|l| l.strip_prefix("data:")).map(str::trim).collect::<Vec<_>>().join("\n");
                 serde_json::from_str::<Json>(&data).ok()
             })
-            .find(|j| j.get("id") == msg.get("id"))
-            .ok_or("no answer in the event stream")?
+            .collect();
+        // the notifications sent before the answer (progress, logging)
+        for ev in events.iter().filter(|j| j.get("method").is_some() && j.get("id").is_none()) {
+            h.notes.push(ev);
+        }
+        events.into_iter().find(|j| j.get("id") == msg.get("id")).ok_or("no answer in the event stream")?
     } else {
         serde_json::from_str(&text).map_err(|_| format!("not JSON: {}", text.chars().take(200).collect::<String>()))?
     };
@@ -164,6 +206,7 @@ struct Conn {
     next: AtomicU64,
     timeout: Duration,
     closed: AtomicBool,
+    notes: Arc<Notes>,
 }
 
 /// A list request that follows `nextCursor` (at most 100 pages); the poller
@@ -318,6 +361,7 @@ pub fn connect(args: &[Value]) -> Result<Value, String> {
             _ => Vec::new(),
         }
     };
+    let notes: Arc<Notes> = Arc::default();
     let transport = match (s("command"), s("url")) {
         (Some(cmd), _) => {
             let mut c = Command::new(&cmd);
@@ -329,18 +373,18 @@ pub fn connect(args: &[Value]) -> Result<Value, String> {
             let mut child = c.spawn().map_err(|e| io_err!("ai.mcpClient: cannot start {}: {}", cmd, e))?;
             let stdin = child.stdin.take();
             let stdout = child.stdout.take().ok_or("ai.mcpClient: no stdout")?;
-            let io = Arc::new(Stdio_ { stdin: Mutex::new(stdin), child: Mutex::new(Some(child)), pending: Mutex::default(), error: Mutex::default() });
+            let io = Arc::new(Stdio_ { stdin: Mutex::new(stdin), child: Mutex::new(Some(child)), pending: Mutex::default(), error: Mutex::default(), notes: Arc::clone(&notes) });
             let r = Arc::clone(&io);
             std::thread::Builder::new().name("fogu-mcp".into()).spawn(move || read_loop(r, stdout)).map_err(|e| e.to_string())?;
             Transport::Stdio(io)
         }
         (None, Some(url)) => {
             let client = reqwest::Client::builder().build().map_err(|e| e.to_string())?;
-            Transport::Http(Arc::new(Http { client, url, headers: pairs("headers"), session: Mutex::default() }))
+            Transport::Http(Arc::new(Http { client, url, headers: pairs("headers"), session: Mutex::default(), notes: Arc::clone(&notes) }))
         }
         (None, None) => return Err("ai.mcpClient expects { command, args } (stdio) or { url } (HTTP)".into()),
     };
-    let conn = Arc::new(Conn { transport, next: AtomicU64::new(0), timeout, closed: AtomicBool::new(false) });
+    let conn = Arc::new(Conn { transport, next: AtomicU64::new(0), timeout, closed: AtomicBool::new(false), notes });
     let c2 = Arc::clone(&conn);
     let init = crate::native::rt::offload(move || {
         let r = c2.request_blocking(
@@ -423,11 +467,18 @@ impl FoguObject for McpClient {
         })
     }
 
-    fn call(&mut self, method: &str, _args: &[Value]) -> Result<Value, String> {
+    fn call(&mut self, method: &str, args: &[Value]) -> Result<Value, String> {
         match method {
             "close" => {
                 self.conn.close();
+                sched::wake(); // a reader of notifications() ends
                 Ok(Value::Nil)
+            }
+            // notifications() → what the server sends without being asked, as a stream
+            "notifications" => {
+                max_args(args, 0, "mcp.notifications")?;
+                self.conn.notes.wanted.store(true, Ordering::SeqCst);
+                Ok(NativeObjectRef::new(McpNotifications { conn: Arc::clone(&self.conn), closed: false, error: None }).to_value())
             }
             other => Err(format!("method '{}' does not exist on McpClient ({})", other, self.methods().join(" "))),
         }
@@ -445,12 +496,33 @@ impl FoguObject for McpClient {
             let all = |m: &'static str, key: &'static str| paged(Arc::clone(&conn), m, key).map_err(|e| io_err!("{}: {}", what, e));
             Ok(match method {
                 "listTools" => finish(all("tools/list", "tools")?, what, |j| Ok(json_to_value(&j["tools"]))),
-                // callTool(name, arguments) → the structured result or the text; isError → an error value
+                // callTool(name, arguments, { progress }?) → the structured result or the text; isError → an error value
                 "callTool" => {
-                    max_args(args, 2, &what)?;
+                    max_args(args, 3, &what)?;
                     let name = str_arg(args, 0, &what)?;
                     let arguments = args.get(1).map(to_json).filter(|j| !j.is_null()).unwrap_or(json!({}));
-                    finish(req("tools/call", json!({ "name": name, "arguments": arguments }))?, what, tool_value)
+                    let mut params = json!({ "name": name, "arguments": arguments });
+                    // progress: true (a token is made) or a token of the program's own:
+                    // the server reports on that call in notifications()
+                    match args.get(2) {
+                        None | Some(Value::Nil) => {}
+                        Some(Value::Map(m)) => {
+                            for (k, v) in m.borrow().iter() {
+                                match (k.as_str(), v) {
+                                    ("progress", Value::Bool(false) | Value::Nil) => {}
+                                    ("progress", Value::Bool(true)) => {
+                                        let n = conn.notes.tokens.fetch_add(1, Ordering::SeqCst) + 1;
+                                        params["_meta"] = json!({ "progressToken": format!("fogu-{}", n) });
+                                    }
+                                    ("progress", Value::Str(_) | Value::Int(_)) => params["_meta"] = json!({ "progressToken": to_json(v) }),
+                                    ("progress", other) => return Err(format!("{}: progress must be true or a token (str or int), got '{}'", what, other.type_name())),
+                                    (other, _) => return Err(format!("{}: unknown option '{}' (progress)", what, other)),
+                                }
+                            }
+                        }
+                        Some(other) => return Err(format!("{}: options must be a map, got '{}'", what, other.type_name())),
+                    }
+                    finish(req("tools/call", params)?, what, tool_value)
                 }
                 "listResources" => finish(all("resources/list", "resources")?, what, |j| Ok(json_to_value(&j["resources"]))),
                 "readResource" => {
@@ -518,7 +590,104 @@ impl FoguObject for McpClient {
     }
 
     fn methods(&self) -> Vec<&'static str> {
-        vec!["listTools", "callTool", "listResources", "readResource", "listPrompts", "getPrompt", "ping", "tools", "close"]
+        vec!["listTools", "callTool", "listResources", "readResource", "listPrompts", "getPrompt", "ping", "tools", "notifications", "close"]
+    }
+}
+
+/// `client.notifications()`: the server's notifications, one `{ method,
+/// params }` map at a time. It ends when the client is closed or the server
+/// goes; `close()` stops keeping them.
+struct McpNotifications {
+    conn: Arc<Conn>,
+    closed: bool,
+    error: Option<String>,
+}
+
+impl McpNotifications {
+    fn over(&self) -> bool {
+        self.closed
+            || self.conn.closed.load(Ordering::SeqCst)
+            || match &self.conn.transport {
+                Transport::Stdio(io) => lock(&io.error).is_some(),
+                Transport::Http(_) => false,
+            }
+    }
+}
+
+impl FoguObject for McpNotifications {
+    fn name(&self) -> &str {
+        "McpNotifications"
+    }
+
+    fn get(&self, field: &str) -> Option<Value> {
+        Some(match field {
+            "pending" => Value::Int(lock(&self.conn.notes.queue).len() as i64),
+            "closed" => Value::Bool(self.over()),
+            "error" => match &self.error {
+                Some(e) => Value::Error(std::rc::Rc::new(crate::runtime::value::ErrorValue { message: e.clone(), cause: Value::Nil, trace: Vec::new() })),
+                None => Value::Nil,
+            },
+            _ => return None,
+        })
+    }
+
+    fn call(&mut self, method: &str, args: &[Value]) -> Result<Value, String> {
+        match method {
+            "close" | "cancel" => {
+                self.closed = true;
+                self.conn.notes.wanted.store(false, Ordering::SeqCst);
+                lock(&self.conn.notes.queue).clear();
+                Ok(Value::Nil)
+            }
+            "__fail" => {
+                self.error = Some(match args.first() {
+                    Some(Value::Error(e)) => e.message.clone(),
+                    Some(other) => other.to_display_string(),
+                    None => "the stream failed".into(),
+                });
+                Ok(Value::Nil)
+            }
+            other => Err(format!("method '{}' does not exist on McpNotifications (next close)", other)),
+        }
+    }
+
+    /// next(timeout?) → the next notification, or nil at the end (or on timeout)
+    fn start_async(&mut self, method: &str, args: &[Value]) -> Option<Result<Poller, String>> {
+        if method != "next" {
+            return None;
+        }
+        if let Err(e) = max_args(args, 1, "next") {
+            return Some(Err(e));
+        }
+        let deadline = match args.first() {
+            None | Some(Value::Nil) => None,
+            Some(v) => match duration_arg(v, "next") {
+                Ok(d) => Some(Instant::now() + d),
+                Err(e) => return Some(Err(e)),
+            },
+        };
+        let conn = Arc::clone(&self.conn);
+        let closed = self.closed;
+        Some(Ok(Box::new(move || {
+            if let Some(n) = lock(&conn.notes.queue).pop_front() {
+                return Some(Ok(map(vec![("method", json_to_value(&n["method"])), ("params", json_to_value(&n["params"]))])));
+            }
+            let gone = closed
+                || conn.closed.load(Ordering::SeqCst)
+                || match &conn.transport {
+                    Transport::Stdio(io) => lock(&io.error).is_some(),
+                    Transport::Http(_) => false,
+                };
+            if gone || deadline.is_some_and(|d| Instant::now() >= d) {
+                return Some(Ok(Value::Nil));
+            }
+            sched::add_timer(Instant::now() + Duration::from_millis(10));
+            None
+        })))
+    }
+
+    fn methods(&self) -> Vec<&'static str> {
+        vec!["next", "close"]
     }
 }
 

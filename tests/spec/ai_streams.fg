@@ -1,0 +1,99 @@
+// fogu:stream with fogu:ai and MCP: an answer of ai.stream is a stream, an MCP
+// tool may answer with a stream, the notifications of an MCP client are one.
+import ai from "fogu:ai"
+import json from "fogu:json"
+import stream from "fogu:stream"
+import web from "fogu:web"
+
+// ---- a stand-in for a provider: the OpenAI streaming protocol, a piece at a time
+const app = web.app()
+app.post("/v1/chat/completions", fn(ctx) {
+    const asked = json.parse(ctx.body).messages[0].content
+    if asked == "fail" { return web.json({ error: { message: "no such model" } }, { status: 404 }) }
+    const res = web.stream({ contentType: "text/event-stream" })
+    fg fn() {
+        for word in ["Fogu ", "is ", "one ", "language."] {
+            res.write("data: " + json.stringify({ choices: [{ delta: { content: word } }] }) + "\n\n")
+        }
+        res.write("data: " + json.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] }) + "\n\n")
+        res.write("data: [DONE]\n\n")
+        res.end()
+    }()
+    return res
+})
+app.listen(18461, { quiet: true })?
+const client = ai.client({ provider: "openai", apiKey: "k", model: "m", baseUrl: "http://127.0.0.1:18461/v1" })?
+const ask = (text) => client.stream({ messages: [{ role: "user", content: text }] })
+
+// what is a stream
+print(stream.is(stream.of(1)), stream.is([1]), stream.is("text"), stream.is(nil))
+
+// for: the pieces as they arrive
+const s1 = ask("hi")?
+print(stream.is(s1))
+const pieces = []
+for piece in s1 { pieces.push(piece) }
+print(pieces, s1.error, s1.done, s1.text)
+
+// stream.from: the operators of fogu:stream, and a terminal
+const words, err = stream.from(ask("hi")?).map((p) => p.trim().upper()).filter((p) => p != "ONE").toList()
+print(words, err)
+
+// pipe: into a chan (a WebSocket or a web.stream response take it the same way)
+const ch = chan(8)
+const sent, perr = stream.from(ask("hi")?).pipe(ch)
+print(sent, perr)
+const got = []
+for v in ch { got.push(v) }
+print(got.join("|"))
+
+// take: the answer is not read any further
+const s4 = ask("hi")?
+print(stream.from(s4).take(2).toList(), s4.done)
+
+// close: the same, by hand
+const s5 = ask("hi")?
+print(s5.next())
+s5.close()
+print(s5.next(), s5.done)
+
+// a provider that refuses is an error value, not a stream
+const none, e5 = ask("fail")
+print(none, e5 != nil)
+
+// ---- an MCP tool that answers with a stream: read to its end, joined as the result
+const mcp = ai.mcpServer({ name: "spec", version: "0.1.0" })
+mcp.tool("letters", "A stream of values", {}, (args) => stream.of("a", "b", "c"))
+mcp.tool("answer", "The answer of a model, as it comes", {}, (args) => ask(args.q))
+mcp.tool("broken", "A stream that fails", {}, fn(args) {
+    const s = stream.create()
+    s.write("partial")
+    s.fail(error("the source went away"))
+    return s
+})
+const call = (name, args, meta) => mcp.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: name, arguments: args, _meta: meta } }).result
+print(json.stringify(call("letters", {}, nil)))
+print(json.stringify(call("answer", { q: "hi" }, nil)))
+print(json.stringify(call("broken", {}, nil)))
+
+// progress: each piece, where the transport can speak first
+const notes = []
+mcp.notify = (msg) => notes.push(msg.params)
+call("letters", {}, { progressToken: "t1" })
+print(json.stringify(notes))
+notes.clear()
+call("letters", {}, nil)                      // not asked for: nothing is sent
+print(notes.len())
+
+// ---- the notifications of an MCP client are a stream
+const remote = ai.mcpClient({ command: Fogu.execPath, args: ["_mcp_stream_server.fg"], stderr: "ignore" })?
+const events = remote.notifications()
+print(stream.is(events))
+print(remote.callTool("spell", { word: "fogu" }, { progress: true })?)
+const progress = stream.from(events).take(4).map((n) => `${n.params.progress}:${n.params.message}`).toList()?
+print(progress)
+// not asked for: the server reports nothing
+print(remote.callTool("spell", { word: "ab" })?, events.pending)
+print(remote.callTool("plain", {}, { progress: "mine" })?, events.pending)
+remote.close()
+print(events.next(), events.closed)
