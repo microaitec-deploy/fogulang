@@ -5,6 +5,7 @@ pub mod check;
 pub mod cli;
 pub mod commands;
 pub mod diag;
+pub mod doc;
 pub mod fmt;
 pub mod frameworks;
 #[cfg(not(target_family = "wasm"))]
@@ -45,6 +46,8 @@ fn help() -> String {
   install                 install what fogu.json declares   (alias: i)
   update [package...]     update to the latest commits      (alias: up)
   list                    list the installed dependencies   (alias: ls)
+  audit                   check the packages of fogu.lock (installed, unchanged) and their licenses
+  doc [files]             Markdown documentation of what the files export
   pm <path|ls|cache|hash> utilities for the global package store
   check [paths] [--json]  static checks without running (--strict, --watch; see check --help)
   build --compile [file]  build a standalone executable in dist/ (--target linux-arm64,windows-x64,…|all; --targets)
@@ -106,7 +109,7 @@ fn is_command(cmd: &str) -> bool {
     matches!(
         cmd,
         "repl" | "init" | "add" | "a" | "remove" | "rm" | "uninstall" | "install" | "i" | "update" | "up" | "upgrade"
-            | "list" | "ls" | "pm" | "check" | "build" | "test" | "fmt" | "disasm" | "play" | "desktop" | "mcu"
+            | "list" | "ls" | "pm" | "audit" | "doc" | "check" | "build" | "test" | "fmt" | "disasm" | "play" | "desktop" | "mcu"
     )
 }
 
@@ -486,6 +489,8 @@ fn real_main(mut args: Vec<String>, flags: RunFlags) -> i32 {
             "update" | "up" | "upgrade" => return commands::update(rest),
             "list" | "ls" => return commands::list(rest),
             "pm" => return commands::pm(rest),
+            "audit" => return commands::audit(rest),
+            "doc" => return doc::doc(rest),
             "check" => return check::check(rest),
             "build" => return build::build(rest),
             "test" => return testing::test(rest),

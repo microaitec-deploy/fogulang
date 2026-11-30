@@ -658,3 +658,103 @@ mod cmd_quote_tests {
         assert_eq!(cmd_quote("\"&calc"), "\"\\\"^&calc\"");
     }
 }
+
+/// `fogu audit`: what is installed against what `fogu.lock` says (spec §41).
+///
+/// Each locked package (the direct ones and those they bring) must be
+/// installed and its files must still hash to the lock's `integrity`; each
+/// dependency of fogu.json must be locked. The license each package declares
+/// is listed. There is no package registry yet, so no list of known
+/// vulnerabilities is consulted — the command says so instead of implying it.
+pub fn audit(args: &[String]) -> i32 {
+    let (_, fl) = match split_flags(args, &["-g", "--global", "--json", "-h", "--help"]) {
+        Ok(x) => x,
+        Err(e) => return fail(&e),
+    };
+    if has(&fl, &["h", "help"]) {
+        println!(
+            "Usage: fogu audit [-g] [--json]\n\nChecks the packages of fogu.lock: each one installed, its files unchanged since it was\nlocked (sha256 of the tree), every dependency of fogu.json locked. Lists the license\neach package declares. No list of known vulnerabilities is consulted (there is no\npackage registry yet).\n\nExit code: 0 when every package is as locked, 1 otherwise."
+        );
+        return 0;
+    }
+    let p = match open_project(has(&fl, &["g", "global"]), false) {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+    let lock = Lock::load(&p.root.join(LOCKFILE));
+    let json = has(&fl, &["json"]);
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    let mut problems = 0usize;
+    for (name, _) in p.manifest.deps() {
+        if !lock.packages.contains_key(&name) {
+            problems += 1;
+            rows.push(serde_json::json!({ "name": name, "ok": false, "problem": format!("not in {} (run 'fogu install')", LOCKFILE) }));
+        }
+    }
+    for (name, e) in &lock.packages {
+        let vendored = p.root.join("fogu_modules").join(name);
+        let dir = if vendored.is_dir() {
+            vendored
+        } else if e.commit == install::LINK_COMMIT {
+            PathBuf::from(&e.resolved)
+        } else {
+            pkg::store_dir(name, &e.commit)
+        };
+        let license = Manifest::load(&dir.join(MANIFEST)).ok().and_then(|m| m.str_field("license"));
+        let problem = if !dir.is_dir() {
+            Some("not installed (run 'fogu install')".to_string())
+        } else if e.commit == install::LINK_COMMIT || e.integrity.is_empty() {
+            // a linked folder is edited in place: nothing to compare with
+            None
+        } else {
+            match install::tree_hash(&dir) {
+                Ok(h) if h == e.integrity => None,
+                Ok(h) => Some(format!("its files changed since it was locked\n      locked    {}\n      installed {}", e.integrity, h)),
+                Err(err) => Some(format!("could not be read: {}", err)),
+            }
+        };
+        if problem.is_some() {
+            problems += 1;
+        }
+        rows.push(serde_json::json!({
+            "name": name,
+            "version": e.version,
+            "commit": e.commit,
+            "source": e.spec,
+            "license": license,
+            "linked": e.commit == install::LINK_COMMIT,
+            "ok": problem.is_none(),
+            "problem": problem,
+        }));
+    }
+    if json {
+        let out = serde_json::json!({ "packages": rows, "problems": problems, "ok": problems == 0, "advisories": serde_json::Value::Null });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        return i32::from(problems > 0);
+    }
+    if rows.is_empty() {
+        println!("{}", ui::dim("(no dependencies)"));
+        return 0;
+    }
+    for r in &rows {
+        let name = r["name"].as_str().unwrap_or_default();
+        let version = r["version"].as_str().filter(|v| !v.is_empty()).map(|v| format!("@{}", v)).unwrap_or_default();
+        let license = match r["license"].as_str() {
+            Some(l) => l.to_string(),
+            None if r["problem"].is_null() => "no license declared".to_string(),
+            None => String::new(),
+        };
+        let note = if r["linked"] == true { " (linked folder: not compared)" } else { "" };
+        match r["problem"].as_str() {
+            None => println!("{} {}{}  {}", ui::green("✓"), ui::bold(name), version, ui::dim(&format!("{}{}", license, note))),
+            Some(pr) => eprintln!("{} {}{}  {}", ui::red_err("✗"), ui::bold_err(name), version, pr),
+        }
+    }
+    println!(
+        "\n{} package(s), {} problem(s). {}",
+        rows.len(),
+        problems,
+        ui::dim("Integrity and licenses only: no list of known vulnerabilities exists for Fogu packages yet.")
+    );
+    i32::from(problems > 0)
+}
