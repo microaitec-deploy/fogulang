@@ -1,0 +1,9 @@
+jobs: 10000 ran in 100000 ticks: 0 0
+after clear: 0
+jobs left: 0 memory back: true
+not due: 0 0
+due together: 1000 1000 1 1
+stopped: 0 0 false
+started, not due yet: 0 0 true
+due after a full interval: 10 10
+slow job: overlapped false runs between 2 and 6: true

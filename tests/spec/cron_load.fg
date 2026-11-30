@@ -1,0 +1,90 @@
+// fogu:cron under load: many jobs, many ticks, jobs made and removed again,
+// a job slower than its interval. Where the process can be measured (Linux)
+// its memory comes back after the jobs are removed.
+import cron from "fogu:cron"
+import fs from "fogu:fs"
+import time from "fogu:time"
+
+fn rss() {
+    if !fs.exists("/proc/self/status") { return nil }
+    for line in fs.readText("/proc/self/status").lines() {
+        if line.starts_with("VmRSS:") {
+            return int(line.replace("VmRSS:", "").replace("kB", "").trim())
+        }
+    }
+    return nil
+}
+
+// 10,000 jobs that are not due: 100,000 ticks run nothing, and look at no job
+let fired = 0
+for i in 0..10000 {
+    cron.every(1h, () => { fired += 1 })
+}
+let ran = 0
+for i in 0..100000 { ran += cron.tick() }
+print("jobs:", cron.list().len(), "ran in 100000 ticks:", ran, fired)
+cron.clear()
+print("after clear:", cron.list().len())
+
+// made and removed again, each job holding data of its own
+fn churn(rounds) {
+    for r in 0..rounds {
+        const jobs = []
+        for i in 0..500 {
+            const data = [r, i, "some text kept by the job"]
+            jobs.push(cron.every(1h, () => data.len()))
+        }
+        // half removed one by one, the rest with clear()
+        for i in 0..250 { jobs[i].remove() }
+        cron.clear()
+    }
+}
+churn(20)                                    // warm up
+const before = rss()
+churn(200)                                   // 100,000 jobs made and removed
+const after = rss()
+const grew = if before == nil { 0 } else { after - before }
+print("jobs left:", cron.list().len(), "memory back:", grew < 8000)
+if grew >= 8000 { print("grew by", grew, "kB") }
+
+// many jobs due at the same instant: each runs once per tick
+let hits = 0
+const many = []
+for i in 0..1000 { many.push(cron.every(1h, () => { hits += 1 })) }
+print("not due:", cron.tick(), hits)
+for job in many { job.remove() }
+for i in 0..1000 { many[i] = cron.every(1ms, () => { hits += 1 }) }
+time.delay(20ms)
+print("due together:", cron.tick(), hits, many[0].runs, many[999].runs)
+cron.clear()
+
+// stopped: nothing runs, and nothing is made up afterwards. Wide intervals:
+// what is printed must not depend on a few milliseconds of delay.
+let beats = 0
+for i in 0..10 { cron.every(100ms, () => { beats += 1 }) }
+time.delay(130ms)                            // all ten are due
+cron.stop()
+print("stopped:", cron.tick(), beats, cron.running())
+cron.start()                                 // each waits its 100 ms from now
+print("started, not due yet:", cron.tick(), beats, cron.running())
+time.delay(130ms)
+print("due after a full interval:", cron.tick(), beats)
+cron.clear()
+
+// a job slower than its interval: no two runs at once, missed runs skipped
+let inside = 0
+let overlapped = false
+const slow = cron.every(10ms, () => {
+    if inside > 0 { overlapped = true }
+    inside += 1
+    time.delay(35ms)
+    inside -= 1
+})
+const start = time.monotonic()
+while time.monotonic() - start < 0.2 {
+    cron.tick()
+    time.delay(1ms)
+}
+// 200 ms: at most 5 runs of 35 ms fit, never the 20 the interval asks for
+print("slow job: overlapped", overlapped, "runs between 2 and 6:", slow.runs >= 2 && slow.runs <= 6)
+cron.clear()

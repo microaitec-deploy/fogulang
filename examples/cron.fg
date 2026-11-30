@@ -1,8 +1,8 @@
 import cron from "fogu:cron"
 import time from "fogu:time"
 
-// Schedule a "ping" every 500 ms
-cron.every(500ms, fn() {
+// Schedule a "ping" every 500 ms; `every` and `schedule` return the job
+const ping = cron.every(500ms, fn() {
     print("[every 500ms] tick at", time.now())
 })
 
@@ -20,6 +20,19 @@ while time.now() < end {
     cron.tick()
     time.delay(100ms)     // sleep 100 ms between checks
 }
+
+// One job: stop() keeps it registered without running it, start() runs it
+// again (waiting its interval from now), restart() starts its wait over,
+// reset() also puts its run counter back to 0, remove() takes it away.
+print("ping ran", ping.runs, "time(s)")
+ping.stop()
+print("running:", ping.running)        // false
+ping.start()
+
+// Every job at once: cron.stop() / cron.start() / cron.restart() / cron.reset()
+cron.stop()
+print("ran while stopped:", cron.tick())   // 0
+cron.start()
 
 // Clean up and finish
 cron.clear()

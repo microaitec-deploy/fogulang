@@ -1,0 +1,52 @@
+// fogu:cron: stop, start, restart and reset, for one job and for all.
+// Intervals of 50 ms and waits well apart from them: what is printed does not
+// depend on a few milliseconds of delay.
+import cron from "fogu:cron"
+import time from "fogu:time"
+
+let a = 0
+let b = 0
+const ja = cron.every(50ms, () => { a += 1 })
+const jb = cron.every(50ms, () => { b += 1 })
+print(ja.name, ja.running, ja.runs, cron.running(), cron.list())
+
+fn run(ms) {
+    const until = time.monotonic() + ms / 1000.0
+    while time.monotonic() < until {
+        cron.tick()
+        time.delay(2ms)
+    }
+}
+
+run(170)
+print("both ran:", a >= 2, b >= 2, ja.runs == a)
+
+jb.stop()
+const b0 = b
+run(120)
+print("b stopped:", b == b0, jb.running, "a goes on:", a >= 4)
+
+jb.start()
+run(120)
+print("b started:", b > b0, jb.running)
+
+cron.stop()
+const a1 = a
+run(120)
+print("all stopped:", a == a1, cron.running(), ja.running)
+cron.start()
+run(15)
+print("no burst after start:", a == a1)
+run(100)
+print("running again:", a > a1, cron.running())
+
+ja.reset()
+print("reset:", ja.runs, ja.running)
+jb.stop()
+cron.reset()
+print("cron.reset starts every job:", jb.running, jb.runs)
+cron.restart()
+print("restart:", cron.running())
+print(jb.remove(), jb.removed, cron.list().len(), jb.running)
+cron.clear()
+print(cron.list().len(), ja.removed)

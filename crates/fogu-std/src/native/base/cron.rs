@@ -5,6 +5,18 @@
 //!   - `cron.every(duration, fn)`  — runs every N ms/s/m/h
 //!   - `cron.schedule("*/5 * * * *", fn)` — standard cron expression (5 fields)
 //!   - `cron.tick()` — runs the ready jobs; returns how many ran
+//!   - `cron.stop()` / `cron.start()` — suspends and resumes every job;
+//!     `cron.restart()` — resumes, every wait starting over from now;
+//!     `cron.reset()` — every job as if it had just been registered
+//!   - `every` and `schedule` return the job: `job.stop()`, `job.start()`,
+//!     `job.restart()`, `job.reset()`, `job.remove()`, fields `name running runs`
+//!
+//! A job that takes longer than its interval: `tick()` runs the jobs one
+//! after the other and returns when they have ended, so two runs of a job
+//! never overlap, and the runs it missed meanwhile are skipped, not queued
+//! (an `every` job keeps its cadence: its next run is the next multiple of
+//! the interval that is still ahead). A `tick()` with nothing due costs one
+//! comparison, whatever the number of jobs.
 //!
 //! Since the runtime is synchronous and `Value` is not `Send`, the scheduler
 //! does **not** run in the background on its own: the Fogu program must call
@@ -39,6 +51,20 @@ use crate::native::object::{FoguObject, NativeObjectRef};
 thread_local! {
     static JOBS: RefCell<Vec<Job>> = RefCell::new(Vec::new());
     static JOBS_PTR: RefCell<Option<Rc<RefCell<Vec<Job>>>>> = RefCell::new(None);
+    /// `cron.stop()`: no job runs until `cron.start()`.
+    static STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static NEXT_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    /// When the first running job is due, so that a `tick()` before it costs
+    /// one comparison whatever the number of jobs. `UNKNOWN` after anything
+    /// that may have changed it: the next `tick()` looks at every job.
+    static EARLIEST: std::cell::Cell<i64> = const { std::cell::Cell::new(UNKNOWN) };
+}
+
+const UNKNOWN: i64 = i64::MIN;
+
+/// A job was added, removed, stopped, started or given another time.
+fn changed() {
+    EARLIEST.with(|e| e.set(UNKNOWN));
 }
 
 pub struct Job {
@@ -46,6 +72,163 @@ pub struct Job {
     pub func: Value,           // Value::Fn or Value::NativeFn
     pub next_run_ms: i64,
     pub name: String,
+    /// what the handle `every` / `schedule` returned refers to
+    pub id: u64,
+    /// `job.stop()`: registered, but it does not run
+    pub running: bool,
+    /// how many times it ran (since it was registered or `reset()`)
+    pub runs: i64,
+}
+
+fn new_id() -> u64 {
+    NEXT_ID.with(|n| {
+        let id = n.get();
+        n.set(id + 1);
+        id
+    })
+}
+
+/// When a job that starts waiting now runs for the first time.
+fn first_run(kind: &JobKind, now: i64) -> i64 {
+    match kind {
+        JobKind::Every { interval_ms } => now.saturating_add(*interval_ms),
+        JobKind::Schedule { fields } => next_run_after(fields, now).unwrap_or(i64::MAX),
+    }
+}
+
+/// What `stop`, `start`, `restart` and `reset` do to a job.
+#[derive(Clone, Copy, PartialEq)]
+enum Control {
+    Stop,
+    Start,
+    Restart,
+    Reset,
+}
+
+impl Control {
+    fn of(name: &str) -> Option<Control> {
+        Some(match name {
+            "stop" => Control::Stop,
+            "start" => Control::Start,
+            "restart" => Control::Restart,
+            "reset" => Control::Reset,
+            _ => return None,
+        })
+    }
+
+    /// `start` only changes a job that is stopped: one that is running keeps
+    /// its cadence. `restart` and `reset` start the wait over from now.
+    fn apply(self, job: &mut Job, now: i64) {
+        match self {
+            Control::Stop => job.running = false,
+            Control::Start => {
+                if !job.running {
+                    job.running = true;
+                    job.next_run_ms = first_run(&job.kind, now);
+                }
+            }
+            Control::Restart => {
+                job.running = true;
+                job.next_run_ms = first_run(&job.kind, now);
+            }
+            Control::Reset => {
+                job.running = true;
+                job.runs = 0;
+                job.next_run_ms = first_run(&job.kind, now);
+            }
+        }
+    }
+}
+
+/// `cron.stop()` … `cron.reset()`: the scheduler and every job.
+fn control_all(c: Control) {
+    changed();
+    let now = now_ms();
+    let was_stopped = STOPPED.with(|s| s.replace(c == Control::Stop));
+    JOBS.with(|jobs| {
+        for job in jobs.borrow_mut().iter_mut() {
+            match c {
+                // the jobs keep their own state: `start()` brings back those
+                // that were running, without the runs missed meanwhile
+                Control::Stop => {}
+                Control::Start => {
+                    if was_stopped && job.running {
+                        job.next_run_ms = first_run(&job.kind, now);
+                    }
+                }
+                Control::Restart => {
+                    if job.running {
+                        job.next_run_ms = first_run(&job.kind, now);
+                    }
+                }
+                Control::Reset => c.apply(job, now),
+            }
+        }
+    });
+}
+
+fn control(c: Control) -> Result<Value, String> {
+    control_all(c);
+    Ok(Value::Nil)
+}
+
+/// The job `every` / `schedule` returned.
+struct JobHandle {
+    id: u64,
+    name: String,
+}
+
+impl JobHandle {
+    fn with<T>(&self, f: impl FnOnce(&mut Job) -> T) -> Option<T> {
+        JOBS.with(|jobs| jobs.borrow_mut().iter_mut().find(|j| j.id == self.id).map(f))
+    }
+}
+
+impl FoguObject for JobHandle {
+    fn name(&self) -> &str {
+        "CronJob"
+    }
+
+    fn get(&self, field: &str) -> Option<Value> {
+        match field {
+            "name" => Some(Value::str(self.name.as_str())),
+            // a removed job is not running
+            "running" => Some(Value::Bool(self.with(|j| j.running).unwrap_or(false) && !STOPPED.with(|s| s.get()))),
+            "runs" => Some(Value::Int(self.with(|j| j.runs).unwrap_or(0))),
+            "removed" => Some(Value::Bool(self.with(|_| ()).is_none())),
+            _ => None,
+        }
+    }
+
+    fn call(&mut self, method: &str, args: &[Value]) -> Result<Value, String> {
+        if !args.is_empty() {
+            return Err(format!("CronJob.{}() takes no arguments", method));
+        }
+        if method == "remove" {
+            let id = self.id;
+            changed();
+            let before = JOBS.with(|jobs| {
+                let mut v = jobs.borrow_mut();
+                let n = v.len();
+                v.retain(|j| j.id != id);
+                n != v.len()
+            });
+            return Ok(Value::Bool(before));
+        }
+        let Some(c) = Control::of(method) else {
+            return Err(format!("method '{}' does not exist on CronJob", method));
+        };
+        changed();
+        let now = now_ms();
+        match self.with(|j| c.apply(j, now)) {
+            Some(()) => Ok(Value::Nil),
+            None => Err(format!("CronJob.{}(): the job '{}' was removed", method, self.name)),
+        }
+    }
+}
+
+fn handle(id: u64, name: &str) -> Value {
+    NativeObjectRef::new(JobHandle { id, name: name.to_string() }).to_value()
 }
 
 pub enum JobKind {
@@ -82,15 +265,21 @@ pub fn build() -> ModuleValue {
             ensure_callable(&func)?;
             let now = now_ms();
             let name = format!("every({}ms)", ms);
+            let id = new_id();
+            let job = handle(id, &name);
+            changed();
             JOBS.with(|jobs| {
                 jobs.borrow_mut().push(Job {
                     kind: JobKind::Every { interval_ms: ms },
                     func,
                     next_run_ms: now.saturating_add(ms),
                     name,
+                    id,
+                    running: true,
+                    runs: 0,
                 })
             });
-            Ok(Value::Nil)
+            Ok(job)
         }),
     );
 
@@ -111,73 +300,39 @@ pub fn build() -> ModuleValue {
             let fields = parse_cron(&expr)?;
             let now = now_ms();
             let next = next_run_after(&fields, now).ok_or_else(|| format!("the cron expression '{}' never matches a date", expr))?;
+            let name = format!("schedule({})", expr);
+            let id = new_id();
+            let job = handle(id, &name);
+            changed();
             JOBS.with(|jobs| {
                 jobs.borrow_mut().push(Job {
                     kind: JobKind::Schedule { fields },
                     func,
                     next_run_ms: next,
-                    name: format!("schedule({})", expr),
+                    name,
+                    id,
+                    running: true,
+                    runs: 0,
                 })
             });
-            Ok(Value::Nil)
+            Ok(job)
         }),
     );
 
-    // tick() — runs the ready jobs.
-    exports.insert(
-        "tick".into(),
-        nfn("tick", 0, |_args| {
-            let now = now_ms();
-            let mut executed = 0i64;
-            // Collect the ready jobs, temporarily removing them.
-            let ready: Vec<Job> = JOBS.with(|jobs| {
-                let mut v = jobs.borrow_mut();
-                let mut ready = Vec::new();
-                v.retain(|job| {
-                    if job.next_run_ms <= now {
-                        ready.push(Job {
-                            kind: clone_kind(&job.kind),
-                            func: job.func.clone(),
-                            next_run_ms: job.next_run_ms,
-                            name: job.name.clone(),
-                        });
-                        false
-                    } else {
-                        true
-                    }
-                });
-                ready
-            });
+    // tick() — runs the ready jobs. Running a `Value::Fn` needs the
+    // interpreter, so it intercepts `cron.tick()` and runs what
+    // `take_ready_jobs` gives it; called without it, this only counts and
+    // reschedules them.
+    exports.insert("tick".into(), nfn("tick", 0, |_args| Ok(Value::Int(take_ready_jobs().len() as i64))));
 
-            // Run each job. Since we are on the same thread, this is safe.
-            for job in ready {
-                // Running a Value::Fn requires `call_value`, which lives in
-                // the Interpreter and is not reachable from here. The
-                // interpreter therefore intercepts `cron.tick()` and runs
-                // the ready jobs itself (see `take_ready_jobs`); this native
-                // fallback only reschedules them.
-                //
-                // (Kept so that the native function stays self-contained if
-                // it is ever called without the interception.)
-                //
-                //
-                let _ = &job;
-                executed += 1;
-                // Reschedule.
-                let next = next_after(&job, now);
-                JOBS.with(|jobs| {
-                    jobs.borrow_mut().push(Job {
-                        kind: clone_kind(&job.kind),
-                        func: job.func.clone(),
-                        next_run_ms: next,
-                        name: job.name.clone(),
-                    })
-                });
-            }
+    // stop() / start() / restart() / reset() — every job at once.
+    exports.insert("stop".into(), nfn("stop", 0, |_args| control(Control::Stop)));
+    exports.insert("start".into(), nfn("start", 0, |_args| control(Control::Start)));
+    exports.insert("restart".into(), nfn("restart", 0, |_args| control(Control::Restart)));
+    exports.insert("reset".into(), nfn("reset", 0, |_args| control(Control::Reset)));
 
-            Ok(Value::Int(executed))
-        }),
-    );
+    // running() — false between `cron.stop()` and `cron.start()`.
+    exports.insert("running".into(), nfn("running", 0, |_args| Ok(Value::Bool(!STOPPED.with(|s| s.get())))));
 
     exports.insert(
         "list".into(),
@@ -195,6 +350,7 @@ pub fn build() -> ModuleValue {
     exports.insert(
         "clear".into(),
         nfn("clear", 0, |_args| {
+            changed();
             JOBS.with(|jobs| jobs.borrow_mut().clear());
             Ok(Value::Nil)
         }),
@@ -215,27 +371,32 @@ pub fn build() -> ModuleValue {
 /// can run the Fogu functions itself (natives cannot call Fogu code).
 ///
 pub fn take_ready_jobs() -> Vec<Value> {
-    let now = now_ms();
     let mut ready_funcs = Vec::new();
+    // `cron.stop()`: nothing runs, and nothing is rescheduled
+    if STOPPED.with(|s| s.get()) {
+        return ready_funcs;
+    }
+    let now = now_ms();
+    // nothing is due yet: no job is looked at
+    let earliest = EARLIEST.with(|e| e.get());
+    if earliest != UNKNOWN && now < earliest {
+        return ready_funcs;
+    }
+    let mut next = i64::MAX;
     JOBS.with(|jobs| {
-        let mut v = jobs.borrow_mut();
-        let mut keep = Vec::new();
-        for job in v.drain(..) {
+        for job in jobs.borrow_mut().iter_mut() {
+            if !job.running {
+                continue;
+            }
             if job.next_run_ms <= now {
                 ready_funcs.push(job.func.clone());
-                let next = next_after(&job, now);
-                keep.push(Job {
-                    kind: job.kind,
-                    func: job.func,
-                    next_run_ms: next,
-                    name: job.name,
-                });
-            } else {
-                keep.push(job);
+                job.next_run_ms = next_after(job, now);
+                job.runs += 1;
             }
+            next = next.min(job.next_run_ms);
         }
-        *v = keep;
     });
+    EARLIEST.with(|e| e.set(next));
     ready_funcs
 }
 
@@ -330,17 +491,6 @@ fn ensure_callable(v: &Value) -> Result<(), String> {
             "expected a function, got '{}'",
             other.type_name()
         )),
-    }
-}
-
-fn clone_kind(k: &JobKind) -> JobKind {
-    match k {
-        JobKind::Every { interval_ms } => JobKind::Every {
-            interval_ms: *interval_ms,
-        },
-        JobKind::Schedule { fields } => JobKind::Schedule {
-            fields: *fields,
-        },
     }
 }
 

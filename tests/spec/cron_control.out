@@ -1,0 +1,12 @@
+every(50ms) true 0 true [every(50ms), every(50ms)]
+both ran: true true true
+b stopped: true false a goes on: true
+b started: true true
+all stopped: true false false
+no burst after start: true
+running again: true true
+reset: 0 true
+cron.reset starts every job: true 0
+restart: true
+true true 1 false
+0 true

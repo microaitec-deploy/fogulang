@@ -35,15 +35,22 @@ print(bus.emit("nobody-listens"), bus.eventNames())
         "group": M,
         "title": "fogu:cron",
         "import": 'import cron from "fogu:cron"',
-        "intro": "Jobs run when the program calls <code>cron.tick()</code> (typically in its main loop).",
+        "intro": "Jobs run when the program calls <code>cron.tick()</code> (typically in its main loop). <code>tick()</code> runs the jobs that are due one after the other and returns when they have ended: two runs of a job never overlap, and a job slower than its interval skips the runs it missed instead of queuing them. A <code>tick()</code> with nothing due costs one comparison, whatever the number of jobs.",
         "blocks": [
             {
                 "api": [
-                    ("cron.every(interval, fn)", "nil", "A job every <code>interval</code> (duration, ms or a str like <code>\"2s\"</code>; at least 1 ms)."),
-                    ("cron.schedule(expression, fn)", "nil", "5-field cron expression (<code>\"*/5 * * * *\"</code>), evaluated in <b>UTC</b>: each field is a list of <code>*</code>, <code>n</code> or <code>a-b</code>, each with an optional <code>/step</code>; month and weekday names (<code>JAN</code>, <code>MON-FRI</code>); weekday 7 is Sunday; the macros <code>@yearly @monthly @weekly @daily @hourly</code>. When both day of month and day of week are restricted, a day matches either (as in Vixie cron). An invalid expression, one that never matches a date (<code>0 0 31 2 *</code>) or <code>L W # ?</code> stops the program."),
+                    ("cron.every(interval, fn)", "CronJob", "A job every <code>interval</code> (duration, ms or a str like <code>\"2s\"</code>; at least 1 ms). Returns the job (below)."),
+                    ("cron.schedule(expression, fn)", "CronJob", "5-field cron expression (<code>\"*/5 * * * *\"</code>), evaluated in <b>UTC</b>: each field is a list of <code>*</code>, <code>n</code> or <code>a-b</code>, each with an optional <code>/step</code>; month and weekday names (<code>JAN</code>, <code>MON-FRI</code>); weekday 7 is Sunday; the macros <code>@yearly @monthly @weekly @daily @hourly</code>. When both day of month and day of week are restricted, a day matches either (as in Vixie cron). An invalid expression, one that never matches a date (<code>0 0 31 2 *</code>) or <code>L W # ?</code> stops the program."),
                     ("cron.tick()", "int", "Runs the jobs that are due; returns how many ran."),
                     ("cron.list()", "list", "Job names (<code>every(10ms)</code>, the cron expression…)."),
                     ("cron.clear()", "nil", "Removes every job."),
+                    ("cron.stop()", "nil", "Suspends every job: <code>tick()</code> runs nothing until <code>cron.start()</code>. The jobs stay registered."),
+                    ("cron.start()", "nil", "Resumes after <code>stop()</code>. The runs missed meanwhile are not made up: each job waits its interval (or its next date) from now."),
+                    ("cron.restart()", "nil", "Resumes, and every running job starts its wait over from now."),
+                    ("cron.reset()", "nil", "Every job as if it had just been registered: running (also those stopped one by one), its wait starting now, <code>runs</code> back to 0."),
+                    ("cron.running()", "bool", "False between <code>cron.stop()</code> and <code>cron.start()</code>."),
+                    ("job.stop() · job.start() · job.restart() · job.reset()", "nil", "The same for one job: <code>stop</code> keeps it registered without running it; <code>start</code> runs it again, waiting from now (a job that is running keeps its cadence); <code>restart</code> starts its wait over from now; <code>reset</code> also puts <code>runs</code> back to 0. On a removed job they stop the program."),
+                    ("job.remove()", "bool", "Removes the job; false when it was removed already. Fields: <code>job.name</code>, <code>job.running</code> (false while it or the scheduler is stopped), <code>job.runs</code> (how many times it ran), <code>job.removed</code>."),
                 ],
                 "example": r'''
 import cron from "fogu:cron"
@@ -56,6 +63,19 @@ for i in 0..6 {
     time.delay(10ms)
 }
 print(beats >= 3, cron.list())
+
+const job = cron.every(10ms, () => { beats = beats + 100 })
+job.stop()                               // registered, but it does not run
+time.delay(15ms)
+cron.tick()
+print(beats < 100, job.running, job.runs)
+job.start()                              // waits its interval from now
+time.delay(15ms)
+cron.tick()
+print(beats >= 100, job.runs)
+cron.stop()                              // every job
+print(cron.running(), job.running)
+cron.clear()
 ''',
                 "run": True,
             }
@@ -248,7 +268,7 @@ const room = c.channel("chat")
 const svc = room.act("add")?
 fg fn() {
     while true {
-        const [r, err] = svc.next()
+        const r, err = svc.next()
         if err != nil { break }          // the broker closed
         r.reply(r.params.a + r.params.b)
     }
