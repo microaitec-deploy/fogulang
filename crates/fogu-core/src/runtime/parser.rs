@@ -668,6 +668,7 @@ impl Parser {
             mutable,
             init,
             ty,
+            scoped: std::cell::Cell::new(0),
         })
     }
 
@@ -1190,6 +1191,7 @@ impl Parser {
                         mutable,
                         init,
                         ty,
+                        ..
                     } => ExportKind::Let {
                         name,
                         mutable,

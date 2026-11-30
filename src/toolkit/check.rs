@@ -149,7 +149,8 @@ fn print_escapes(funcs: &[crate::runtime::escape::Function]) {
                         Some(k) => ui::dim(&format!("  — kept until the scope of '{}' ends", k)),
                         None => String::new(),
                     };
-                    println!("    {}  {}{}  {:<6} line {}{}", ui::green("scoped"), l.name, pad, l.kind.name(), l.line, kept);
+                    let emptied = if l.emptied { ui::dim("  [emptied at the end of its scope]") } else { String::new() };
+                    println!("    {}  {}{}  {:<6} line {}{}{}", ui::green("scoped"), l.name, pad, l.kind.name(), l.line, kept, emptied);
                 }
                 Some(e) => println!(
                     "    {}  {}{}  {:<6} line {}  {}",
@@ -180,6 +181,7 @@ fn escapes_json(file: &Path, funcs: &[crate::runtime::escape::Function]) -> Vec<
                 "reason": l.escape.as_ref().map(|e| e.why.clone()),
                 "reasonLine": l.escape.as_ref().map(|e| e.line),
                 "keptBy": l.kept_by,
+                "emptied": l.emptied,
             }));
         }
     }

@@ -1,0 +1,31 @@
+// cycles: what a request handler does — a page, its rows, links back and forth
+// (the shape reference counting alone never frees). 200,000 "requests";
+// prints how many it served and the memory the process ended with.
+import fs from "fogu:fs"
+
+fn rss() {
+    if !fs.exists("/proc/self/status") { return 0 }
+    for line in fs.readText("/proc/self/status").lines() {
+        if line.starts_with("VmRSS:") {
+            return int(line.replace("VmRSS:", "").replace("kB", "").trim())
+        }
+    }
+    return 0
+}
+
+fn handle(id) {
+    const page = { id: id, title: "orders" }
+    const rows = []
+    for i in 0..4 {
+        const row = { n: i, page: page }         // each row knows its page
+        rows.push(row)
+    }
+    page.rows = rows                              // and the page its rows: a cycle
+    let sum = 0
+    for row in rows { sum += row.n + row.page.id % 7 }
+    return sum
+}
+
+let total = 0
+for id in 0..200000 { total += handle(id) }
+print(total, "served; memory:", rss() / 1024, "MB")

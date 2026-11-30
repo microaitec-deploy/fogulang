@@ -795,7 +795,8 @@ impl Interpreter {
                 mutable,
                 init,
                 ty,
-            } => self.exec_let(name, mutable, init, ty, env),
+                scoped,
+            } => self.exec_let(name, mutable, init, ty, scoped.get(), env),
 
             Stmt::CheckType { name, ty } => self.exec_check_type(name, ty, env),
 
@@ -882,10 +883,15 @@ impl Interpreter {
     }
 
     #[inline(never)]
-    fn exec_let(&self, name: &str, mutable: &bool, init: &Expr, ty: &Option<TypeExpr>, env: Rc<RefCell<Environment>>) -> Result<Flow, String> {
+    fn exec_let(&self, name: &str, mutable: &bool, init: &Expr, ty: &Option<TypeExpr>, scoped: u8, env: Rc<RefCell<Environment>>) -> Result<Flow, String> {
         let mut value = self.eval(init, env.clone())?;
         if let Some(t) = ty {
             value = self.annotated_value(name, value, t, &env)?;
+        }
+        // a container proved local to its function: emptied when its scope ends
+        // (or its function, when an outer scope keeps it), which breaks its cycles
+        if scoped != 0 {
+            Environment::note_scoped(&env, &value, scoped == 2);
         }
         self.declare(&env, name, value, *mutable)?;
         Ok(Flow::Normal)

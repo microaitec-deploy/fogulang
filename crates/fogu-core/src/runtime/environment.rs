@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::symbol::{self, Sym};
@@ -43,6 +43,74 @@ pub struct Environment {
     builtins: FxHashSet<Sym>,
     /// Name of the module (file) this top-level environment belongs to.
     module: Option<Rc<str>>,
+    /// The scope of a function call (where containers kept by the function are noted).
+    call: bool,
+    /// Containers the escape analysis proved local (`Stmt::Let::scoped`), to
+    /// empty when this scope ends. Weak: noting one keeps nothing alive.
+    scoped: Vec<Scoped>,
+}
+
+/// A container to empty at the end of a scope (memory-scopes, phase 2).
+enum Scoped {
+    List(Weak<RefCell<Vec<Value>>>),
+    Map(Weak<RefCell<ahash::AHashMap<super::fstr::Str, Value>>>),
+    Struct(Weak<RefCell<super::value::StructInstance>>),
+}
+
+impl Scoped {
+    fn alive(&self) -> bool {
+        match self {
+            Scoped::List(w) => w.strong_count() > 0,
+            Scoped::Map(w) => w.strong_count() > 0,
+            Scoped::Struct(w) => w.strong_count() > 0,
+        }
+    }
+
+    /// Empties the container, if anything still holds it: what it held is
+    /// dropped here, so a cycle that ran through it is broken. The contents are
+    /// taken out first and dropped with the container not borrowed.
+    fn empty(self) {
+        match self {
+            Scoped::List(w) => {
+                if let Some(rc) = w.upgrade() {
+                    let taken = rc.try_borrow_mut().map(|mut v| std::mem::take(&mut *v));
+                    drop(taken);
+                }
+            }
+            Scoped::Map(w) => {
+                if let Some(rc) = w.upgrade() {
+                    let taken = rc.try_borrow_mut().map(|mut m| std::mem::take(&mut *m));
+                    drop(taken);
+                }
+            }
+            Scoped::Struct(w) => {
+                if let Some(rc) = w.upgrade() {
+                    let taken: Vec<Value> = match rc.try_borrow_mut() {
+                        Ok(mut s) => s.values.iter_mut().map(|v| std::mem::replace(v, Value::Nil)).collect(),
+                        Err(_) => Vec::new(),
+                    };
+                    drop(taken);
+                }
+            }
+        }
+    }
+}
+
+/// Empties the containers noted in a scope that ended.
+#[cold]
+#[inline(never)]
+fn empty_scoped(list: Vec<Scoped>) {
+    for s in list {
+        s.empty();
+    }
+}
+
+impl Drop for Environment {
+    fn drop(&mut self) {
+        if !self.scoped.is_empty() {
+            empty_scoped(std::mem::take(&mut self.scoped));
+        }
+    }
 }
 
 /// Result of [`Environment::lookup`].
@@ -64,6 +132,8 @@ impl Environment {
             stable: true,
             builtins: FxHashSet::default(),
             module: None,
+            call: false,
+            scoped: Vec::new(),
         }))
     }
 
@@ -77,6 +147,8 @@ impl Environment {
             stable: true,
             builtins: FxHashSet::default(),
             module: None,
+            call: false,
+            scoped: Vec::new(),
         }))
     }
 
@@ -89,6 +161,8 @@ impl Environment {
             stable: false,
             builtins: FxHashSet::default(),
             module: None,
+            call: false,
+            scoped: Vec::new(),
         }))
     }
 
@@ -100,8 +174,54 @@ impl Environment {
                 env.borrow_mut().parent = Some(parent);
                 env
             }
-            None => Self::with_parent(parent),
+            None => {
+                let env = Self::with_parent(parent);
+                env.borrow_mut().call = true;
+                env
+            }
         }
+    }
+
+    /// Notes a container the escape analysis proved local, to empty it when
+    /// its scope ends — this one, or (`kept`: an outer scope of the function
+    /// holds it) the scope of the function call. Nothing is noted at the top
+    /// level of a module, which never ends.
+    #[cold]
+    #[inline(never)]
+    pub fn note_scoped(env: &Rc<RefCell<Self>>, value: &Value, kept: bool) {
+        let item = match value {
+            Value::List(l) => Scoped::List(Rc::downgrade(l)),
+            Value::Map(m) => Scoped::Map(Rc::downgrade(m)),
+            Value::Struct(s) => Scoped::Struct(Rc::downgrade(s)),
+            _ => return,
+        };
+        let mut target = Rc::clone(env);
+        if kept {
+            loop {
+                let parent = {
+                    let e = target.borrow();
+                    if e.call || e.stable {
+                        break;
+                    }
+                    e.parent.clone()
+                };
+                match parent {
+                    Some(p) => target = p,
+                    None => break,
+                }
+            }
+        }
+        let mut e = target.borrow_mut();
+        if e.stable {
+            return;
+        }
+        // a function that runs for long (a loop that makes and lets go of rows):
+        // what is gone already is forgotten, so the list follows what is alive
+        let n = e.scoped.len();
+        if n >= 64 && n.is_power_of_two() {
+            e.scoped.retain(Scoped::alive);
+        }
+        e.scoped.push(item);
     }
 
     /// Gives the scope of a finished call back for the next call. Only when
@@ -109,6 +229,14 @@ impl Environment {
     /// and it stayed small: its bindings are dropped, its storage is kept, so
     /// the next call allocates nothing.
     pub fn release(env: Rc<RefCell<Self>>) {
+        // the function ended: the containers it kept to itself are emptied
+        let noted = match env.try_borrow_mut() {
+            Ok(mut e) if !e.scoped.is_empty() => std::mem::take(&mut e.scoped),
+            _ => Vec::new(),
+        };
+        if !noted.is_empty() {
+            empty_scoped(noted);
+        }
         if Rc::strong_count(&env) != 1 && !Self::break_cycles(&env, 1) {
             return;
         }
@@ -397,6 +525,9 @@ impl Environment {
     /// A loop scope nobody captured, ready for the next iteration: its
     /// bindings are dropped but the table keeps its memory.
     pub fn reset(&mut self) {
+        if !self.scoped.is_empty() {
+            empty_scoped(std::mem::take(&mut self.scoped));
+        }
         self.small.clear();
         self.values.clear();
         if !self.stable {

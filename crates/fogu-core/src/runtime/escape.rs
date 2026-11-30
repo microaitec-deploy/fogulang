@@ -68,6 +68,10 @@ pub struct Local {
     /// A scoped local that outlives the scope it is declared in: the local of
     /// the outer scope that keeps it (it lives until that scope ends).
     pub kept_by: Option<String>,
+    /// Phase 2: a scoped local that can be part of a cycle (something of the
+    /// function was stored in it or in a value that holds it): the runtime
+    /// empties it when its scope ends. The others need nothing.
+    pub emptied: bool,
 }
 
 /// The candidates of one function (`<module>` is the top level of the file).
@@ -107,6 +111,42 @@ const COMPARING: &[&str] = &["contains", "index_of"];
 
 /// Analyzes a parsed file.
 pub fn analyze(program: &[Stmt]) -> Vec<Function> {
+    settled(program).report()
+}
+
+/// Whether programs are marked when they are loaded (phase 2, experimental):
+/// `FOGU_SCOPES=0` turns it off, and the runtime is then what it was.
+pub fn enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FOGU_SCOPES").map(|v| v != "0").unwrap_or(true))
+}
+
+/// Phase 2: marks the declarations (`Stmt::Let::scoped`) whose container is
+/// scoped **and** can be part of a cycle — something of the function was
+/// stored in it, or in a value that holds it. Those are emptied when their
+/// scope ends (1) or, when an outer scope of the function keeps them, when the
+/// function ends (2). A container nothing was stored in is freed by reference
+/// counting alone and is left unmarked: it costs nothing. Returns how many
+/// declarations were marked.
+pub fn mark(program: &[Stmt]) -> usize {
+    let mut a = settled(program);
+    let mut n = 0;
+    for i in 0..a.cands.len() {
+        let r = a.find(i as u32) as usize;
+        let class = &a.classes[r];
+        let c = &a.cands[i];
+        let Some(mark) = c.mark else { continue };
+        if c.escape.is_some() || !(class.elems || class.computed || !class.fields.is_empty()) {
+            continue;
+        }
+        mark.set(if class.shallow < c.depth { 2 } else { 1 });
+        n += 1;
+    }
+    n
+}
+
+/// The analysis at its fixed point.
+fn settled(program: &[Stmt]) -> An<'_> {
     let mut seed: Vec<Inner> = Vec::new();
     // each pass can only find more; a file this does not settle on (it
     // always does: the facts are finite) is answered with everything a read
@@ -115,11 +155,11 @@ pub fn analyze(program: &[Stmt]) -> Vec<Function> {
         let mut a = pass(program, std::mem::take(&mut seed), round == 31);
         let found = a.inner_flags();
         if found == a.seed || round == 31 {
-            return a.report();
+            return a;
         }
         seed = found;
     }
-    Vec::new()
+    pass(program, Vec::new(), true)
 }
 
 /// Where the containers of a function were stored inside a class: as an
@@ -148,10 +188,12 @@ fn pass<'a>(program: &'a [Stmt], seed: Vec<Inner<'a>>, pessimistic: bool) -> An<
     a
 }
 
-struct Cand {
+struct Cand<'a> {
     name: String,
     line: u32,
     kind: Kind,
+    /// the declaration's mark (`Stmt::Let::scoped`), for [`mark`]
+    mark: Option<&'a std::cell::Cell<u8>>,
     func: usize,
     /// the scope it is declared in
     depth: u32,
@@ -209,7 +251,7 @@ struct FnRec {
 #[derive(Default)]
 struct An<'a> {
     classes: Vec<Class<'a>>,
-    cands: Vec<Cand>,
+    cands: Vec<Cand<'a>>,
     vars: Vec<Var<'a>>,
     /// the variables of each name, innermost last (indexes into `vars`)
     by_name: HashMap<&'a str, Vec<u32>>,
@@ -395,7 +437,7 @@ impl<'a> An<'a> {
     }
 
     /// A new candidate, declared by `name` in the current scope.
-    fn candidate(&mut self, name: &'a str, kind: Kind) -> u32 {
+    fn candidate(&mut self, name: &'a str, kind: Kind, mark: Option<&'a std::cell::Cell<u8>>) -> u32 {
         let id = self.classes.len() as u32;
         let depth = self.depth();
         self.classes.push(Class {
@@ -413,7 +455,7 @@ impl<'a> An<'a> {
             hides: false,
             took_args: false,
         });
-        self.cands.push(Cand { name: name.to_string(), line: self.line, kind, func: self.cur_fn, depth, escape: None });
+        self.cands.push(Cand { name: name.to_string(), line: self.line, kind, mark, func: self.cur_fn, depth, escape: None });
         let v = self.declare(name, Some(id));
         self.vars[v].cand = Some(id);
         // the top level of the file is not a scope that ends
@@ -514,7 +556,7 @@ impl<'a> An<'a> {
     }
 
     /// `let name = init`.
-    fn let_decl(&mut self, name: &'a str, init: &'a Expr) {
+    fn let_decl(&mut self, name: &'a str, init: &'a Expr, mark: Option<&'a std::cell::Cell<u8>>) {
         match init {
             Expr::List(items) => {
                 // the elements first: the name is not declared yet
@@ -525,7 +567,7 @@ impl<'a> An<'a> {
                     }
                     self.join(acc, v)
                 });
-                let c = self.candidate(name, Kind::List);
+                let c = self.candidate(name, Kind::List, mark);
                 self.join(Some(c), inside);
             }
             Expr::Map(entries) => {
@@ -538,7 +580,7 @@ impl<'a> An<'a> {
                     }
                     self.join(acc, v)
                 });
-                let c = self.candidate(name, Kind::Map);
+                let c = self.candidate(name, Kind::Map, mark);
                 self.join(Some(c), inside);
                 if hides {
                     self.hide(c);
@@ -561,7 +603,7 @@ impl<'a> An<'a> {
                         self.escape(v, || format!("passed to the constructor of '{}'", ty));
                     }
                 }
-                let c = self.candidate(name, Kind::Struct);
+                let c = self.candidate(name, Kind::Struct, mark);
                 if plain {
                     self.join(Some(c), inside);
                 } else {
@@ -601,7 +643,7 @@ impl<'a> An<'a> {
     fn stmt(&mut self, s: &'a Stmt) {
         match s {
             Stmt::Line(n) => self.line = *n,
-            Stmt::Let { name, init, .. } => self.let_decl(name, init),
+            Stmt::Let { name, init, scoped, .. } => self.let_decl(name, init, Some(scoped)),
             Stmt::LetList { names, init, .. } => {
                 let v = self.ex(init);
                 for n in names {
@@ -650,7 +692,7 @@ impl<'a> An<'a> {
                     self.declare(name, None);
                     self.function(name.clone(), params, body, false);
                 }
-                ExportKind::Let { name, init, .. } => self.let_decl(name, init),
+                ExportKind::Let { name, init, .. } => self.let_decl(name, init, None),
                 ExportKind::LetList { names, init, .. } => {
                     let v = self.ex(init);
                     for n in names {
@@ -1070,7 +1112,9 @@ impl<'a> An<'a> {
             let c = &self.cands[i];
             let kept = c.escape.is_none() && self.classes[r].shallow < c.depth;
             let kept_by = kept.then(|| self.classes[r].owner.to_string());
-            out[c.func].locals.push(Local { name: c.name.clone(), line: c.line, kind: c.kind, escape: c.escape.clone(), kept_by });
+            let class = &self.classes[r];
+            let emptied = c.escape.is_none() && (class.elems || class.computed || !class.fields.is_empty());
+            out[c.func].locals.push(Local { name: c.name.clone(), line: c.line, kind: c.kind, escape: c.escape.clone(), kept_by, emptied });
         }
         out.retain(|f| !f.locals.is_empty());
         out

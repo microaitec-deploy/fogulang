@@ -267,7 +267,8 @@ impl Compiler {
                     self.emit(Op::Line(*n));
                 }
             }
-            Stmt::Let { name, mutable, init, ty } => {
+            Stmt::Let { scoped, .. } if scoped.get() != 0 => return bail("a container emptied at the end of its scope"),
+            Stmt::Let { name, mutable, init, ty, .. } => {
                 // the initializer does not see the new name
                 let r = self.alloc()?;
                 self.into(init, r)?;

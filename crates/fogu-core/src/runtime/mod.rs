@@ -64,6 +64,9 @@ fn load(path: &Path) -> Result<(Interpreter, Vec<ast::Stmt>, String), String> {
         .parse_program()
         .map_err(|e| format!("{}: {}", filename, e))?;
     fnsrc::register(path, parser.take_fn_spans());
+    if escape::enabled() {
+        escape::mark(&program);
+    }
 
     mark("parsed");
     let interp = Interpreter::new();
@@ -390,6 +393,9 @@ pub fn run_source(source: &str, label: &str) -> Result<(), String> {
     let tokens = lexer.tokenize().map_err(|e| format!("{}: {}", label, e))?;
     let mut parser = Parser::new(tokens);
     let program = parser.parse_program().map_err(|e| format!("{}: {}", label, e))?;
+    if escape::enabled() {
+        escape::mark(&program);
+    }
     let interp = Interpreter::new();
     resolver::check(&program, &interp.builtin_names()).map_err(|e| format!("{}: {}", label, e))?;
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
