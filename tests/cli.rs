@@ -1127,3 +1127,38 @@ fn audit_and_doc_contracts() {
     assert_eq!(o.status.code(), Some(1));
     assert!(text(&o).contains("fogu.json"), "{}", text(&o));
 }
+
+/// memory-scopes, phase 2 (experimental): emptying the containers a function
+/// keeps to itself changes no answer. tests/spec/memory_scopes.fg prints the
+/// same with it on (the default of this branch) and off, on every engine.
+#[test]
+fn scoped_containers_change_no_answer() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join("tests").join("spec");
+    let want = fs::read_to_string(dir.join("memory_scopes.out")).unwrap().replace("\r\n", "\n");
+    for scopes in ["1", "0"] {
+        for engine in ["--no-jit", "--engine=vm", "--jit-debug"] {
+            let o = Command::new(env!("CARGO_BIN_EXE_fogu"))
+                .args([engine, "memory_scopes.fg"])
+                .current_dir(&dir)
+                .env("NO_COLOR", "1")
+                .env("FOGU_SCOPES", scopes)
+                .output()
+                .expect("could not run fogu");
+            assert!(o.status.success(), "FOGU_SCOPES={} {}: {}", scopes, engine, text(&o));
+            assert_eq!(String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"), want, "FOGU_SCOPES={} {}", scopes, engine);
+        }
+    }
+    // and it is what the analysis says: these are emptied, those that leave are not
+    let d = TempDir::new("scopes");
+    let o = fogu(d.path(), &["check", "--escape", "--json", dir.join("memory_scopes.fg").to_str().unwrap()]);
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let locals = j["escape"]["locals"].as_array().unwrap();
+    let emptied = |f: &str, n: &str| locals.iter().any(|l| l["function"] == f && l["name"] == n && l["emptied"] == true);
+    for (f, n) in [("pairs", "a"), ("ways", "box"), ("chain", "node"), ("task", "mine"), ("choose", "a"), ("inside", "holder")] {
+        assert!(emptied(f, n), "{}/{} should be emptied", f, n);
+    }
+    for (f, n) in [("returned", "a"), ("captured", "a"), ("stored", "b"), ("sent", "a")] {
+        assert!(!emptied(f, n), "{}/{} leaves its function", f, n);
+    }
+}
