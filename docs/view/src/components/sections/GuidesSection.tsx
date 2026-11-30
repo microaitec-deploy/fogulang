@@ -285,10 +285,9 @@ fogu build --compile --target linux-armv7            # older Raspberry Pi OS (32
 fogu build --compile --target windows-x64            # dist/<name>-windows-x64.exe
 fogu build --compile --target all                    # every platform with a runtime
 
-# the runtimes (fogu-<target>) and the C libraries (libfogu_rt):
-docker build -f docker/Dockerfile --output dist .
-
-# or ARM Linux without Docker (apt install gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf):
+# the runtimes (fogu-<target>) come from the GitHub release of this version,
+# downloaded when needed. Or build one — ARM Linux from x86_64
+# (apt install gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf):
 cargo build --release --target aarch64-unknown-linux-gnu   # → rename to fogu-linux-arm64`}
         />
       </section>

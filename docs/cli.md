@@ -264,16 +264,13 @@ The same bundle is appended to the Fogu runtime of each platform, giving
 A runtime is a `fogu-<target>` binary looked up in `$FOGU_RUNTIMES`, next to
 the `fogu` executable (and its `runtimes/` folder), in `./dist` and in
 `$FOGU_HOME/runtimes`, or given with `--runtime <path>`; the one of the
-current machine is `fogu` itself. Build them with Docker:
+current machine is `fogu` itself. When none is found, the runtime of this
+version is downloaded (and cached in `$FOGU_HOME/runtimes`): every GitHub
+release has the runtimes of all platforms, built by `.github/workflows/release.yml`
+(`fogu-linux-arm64`, `fogu-linux-armv7`, `fogu.exe`, `fogu-macos-arm64`…).
 
-```bash
-docker build -f docker/Dockerfile --output dist .
-# dist/fogu-linux-x64  fogu-linux-arm64  fogu-linux-armv7  fogu-windows-x64.exe
-docker build -f docker/Dockerfile --output dist --build-arg TARGETS="linux-arm64" .
-```
-
-macOS runtimes need Apple's SDK (`--build-arg MACOS_SDK_URL=<MacOSX.sdk.tar.xz>`)
-or a build on a Mac (`cargo build --release`, renamed to `fogu-macos-arm64`).
+A runtime of your own build: `cargo build --release --target <triple>`, renamed
+to `fogu-<target>` (macOS needs a Mac or Apple's SDK).
 
 Without Docker, the ARM Linux runtimes also build from an x86_64 Linux machine with
 the GNU cross compilers: OpenSSL is compiled from source for those targets

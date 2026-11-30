@@ -30,7 +30,7 @@
 //! Cross-platform: `--target linux-arm64` (or a list, or `all`) appends the
 //! same bundle to the Fogu runtime of that platform — a `fogu-<target>`
 //! binary found next to this executable, in `dist/`, in `$FOGU_HOME/runtimes`
-//! or given with `--runtime`. The runtimes are built by `docker/Dockerfile`.
+//! or given with `--runtime`. Each GitHub release has the runtimes of every platform.
 //! Smaller executables: the standard library areas a program imports decide
 //! the runtime "flavor" — `core` when it only uses the always-built modules
 //! (16 MB instead of 61 MB on linux-x64), else e.g. `network+database`. A
@@ -262,7 +262,7 @@ pub fn build(args: &[String]) -> i32 {
             }
         }
         if plan.is_empty() {
-            return fail("no runtime found for any target (build them with docker/Dockerfile)");
+            return fail("no runtime found for any target (each GitHub release has them: put fogu-<target> in dist/, or set FOGU_SERVER to download them)");
         }
     }
 
@@ -439,7 +439,7 @@ fn find_runtime(target: &str, download: bool) -> Result<PathBuf, String> {
         }
     }
     Err(format!(
-        "no fogu runtime for '{}': put {} in {} (build it with docker/Dockerfile), pass --runtime <path>, or set FOGU_SERVER to a Fogu server to download it{}",
+        "no fogu runtime for '{}': put {} in {} (from the GitHub release of this version), pass --runtime <path>, or set FOGU_SERVER to a Fogu server to download it{}",
         target,
         file,
         pkg::home().join("runtimes").display(),

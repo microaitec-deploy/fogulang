@@ -18,7 +18,7 @@ cargo run -- --jit-debug file.fg      # what the JIT compiles/rejects (stderr)
 cargo run -- check examples/*.fg      # syntax, names, types (+ warnings)
 cargo run -- build --compile          # standalone executable in dist/
 cargo run -- build --compile --target linux-arm64   # other platforms (fogu-<target> runtimes)
-docker build -f docker/Dockerfile --output dist .  # the runtimes: linux x64/arm64/armv7, windows
+sh docker/fetch.sh 0.8.6                # a release's Linux executables for the Docker Hub image (docker/, .github/workflows/docker.yml)
 cargo run -- test                     # run *.test.fg files (fogu:test)
 cargo run -- fmt --check              # formatting (toolkit/fmt.rs)
 cargo run -- play site.yml -i inv.yml # playbooks (fogu-std native/ops/playbook.rs)
