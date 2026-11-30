@@ -191,7 +191,7 @@ series, behind its own switch until the next release):
 1. **Analysis only — done.** `runtime/escape.rs`, `fogu check --escape` (text and `--json`), 13 unit
    tests that pin each rule, `tests/escape/handler.fg` pinned by `tests/cli.rs`, and the analysis
    run over every program of the repository. No runtime change; a program that runs does not call it.
-2. *(on hold)* **Scope-end clearing of Tier 1 values** in the interpreter, with `FOGU_ESCAPE_CHECK`.
+2. *(prototype on the branch `memory-scopes`, measured below; not in `main`)* **Scope-end clearing of Tier 1 values** in the interpreter.
    Measure: a new `bench/cycles.fg` (the FoguOne back-link pattern, 200,000 requests: today 147 MB
    kept, target ~0), and no change on the others.
 3. *(on hold)* **Moves on the last use** in the interpreter and the VM. Measure: count updates per
@@ -204,6 +204,60 @@ series, behind its own switch until the next release):
 
 A phase whose regression cannot be removed is not merged; the user documentation changes only with
 what has landed.
+
+## Phase 2 prototype: what it measured (branch `memory-scopes`, 2026-11-30)
+
+**Experimental, on its own branch; `main` does not have it.** `FOGU_SCOPES=0` turns it off in the
+same binary, which is how the numbers below were taken.
+
+What it does. When a program is loaded, the analysis marks (`Stmt::Let::scoped`) the declarations
+whose container is scoped *and* can be part of a cycle — something of the function was stored in
+it, or in a value that holds it. A container nothing was stored in is left alone: reference
+counting frees it. At run time a marked declaration notes a **weak** reference to its container in
+its scope (or, when an outer scope of the function keeps it, in the scope of the function call);
+when that scope ends — a block, a turn of a loop, the call — the containers noted there are
+**emptied**, shallowly, which breaks every cycle that ran through them. Nothing is kept alive by
+being noted, and what the container held is only dropped, never emptied itself: a value read out of
+it and returned, or a caller's value stored in it, is untouched.
+
+| | off (as `main`) | on |
+| --- | --- | --- |
+| `bench/cycles.fg`: 200,000 calls of a handler whose page and rows refer to each other — memory at the end | 349 MB | **11 MB** (32× less) |
+| the same — time | 0.84–1.23 s | 0.74–0.88 s (1.1–1.4× faster) |
+| `memory_scopes_flat.fg`: 100,000 calls, maps and structs — peak memory | 256 MB | **13 MB** (19× less) |
+| `fib loop mandel strings maps records sort startup` | — | within the A/A noise of `main` built in the same path |
+| loading a 4,000-line program with 1,200 containers | 10.7 ms | 14.2 ms (the analysis: +3.5 ms) |
+| loading a small script (`bench/startup.fg`) | 2.8 ms | 2.7 ms |
+
+So the goal of "at least 2× more efficient" is met where the design aims — the memory of
+structures a function links together: 19–32× less — and that code also runs faster. It is **not**
+a general 2×: a program without such structures runs exactly as before (which is also why nothing
+is slower).
+
+How far it reaches today. Over every Fogu program of the repository (`tests/spec`, `examples`,
+`bench`, `libs/`: 1,567 containers), **no declaration is emptied** except in the benchmark and the
+tests written for this: that code builds no linked structure inside a function. The leak this
+removes is real where it happens (FoguOne: 147 MB), but it is a particular shape.
+
+Checked. `tests/spec/memory_scopes.fg`: 16 emptied declarations across lists, maps, structs, loops,
+early returns, `?`, `defer`, tasks, values read out and returned, and the ways out that must be
+left alone (returned, captured, stored outside, sent) — the same output with it on and off on the
+three engines (`tests/cli.rs`). The whole suite passes with it on.
+
+What it does not catch yet, in the order it matters:
+
+1. **A callback over the container** (`rows.map((r) => …)`): the elements reach a function the
+   analysis does not look into, so the whole structure is taken as shared. This is the common case
+   in real handlers, and it needs the per-function summaries of phase 4 — at least for a function
+   literal written at the call.
+2. **Cycles among containers that are not declared** (`nodes[name] = { edges: [] }`, then edges
+   both ways): the literals have no declaration to mark. They would need a mark of their own.
+3. **The VM and the JIT** leave a function with a marked declaration to the tree-walker.
+4. The analysis runs on every file that is loaded; it could run per function, the first time one
+   with containers is called.
+
+Before this could be proposed for `main`: (1) and (2), so that it reaches real code; a soak test
+of a long-running server with it on; and the acceptance criteria above.
 
 ## Open questions
 

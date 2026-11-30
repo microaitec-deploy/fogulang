@@ -2,9 +2,9 @@
   fn <module>
     shared  routes  map    line 5  — a module-level variable lives as long as the program (line 5)
   fn render
-    scoped  page    map    line 14
-    scoped  rows    list   line 15
-    scoped  row     map    line 17  — kept until the scope of 'rows' ends
+    scoped  page    map    line 14  [emptied at the end of its scope]
+    scoped  rows    list   line 15  [emptied at the end of its scope]
+    scoped  row     map    line 17  — kept until the scope of 'rows' ends  [emptied at the end of its scope]
     scoped  origin  struct line 21
   fn collect
     scoped  seen  map    line 27
