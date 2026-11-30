@@ -1,8 +1,12 @@
 # Memory without a collector: Rust's ownership with Goose's scopes
 
-Status: **design, not implemented** (2026-11-29). It changes a fundamental (the memory model), so
-by `engineering-principles.md` nothing of it lands without the measurements and the full suite
-each phase below names. No garbage collector or cycle collector is part of it, now or later.
+Status (2026-11-30): **phase 1 — the analysis — is implemented; nothing else is.** Phase 1 only
+answers a question (`fogu check --escape`, `runtime/escape.rs`): no program runs it, and how values
+are allocated, counted and freed is exactly what it was. Phases 2–5 are **research on hold**: Fogu is
+stabilizing its memory use, and no structural change to the memory system is made in that period.
+They change a fundamental (the memory model), so by `engineering-principles.md` none of them lands
+without the acceptance criteria below, the measurements and the full suite. No garbage collector or
+cycle collector is part of it, now or later.
 
 ## The problem
 
@@ -43,38 +47,83 @@ same reason (stack instead of heap); here the answer decides *ownership* instead
 | Tier | What | Who decides | Cost |
 | --- | --- | --- | --- |
 | **0 — inline** | `nil bool int float duration`, strings up to 15 bytes, `list<u8>`…`list<f64>`, the number fields of a struct layout | the value's type (already today) | no allocation, no count |
-| **1 — scoped** (Goose) | a list, map, buffer, struct or string a function makes and that never leaves it | escape analysis in the resolver | reads borrow (no count); at scope end it is cleared, so a cycle inside it cannot survive |
+| **1 — scoped** (Goose) | a list, a map or a struct a function makes and that never leaves it (buffers and strings: later) | escape analysis (`runtime/escape.rs`) | reads borrow (no count); at scope end it is cleared, so a cycle inside it cannot survive |
 | **2 — shared** (Rust `Rc`) | everything else: returned, stored in something that outlives the scope, captured, sent, or not provable | the default | today's reference counting, with moves on the last use |
 
 A value is Tier 2 unless it is proven Tier 1. An analysis that knows nothing about a program
 leaves it exactly as it runs today: **the design can only remove work, never add it.**
 
-### Escape analysis (resolver, per function)
+### Escape analysis (`runtime/escape.rs`, phase 1 — implemented)
 
-A local `x` that holds a container made in this function **escapes** — becomes Tier 2 — when any
-of these happens to it, or to a local it was copied into:
+A **candidate** is a local declared with a list literal, a map literal, or `new T()` of a struct
+declared once in the file, without a constructor and without `embed`. It **escapes** — is shared,
+Tier 2 — when any of these happens to it, or to a value that holds it or that it holds:
 
-- it is returned, or is part of a returned value or tuple;
-- it is stored into a field, an index or a map entry of a value that is not itself a Tier 1 local
-  of the same scope (or of an inner one);
-- it is captured by a function literal, an arrow function, `fg`, or `defer` (whose arguments live
-  until the function ends);
-- it is sent on a channel, given to a `sync.Worker`, or stored in a module-level variable;
-- it is passed to a Fogu function whose parameter is not known to stay inside that function
-  (phase 4 adds per-function summaries; until then every call to Fogu code makes its arguments
-  escape);
-- it is passed to a native function not on a list of **non-retaining** natives (`print len str
-  typeof json.stringify`, string and list methods that return new values…; each entry written next
-  to the native with a test);
-- the function uses `fogu:vm` `eval`, or anything the resolver cannot see through: then nothing in
-  that function is Tier 1.
+- it is returned, or is part of a returned value or tuple; it is exported;
+- it is stored into something the function did not make (a parameter, `this`, a module-level
+  variable), or assigned to a variable declared outside the function;
+- a nested function mentions its name (a function literal, an arrow function, a declared function, a
+  struct method): captured — also when the variable gets the value after the function was written;
+- it is given to `fg`, sent on a channel, or is the receiver or an argument of a `defer`;
+- it is passed to any Fogu function, to a constructor, or to a native not listed as **non-retaining**
+  (`print len str typeof int float`, `json.stringify`: the list is `GLOBALS` / `NON_RETAINING` in
+  `escape.rs`, and a name only counts as the global or the module when nothing in the file declares
+  that name — a closure runs with whatever its scope holds *when it runs*);
+- a method is called on it that is not a list or map method: a struct method gets it as `this`;
+- its variable is assigned again; it is a module-level variable (the top level never ends);
+- code runs on it that no call shows: `==`, `contains` and `index_of` run a struct's `equals`
+  method; a list method with a callback (`map filter each find any all reduce sort`) hands every
+  element to that function; a map that may hold a function under the name of a map method
+  (`m.set = f`) calls it instead of the method. Each of these makes the values involved shared.
 
-The analysis is conservative on purpose: a missed Tier 1 value costs what it costs today.
+What does **not** make it escape:
+
+- being stored in a container of an *outer scope of the same function*, or assigned to a variable of
+  one — the row a loop body makes and pushes to a list of the function. It has not left the function:
+  it is scoped and **kept** until that outer scope ends (`kept_by` in the answer). Phase 2 must then
+  clear it with that scope, not with its own (see "Scope end").
+- being read. A read gives one of the function's containers only if one was stored where the read
+  looks: `page.title` is not `page.rows`. The analysis knows three places — an element of a list, a
+  computed key, each key written in the source — and a read with a written key only finds what was
+  stored under that key or under a computed one.
+
+How it is computed: values that may hold one another share one fate (a union-find class); the
+analysis does not follow the order statements run in, so every fact is noted on the class and
+checked whenever a class changes, and the file is analyzed again with what the previous pass found
+until a pass finds nothing new. It is conservative on purpose: a missed Tier 1 value costs what it
+costs today. `fogu:vm` needs no rule of its own: code run there sees no local of its caller, only
+the arguments it is given.
+
+### What the analysis found (2026-11-30)
+
+`fogu check --escape` over every Fogu program of the project (`tests/spec`, `examples`, `bench`,
+`libs/`, the site's examples): 1,592 containers, 1,071 of them made inside functions.
+
+| | Containers made in functions |
+| --- | --- |
+| **scoped** (Tier 1 with today's rules) | 140 (13%) |
+| a struct declared in another module | 450 |
+| returned | 160 |
+| passed to a Fogu function | 106 |
+| captured by a function | 70 |
+| a constructor that may keep `this` | 30 |
+| everything else | 115 |
+
+Two readings. The share that is provably local *today* is small, so phases 2–3 alone would touch
+little of real code: the case for them rests on the leak they remove (the back-link shape below is
+scoped), not on speed. And most of what is missed is missed for lack of **per-function summaries**
+(structs of other modules, constructors, arguments of Fogu functions: 586 of 931): if this research
+goes on, summaries (phase 4) come before any runtime change. Cost of the analysis: not measurable
+on 322 files (0.07 s for `fogu check` with and without `--escape`); a program that is run pays
+nothing, the analysis is not called.
 
 ### Scope end (Goose's "freed when its scope ends")
 
-At the end of the scope that owns a Tier 1 value, the runtime **clears** it (`Vec::clear`,
-`HashMap::clear`, the fields of a struct set to `nil`) before dropping its binding. Its children
+*(Phase 2 — research, not implemented.)* At the end of the scope that owns a Tier 1 value, the
+runtime **clears** it (`Vec::clear`, `HashMap::clear`, the fields of a struct set to `nil`) before
+dropping its binding. A value *kept* by an outer scope is registered with that scope when it is
+made and cleared with it: clearing only the outer list would leave two kept rows that refer to
+each other alive. Its children
 are dropped with it; a child that is itself shared (Tier 2, its count above one) just loses one
 reference. Any cycle that ran through the cleared value is broken there, deterministically, in
 time proportional to that value — not a collector, which would search the heap for unreachable
@@ -91,12 +140,12 @@ that someone else still reads — a wrong result, never a dangling pointer. Two 
 - `FOGU_ESCAPE_CHECK=1` (always on in `cargo test`): before clearing, a Tier 1 value must have a
   count of exactly what its owner and the in-scope cycles explain; otherwise the run stops with
   "escape analysis: '<name>' escaped at line N" — a compiler bug with its place.
-- `fogu check --escape` lists, per function, which locals are Tier 1 and why the others escaped:
-  the analysis is reviewable, and the tests pin its answers.
+- `fogu check --escape` (phase 1, implemented) lists, per function, which locals are Tier 1 and why
+  the others escaped: the analysis is reviewable, and the tests pin its answers.
 
 ### Moves on the last use (Rust's move)
 
-The resolver already knows every read of a local. It marks the **last use** of a local in a
+*(Phase 3 — research, not implemented.)* The resolver already knows every read of a local. It marks the **last use** of a local in a
 straight-line path (not inside a loop that reads it again, not in a branch with a later read). The
 interpreter and the VM then *take* the value out of its slot instead of cloning it: no increment,
 no decrement. `xs = xs.push(v)`-like updates, values passed on to a call and returned locals stop
@@ -104,7 +153,7 @@ touching counts. A JIT already keeps numbers unboxed and gains nothing here.
 
 ### Borrowed arguments
 
-A Tier 1 value, or any local, passed to a non-retaining native is passed as a borrow (`&Value`)
+*(Phase 4 — research, not implemented.)* A Tier 1 value, or any local, passed to a non-retaining native is passed as a borrow (`&Value`)
 instead of a clone. Native functions already take `&[Value]`; the change is in how the
 interpreter builds the argument list for those calls.
 
@@ -121,33 +170,50 @@ interpreter builds the argument list for those calls.
   for the programmer. No annotations, no new syntax, no new error the program can hit: a value
   the compiler cannot prove local simply stays shared.
 
-## Phases, each measured against the previous release
+## Acceptance criteria (every phase after the first)
 
-Each phase is its own commit series, with `bench/cmp.py` on every program of `bench/` (interleaved
-runs, minimum wall time; stays ≤ 1.5× Go and never slower than before), peak memory, and the full
-suite on the three engines.
+A phase is merged only when all five hold, and each phase can be reverted on its own (one commit
+series, behind its own switch until the next release):
 
-1. **Analysis only.** Escape analysis in the resolver, `fogu check --escape`, tests that pin its
-   answers on `tests/spec` and `bench/`. No runtime change. Measure: `fogu check` time and
-   start-up (the analysis runs before every program: it must not slow `bench/startup.fg`).
-2. **Scope-end clearing of Tier 1 values** in the interpreter, with `FOGU_ESCAPE_CHECK`. Measure:
-   a new `bench/cycles.fg` (the FoguOne back-link pattern, 200,000 requests: today 147 MB kept,
-   target ~0), and no change on the others.
-3. **Moves on the last use** in the interpreter and the VM. Measure: count updates per run (a
-   counter under `--features startup-trace`), `bench/records.fg`, `maps.fg`, `orders.fg`,
-   `wordfreq.fg`.
-4. **Per-function parameter summaries and borrowed arguments**: more values stay Tier 1 across
-   calls to Fogu functions; non-retaining natives get borrows.
-5. **Research, only if 1–4 leave allocation as the hot spot:** a per-task region for the backing
-   storage of Tier 1 containers, reset in one store at scope end (Goose's data stacks).
+1. **Escape analysis is right**: every rule has a test in `runtime/escape.rs`, including closures,
+   returns, structures and indirect references (a value read back out of a container).
+2. **Safety**: nothing is freed or emptied while a reference to it can still be used. Tier 1 values
+   stay `Rc` inside, and `FOGU_ESCAPE_CHECK` (below) runs in the whole suite.
+3. **Cycles**: a cycle is broken only when every value in it is inside the controlled scope — the
+   class of values the analysis proved local, never a value that is shared.
+4. **Three engines**: the interpreter, the JIT and the VM print the same for every test of
+   `tests/spec`.
+5. **Performance and memory**: no program of `bench/` slower than the previous release (A/A noise
+   measured in the same run), and memory use flat on the long-running tests.
 
-A phase whose regression cannot be removed is not merged; the documentation (`docs.html`
-"Runtime architecture", `closure-cycles.md`) changes only with what has landed.
+## Phases
+
+1. **Analysis only — done.** `runtime/escape.rs`, `fogu check --escape` (text and `--json`), 13 unit
+   tests that pin each rule, `tests/escape/handler.fg` pinned by `tests/cli.rs`, and the analysis
+   run over every program of the repository. No runtime change; a program that runs does not call it.
+2. *(on hold)* **Scope-end clearing of Tier 1 values** in the interpreter, with `FOGU_ESCAPE_CHECK`.
+   Measure: a new `bench/cycles.fg` (the FoguOne back-link pattern, 200,000 requests: today 147 MB
+   kept, target ~0), and no change on the others.
+3. *(on hold)* **Moves on the last use** in the interpreter and the VM. Measure: count updates per
+   run, `bench/records.fg`, `maps.fg`, `orders.fg`, `wordfreq.fg`.
+4. *(on hold; first, if the research goes on)* **Per-function summaries**: which parameters, and
+   `this`, a function keeps. Analysis only, like phase 1: more values stay Tier 1 across calls,
+   constructors and methods. Then borrowed arguments for non-retaining natives.
+5. *(research)* A per-task region for the backing storage of Tier 1 containers, reset in one store
+   at scope end (Goose's data stacks) — only if 2–4 leave allocation as the hot spot.
+
+A phase whose regression cannot be removed is not merged; the user documentation changes only with
+what has landed.
 
 ## Open questions
 
 - Where exactly a loop body's Tier 1 values are cleared: at every iteration (the `LoopScope`
   reuse of `environment.rs` must still reuse scopes) or at the end of the loop.
+- Values that hold each other have one fate, in both directions: a row that only *holds* a value
+  of an outer scope is reported as kept by it, later than it could go. Telling "holds" from "is
+  held by" would free such rows at each iteration.
+- The top level of a file is not analyzed as a scope that ends (its variables are shared), but a
+  block of the top level is.
 - `fg` tasks: a value captured by a task is Tier 2 today by the rules above; a summary saying "the
   task finishes before the scope ends" (a `sync.WaitGroup` waited on in the same scope) could keep
   it Tier 1 later.

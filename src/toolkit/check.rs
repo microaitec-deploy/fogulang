@@ -24,6 +24,11 @@ Warnings: unused variables and imports, unreachable code, shadowed variables
 Options:
       --json             machine-readable output (file, line, column,
                          severity, code, message, help of each diagnostic)
+      --escape           also list, per function, the lists, maps and structs it
+                         makes: 'scoped' when the value never leaves the
+                         function, else 'shared' and why (the analysis of
+                         docs/architecture/memory-scopes.md; it changes nothing
+                         in how the program runs)
       --strict           warnings also make the exit code 1
       --deny-warnings    same as --strict
   -q, --quiet            only print the problems
@@ -38,6 +43,7 @@ struct Opts {
     strict: bool,
     quiet: bool,
     watch: bool,
+    escape: bool,
     paths: Vec<String>,
 }
 
@@ -99,19 +105,24 @@ fn module_exports(name: &str) -> Option<HashSet<String>> {
     NATIVES.with(|n| n.get_module(name).map(|m| m.exports.borrow().keys().map(|k| k.to_string()).collect()))
 }
 
-fn check_file(f: &Path, builtins: &HashSet<String>, natives: &crate::native::NativeContext) -> (Vec<String>, Vec<String>) {
+/// The errors and the warnings of a file and, with `escape`, where the
+/// containers its functions make live (`runtime::escape`).
+type Checked = (Vec<String>, Vec<String>, Vec<crate::runtime::escape::Function>);
+
+fn check_file(f: &Path, builtins: &HashSet<String>, natives: &crate::native::NativeContext, escape: bool) -> Checked {
     let name = f.display().to_string();
     let src = match std::fs::read_to_string(f) {
         Ok(s) => s,
-        Err(e) => return (vec![format!("{}: {}", name, e)], Vec::new()),
+        Err(e) => return (vec![format!("{}: {}", name, e)], Vec::new(), Vec::new()),
     };
     let parsed = crate::runtime::Lexer::new(&src)
         .tokenize()
         .and_then(|t| crate::runtime::Parser::new(t).parse_program());
     let program = match parsed {
         Ok(p) => p,
-        Err(e) => return (vec![format!("{}: {}", name, e)], Vec::new()),
+        Err(e) => return (vec![format!("{}: {}", name, e)], Vec::new(), Vec::new()),
     };
+    let escapes = if escape { crate::runtime::escape::analyze(&program) } else { Vec::new() };
     let mut r = crate::runtime::resolver::analyze(&program, builtins);
     r.errors.extend(missing_imports(f, &program, natives));
     let mut warnings: Vec<(u32, String)> = r
@@ -121,7 +132,58 @@ fn check_file(f: &Path, builtins: &HashSet<String>, natives: &crate::native::Nat
         .collect();
     warnings.sort_by_key(|(l, _)| *l);
     let errors = r.errors.into_iter().map(|e| format!("{}: {}", name, e)).collect();
-    (errors, warnings.into_iter().map(|(_, w)| w).collect())
+    (errors, warnings.into_iter().map(|(_, w)| w).collect(), escapes)
+}
+
+/// `--escape`: the containers of each function of a file, as text.
+fn print_escapes(funcs: &[crate::runtime::escape::Function]) {
+    for f in funcs {
+        println!("  {} {}", ui::dim("fn"), f.name);
+        let width = f.locals.iter().map(|l| l.name.chars().count()).max().unwrap_or(0);
+        for l in &f.locals {
+            let pad = " ".repeat(width - l.name.chars().count());
+            match &l.escape {
+                None => {
+                    let kept = match l.kept_by.as_deref() {
+                        Some("") => ui::dim("  — kept until the scope around its block ends"),
+                        Some(k) => ui::dim(&format!("  — kept until the scope of '{}' ends", k)),
+                        None => String::new(),
+                    };
+                    println!("    {}  {}{}  {:<6} line {}{}", ui::green("scoped"), l.name, pad, l.kind.name(), l.line, kept);
+                }
+                Some(e) => println!(
+                    "    {}  {}{}  {:<6} line {}  {}",
+                    ui::dim("shared"),
+                    l.name,
+                    pad,
+                    l.kind.name(),
+                    l.line,
+                    ui::dim(&format!("— {} (line {})", e.why, e.line))
+                ),
+            }
+        }
+    }
+}
+
+/// `--escape --json`: one entry per container.
+fn escapes_json(file: &Path, funcs: &[crate::runtime::escape::Function]) -> Vec<Json> {
+    let mut out = Vec::new();
+    for f in funcs {
+        for l in &f.locals {
+            out.push(json!({
+                "file": file.display().to_string(),
+                "function": f.name,
+                "name": l.name,
+                "kind": l.kind.name(),
+                "line": l.line,
+                "tier": if l.escape.is_none() { "scoped" } else { "shared" },
+                "reason": l.escape.as_ref().map(|e| e.why.clone()),
+                "reasonLine": l.escape.as_ref().map(|e| e.line),
+                "keptBy": l.kept_by,
+            }));
+        }
+    }
+    out
 }
 
 /// Imports the program would fail to load: a `fogu:` module that does not
@@ -278,6 +340,8 @@ fn run(o: &Opts) -> i32 {
 
     let (mut n_err, mut n_warn, mut bad) = (0usize, 0usize, 0usize);
     let mut diags: Vec<Json> = Vec::new();
+    let mut escapes: Vec<Json> = Vec::new();
+    let (mut n_scoped, mut n_shared) = (0usize, 0usize);
     for m in &missing {
         n_err += 1;
         bad += 1;
@@ -291,7 +355,14 @@ fn run(o: &Opts) -> i32 {
         }
     }
     for f in &files {
-        let (errors, warnings) = check_file(f, &builtins, &natives);
+        let (errors, warnings, funcs) = check_file(f, &builtins, &natives, o.escape);
+        for l in funcs.iter().flat_map(|f| &f.locals) {
+            if l.escape.is_none() {
+                n_scoped += 1;
+            } else {
+                n_shared += 1;
+            }
+        }
         n_err += errors.len();
         n_warn += warnings.len();
         if !errors.is_empty() {
@@ -300,11 +371,13 @@ fn run(o: &Opts) -> i32 {
         if o.json {
             diags.extend(errors.iter().map(|e| finding_json(e, false)));
             diags.extend(warnings.iter().map(|w| finding_json(w, true)));
+            escapes.extend(escapes_json(f, &funcs));
             continue;
         }
-        if errors.is_empty() && (!o.quiet || !warnings.is_empty()) {
+        if errors.is_empty() && (!o.quiet || !warnings.is_empty() || !funcs.is_empty()) {
             println!("{} {}", ui::green("✓"), f.display());
         }
+        print_escapes(&funcs);
         for e in &errors {
             eprintln!("{} {}", ui::red_err("✗"), diag::render(e));
         }
@@ -315,13 +388,16 @@ fn run(o: &Opts) -> i32 {
 
     let failed = n_err > 0 || (o.strict && n_warn > 0);
     if o.json {
-        let out = json!({
+        let mut out = json!({
             "files": files.len() + missing.len(),
             "errors": n_err,
             "warnings": n_warn,
             "ok": !failed,
             "diagnostics": diags,
         });
+        if o.escape {
+            out["escape"] = json!({ "scoped": n_scoped, "shared": n_shared, "locals": escapes });
+        }
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
     } else if files.is_empty() && missing.is_empty() {
         println!("{}", ui::dim("no .fg files found"));
@@ -333,6 +409,9 @@ fn run(o: &Opts) -> i32 {
             n_err,
             n_warn
         );
+        if o.escape {
+            println!("{} container(s) made by functions: {} scoped, {} shared", n_scoped + n_shared, n_scoped, n_shared);
+        }
     }
     i32::from(failed)
 }
@@ -371,6 +450,7 @@ pub fn check(args: &[String]) -> i32 {
             "--strict" | "--deny-warnings" => o.strict = true,
             "-q" | "--quiet" => o.quiet = true,
             "-w" | "--watch" => o.watch = true,
+            "--escape" => o.escape = true,
             s if s.starts_with('-') && s != "-" => {
                 ui::error(&format!("unknown option for 'fogu check': {}\n  see 'fogu check --help'", s));
                 return 2;

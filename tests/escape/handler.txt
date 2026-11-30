@@ -1,0 +1,16 @@
+✓ handler.fg
+  fn <module>
+    shared  routes  map    line 5  — a module-level variable lives as long as the program (line 5)
+  fn render
+    scoped  page    map    line 14
+    scoped  rows    list   line 15
+    scoped  row     map    line 17  — kept until the scope of 'rows' ends
+    scoped  origin  struct line 21
+  fn collect
+    scoped  seen  map    line 27
+    shared  out   list   line 28  — returned (line 35)
+  fn register
+    shared  entry  map    line 39  — it holds, or is held by, 'routes', which is shared: a module-level variable lives as long as the program (line 40)
+
+1 file(s), 0 with errors, 0 error(s), 0 warning(s)
+8 container(s) made by functions: 5 scoped, 3 shared

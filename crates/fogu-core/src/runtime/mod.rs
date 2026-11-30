@@ -3,6 +3,7 @@
 pub mod array;
 pub mod ast;
 pub mod environment;
+pub mod escape;
 pub mod fnsrc;
 #[cfg(not(target_family = "wasm"))]
 pub mod ffi_stub;

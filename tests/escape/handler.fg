@@ -1,0 +1,41 @@
+// Pinned by tests/cli.rs (check_escape_lists_where_containers_live): what
+// `fogu check --escape` answers for the shapes a request handler has.
+import json from "fogu:json"
+
+const routes = {}
+
+struct Point {
+    x = 0
+    y = 0
+}
+
+fn render(items) {
+    // the back-link shape that reference counting alone never frees
+    const page = { title: "items" }
+    const rows = []
+    for item in items {
+        const row = { name: item, page: page }
+        rows.push(row)
+    }
+    page.rows = rows
+    const origin = new Point()
+    origin.x = len(items)
+    return json.stringify({ title: page.title, count: len(rows), x: origin.x })
+}
+
+fn collect(items) {
+    const seen = {}
+    const out = []
+    for item in items {
+        if !seen.has(item) {
+            seen.set(item, true)
+            out.push(item)
+        }
+    }
+    return out
+}
+
+fn register(path, handler) {
+    const entry = { path: path, handler: handler }
+    routes[path] = entry
+}
