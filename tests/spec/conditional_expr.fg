@@ -51,3 +51,19 @@ const name = nil
 print(name ? "has" : "none", (x > 3 ? 1 : 2) + 10)
 const big = x > 3 ? { k: 1 } : { k: 2 }
 print(big.k)
+// a map literal as the value of a branch, also after statements; a block stays a block
+const picked = if x > 3 { { name: "yes", n: 1 } } else { { name: "no" } }
+print(picked)
+const made = if x > 100 {
+    {}
+} else {
+    const t = x + 1
+    { t: t }
+}
+print(made)
+const blocky = if x > 3 {
+    { const inner = x * 2
+      print("in a block", inner) }
+    x + 1
+} else { 0 }
+print(blocky)

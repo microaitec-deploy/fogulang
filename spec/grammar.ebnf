@@ -283,7 +283,10 @@ branch        = "{" { ";" } { statement { ";" } } expr { ";" } "}" ;
                   truthiness as in an if statement. Since 0.8.7 a branch may
                   have statements before its value, its last line (a "match"
                   there is a value); they run in a scope of their own and no
-                  "return", "break", "continue" or "defer" may leave it */
+                  "return", "break", "continue" or "defer" may leave it.
+                  A "{" that starts a line of a branch is a map literal when it
+                  reads as an expression that ends the line or the branch
+                  ("if c { { a: 1 } } else { {} }"), else a block */
 
 list_lit      = "[" [ expr { "," expr } [ "," ] ] "]" ;
 map_lit       = "{" [ map_entry { "," map_entry } [ "," ] ] "}" ;

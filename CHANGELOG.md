@@ -28,7 +28,8 @@ made in the same path, with an A/A control: every `bench/` program within the no
   `f()? ? a : b`).
 - **Statements in the branches of an `if` used as a value**: `const d = if c { const t = f(x); t * 2 } else { 0 }`.
   The last line of a branch is its value (a `match` there too); the statements run in a scope of their own, and a
-  `return`, `break`, `continue` or `defer` that would leave the branch is a syntax error.
+  `return`, `break`, `continue` or `defer` that would leave the branch is a syntax error. A map literal is still a value there (`if c { { a: 1 } } else { {} }`): a `{` that starts a line of a branch is
+  a map when it reads as an expression that ends the line or the branch, else a block.
 - **`const v, err = f()`** (and `let a, b = …`, `const _, err = …`): the same destructuring as `const [v, err] = f()`,
   which keeps working.
 - **`fogu check --escape`**: for each function, the lists, maps and structs it makes and whether each one is

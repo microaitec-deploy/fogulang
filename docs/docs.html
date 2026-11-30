@@ -1461,7 +1461,7 @@ ticks [0, 1, 2, 3]</script>
     <!-- GRAMMAR: BEGIN -->
     <section id="grammar" data-group="Language" data-title="Grammar" class="scroll-mt-20 mt-16">
       <h2 class="text-2xl font-bold">Grammar (EBNF)</h2>
-      <p class="mt-3">This grammar is derived from the reference implementation, not from the specification: <code>lexer.rs</code>, <code>token.rs</code>, <code>parser.rs</code> and <code>ast.rs</code> in <code>lang/crates/fogu-core/src/runtime/</code>. It describes what the parser accepts (Fogu 0.8.6). Constructs the parser does not accept are listed at the end under "Not part of the grammar".</p>
+      <p class="mt-3">This grammar is derived from the reference implementation, not from the specification: <code>lexer.rs</code>, <code>token.rs</code>, <code>parser.rs</code> and <code>ast.rs</code> in <code>lang/crates/fogu-core/src/runtime/</code>. It describes what the parser accepts (Fogu 0.8.7). Constructs the parser does not accept are listed at the end under "Not part of the grammar".</p>
       <h3 id="grammar-notation" class="text-lg font-semibold mt-8">Notation</h3>
       <p class="mt-3">The grammar uses ISO-style EBNF with these conventions: <code>name = body ;</code> defines a production; <code>|</code> separates alternatives; <code>[ x ]</code> means x is optional; <code>{ x }</code> means x repeated zero or more times; <code>( x )</code> groups; terminals are written in double quotes (a double quote itself is written <code>'"'</code>); <code>/* ... */</code> is a comment, also used for constraints that EBNF cannot express. Lexical productions (section 1) operate on characters; all later productions operate on tokens, with whitespace and comments already removed.</p>
       <h3 id="grammar-1-lexical-structure" class="text-lg font-semibold mt-8">1. Lexical structure</h3>
@@ -1793,7 +1793,10 @@ branch        = "{" { ";" } { statement { ";" } } expr { ";" } "}" ;
                   truthiness as in an if statement. Since 0.8.7 a branch may
                   have statements before its value, its last line (a "match"
                   there is a value); they run in a scope of their own and no
-                  "return", "break", "continue" or "defer" may leave it */
+                  "return", "break", "continue" or "defer" may leave it.
+                  A "{" that starts a line of a branch is a map literal when it
+                  reads as an expression that ends the line or the branch
+                  ("if c { { a: 1 } } else { {} }"), else a block */
 
 list_lit      = "[" [ expr { "," expr } [ "," ] ] "]" ;
 map_lit       = "{" [ map_entry { "," map_entry } [ "," ] ] "}" ;
