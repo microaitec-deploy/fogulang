@@ -248,10 +248,13 @@ fn build_compile_bundles_imported_data_files() {
         .join("dist")
         .join(if cfg!(windows) { format!("{}.exe", name) } else { name });
     // the data files travel inside the executable
-    let bundle = bundle_of(&exe);
+    let (bundle, blob) = bundle_parts(&exe);
     assert!(bundle["files"]["data.json"].is_string(), "{}", bundle["files"]);
     assert!(bundle["files"]["lib/notes.txt"].is_string(), "{}", bundle["files"]);
-    assert!(bundle["assets"]["logo.png"].is_string(), "{}", bundle["assets"]);
+    // a binary file: its own bytes after the JSON, no base64
+    let at = bundle["assets"]["logo.png"].as_array().unwrap_or_else(|| panic!("{}", bundle["assets"]));
+    let (o, l) = (at[0].as_u64().unwrap() as usize, at[1].as_u64().unwrap() as usize);
+    assert_eq!(&blob[o..o + l], &[0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
 
     let elsewhere = TempDir::new("build-data-run");
     let run = Command::new(&exe).current_dir(elsewhere.path()).output().unwrap();
@@ -434,13 +437,23 @@ t.close()
     );
 }
 
-/// The JSON bundle appended to a standalone executable.
+/// The JSON of the bundle appended to a standalone executable.
 fn bundle_of(exe: &Path) -> serde_json::Value {
+    bundle_parts(exe).0
+}
+
+/// The JSON of a bundle and the raw bytes of the embedded files after it
+/// (`assets` gives each one as `[offset, length]` into them).
+fn bundle_parts(exe: &Path) -> (serde_json::Value, Vec<u8>) {
     let bytes = fs::read(exe).unwrap();
     let n = bytes.len();
     assert_eq!(&bytes[n - 8..], b"FOGUBND1", "no bundle in {}", exe.display());
     let len = u64::from_le_bytes(bytes[n - 16..n - 8].try_into().unwrap()) as usize;
-    serde_json::from_slice(&bytes[n - 16 - len..n - 16]).unwrap()
+    let payload = &bytes[n - 16 - len..n - 16];
+    let mut it = serde_json::Deserializer::from_slice(payload).into_iter::<serde_json::Value>();
+    let j = it.next().unwrap().unwrap();
+    let blob = payload[it.byte_offset()..].to_vec();
+    (j, blob)
 }
 
 #[test]
