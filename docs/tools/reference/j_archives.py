@@ -78,7 +78,7 @@ const bytes = schema.encode("shop.Order", { id: 42, customerName: "Ana", items: 
 print(len(bytes), "bytes")
 print(schema.decode("shop.Order", bytes)?)
 print(schema.toJson("shop.Order", bytes)?)
-const [_, err] = schema.encode("shop.Item", { nope: 1 })
+const _, err = schema.encode("shop.Item", { nope: 1 })
 print(err)
 ''',
                 "run": True,

@@ -14,13 +14,13 @@ print(json5.stringify({ a: [1, { b: "say \"hi\"" }], e: [], f: cfg.low }, 2))
 print(json5.parse(json5.stringify(cfg))? == cfg)
 
 // ---------- errors: line:column ----------
-const [v, e1] = json5.parse("{\n  a: 1,\n  b: x\n}")
+const v, e1 = json5.parse("{\n  a: 1,\n  b: x\n}")
 print(v, e1.message)
-const [v2, e2] = json5.parse("[1, 2")
+const v2, e2 = json5.parse("[1, 2")
 print(v2, e2.message)
-const [v3, e3] = json5.parse("{ a: 'x\n' }")
+const v3, e3 = json5.parse("{ a: 'x\n' }")
 print(v3, e3.message)
-const [v4, e4] = json5.parse("[1,,2]")
+const v4, e4 = json5.parse("[1,,2]")
 print(v4, e4.message)
 
 // ---------- files ----------

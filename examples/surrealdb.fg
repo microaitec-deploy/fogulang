@@ -22,7 +22,7 @@ db.relate("person:ana", "knows", "person:caio", { since: 2020 })?
 print(db.query("SELECT ->knows->person.name AS friends FROM person:ana")?[0])
 
 // a statement that fails is an error value
-const [_, err] = db.query("THROW \"no stock\"")
+const _, err = db.query("THROW \"no stock\"")
 print(err)
 
 // live queries: one event at a time

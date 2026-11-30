@@ -16,7 +16,7 @@ print("files:", fs.glob(path.join(dir, "**", "*.txt")))
 print("size:", fs.stat(path.join(dir, "notes", "todo.txt"))?.size, "bytes")
 
 // errors are values
-const [_, err] = fs.readText(path.join(dir, "missing.txt"))
+const _, err = fs.readText(path.join(dir, "missing.txt"))
 print("missing file ->", err.message)
 
 // paths

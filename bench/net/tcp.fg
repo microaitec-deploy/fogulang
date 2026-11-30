@@ -6,9 +6,9 @@ print("ready")
 for conn in server {
     fg fn(c) {
         while true {
-            const [data, err] = c.read()
+            const data, err = c.read()
             if err != nil || data == nil { break }
-            const [_, werr] = c.write(data)
+            const _, werr = c.write(data)
             if werr != nil { break }
         }
         c.close()

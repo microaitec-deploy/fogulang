@@ -15,7 +15,7 @@ const room = c.channel("chat")
 const svc = room.act("add")?
 fg fn() {
     while true {
-        const [r, err] = svc.next()
+        const r, err = svc.next()
         if err != nil { break }       // the broker closed
         r.reply(r.params.a + r.params.b)
     }
@@ -46,7 +46,7 @@ print(m.data, m.alias.len())
 const key = c.apikeys.create("app", { kv: ["app.*"] })?
 const t = fogumq.connect("fogu://" + key.token + "@127.0.0.1:" + str(b.port))?
 print(t.kv.set("app.x", 1)?)
-const [_, denied] = t.kv.set("other", 1)
+const _, denied = t.kv.set("other", 1)
 print(denied)
 
 // cluster: n2 links to n1

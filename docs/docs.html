@@ -913,7 +913,7 @@ print(uint32(2166136261 * 16777619) ^ 255)         // with a sized conversion: 8
         <li><code>loop { … }</code> — a loop without a condition, the same as <code>while true { … }</code>.</li>
         <li><code>new Point(1, 2)</code> — creates a struct and runs its <code>new</code> constructor.</li>
         <li><code>this</code> — inside a method, the struct the method was called on.</li>
-        <li><code>_</code> — the wildcard of <code>match</code>, and a value to ignore in <code>const [v, _] = f()</code>.</li>
+        <li><code>_</code> — the wildcard of <code>match</code>, and a value to ignore in <code>const v, _ = f()</code>.</li>
       </ul>
       <h3 class="text-lg font-semibold mt-8">Built-in names</h3>
       <p>Not reserved: they are functions and types every program starts with, and a program may declare its own
@@ -1162,7 +1162,7 @@ print(missing.data.status)          // 404</script>
       <script type="text/x-fogu">import json from "fogu:json"
 import net from "fogu:net"
 
-const [conn, err] = net.tcpConnect("127.0.0.1:9")
+const conn, err = net.tcpConnect("127.0.0.1:9")
 if err != nil { print("no connection:", err.message) }
 
 fn read_config(text) {
@@ -1170,10 +1170,10 @@ fn read_config(text) {
     return cfg, nil
 }</script>
       <div class="mt-4 rounded-xl border-l-4 border-ember-500 bg-ember-50 dark:bg-ember-900/20 p-4 text-sm">
-        <strong>Tuples:</strong> <code>return a, b</code> returns a tuple. <code>const [a, b] = f()</code> splits a tuple, gives
+        <strong>Tuples:</strong> <code>return a, b</code> returns a tuple. <code>const a, b = f()</code> splits a tuple, gives
         <code>nil</code> and the error for an <code>error</code>, and takes any other value — a list included — as one result, so
-        <code>const [rows, err] = db.query(...)</code> gives the whole list of rows. Only a list written in the declaration is
-        split (<code>const [a, b] = [1, 2]</code>). <code>?</code> reacts only to an <code>error</code> or a tuple ending in one.
+        <code>const rows, err = db.query(...)</code> gives the whole list of rows. Only a list written in the declaration is
+        split (<code>const a, b = [1, 2]</code>). <code>?</code> reacts only to an <code>error</code> or a tuple ending in one.
       </div>
       <p><code>panic("msg")</code> signals an unrecoverable failure. In an <code>fg</code> task it does not stop the other
       tasks, unless the program runs with <code>--strict</code>.</p>
@@ -1316,7 +1316,7 @@ const settings = { precision: 2 }
 fn area(w, h) { return w * h }
 
 export { Point, origin, settings, area as rectArea, sum }   // names declared above
-export const [WIDTH, HEIGHT] = [800, 600]                    // destructuring
+export const WIDTH, HEIGHT = [800, 600]                    // destructuring
 export default fn describe(p) { return `(${p.x}, ${p.y})` } // also: export default <expr>, export default struct S {}</script>
       <script type="text/x-fogu" data-title="index.fg">export { rectArea, default as describe } from "./shapes.fg"   // re-export some names
 export * from "./util.fg"                                       // every public name but default
@@ -1349,7 +1349,7 @@ print(config.name, port, users[0].name, banner.trim(), len(logo))</script>
       <code>import x from path</code> binds), so the path can be computed and the module loaded only when needed —
       plugins, per-environment configuration, optional features. Relative paths are resolved from the file that calls
       it; the module is loaded once and shared with static imports. A module that cannot be loaded (missing file,
-      syntax error) is an <code>error</code> value, so <code>?</code> and <code>const [m, err] = import(…)</code> work.
+      syntax error) is an <code>error</code> value, so <code>?</code> and <code>const m, err = import(…)</code> work.
       <code>fogu build --compile</code> bundles every <code>import("…")</code> with a literal path; list computed ones
       under <code>"embed"</code> in fogu.json.</p>
       <script type="text/x-fogu" data-title="plugins.fg">const app = import("./account.fg")?        // like import app from "./account.fg"
@@ -1358,7 +1358,7 @@ print(app.CURRENCY)                            // EUR
 fn plugin(name) {
     return import(`./plugins/${name}.fg`)      // a module, or an error value
 }
-const [p, err] = plugin("missing")
+const p, err = plugin("missing")
 if err != nil {
     print("no plugin:", err.message)
 }
@@ -1860,10 +1860,10 @@ match kind(5) { "small" => print("s") _ => print("?") }</script>
       <h2 class="text-2xl font-bold">Standard library</h2>
       <p>Modules are imported with <code>import name from "fogu:name"</code> (or by name: <code>import { parse } from "fogu:json"</code>). Each section below lists every function with its parameters and return value, and shows an example with its <strong>real output</strong> (the examples are run when this page is generated). <div class="overflow-x-auto mt-4"><table class="w-full text-sm"><tbody class="[&>tr]:border-b [&>tr]:border-slate-100 dark:[&>tr]:border-slate-800/60"><tr><td class="py-2 pr-4 font-medium whitespace-nowrap">Core</td><td class="py-2"><a class="text-ember-600 dark:text-ember-400 underline" href="#mod-math"><code>fogu:math</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-json"><code>fogu:json</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-time"><code>fogu:time</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-types"><code>fogu:types</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-system"><code>fogu:system</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-fs"><code>fogu:fs</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-path"><code>fogu:path</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-process"><code>fogu:process</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-sync"><code>fogu:sync</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-stream"><code>fogu:stream</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-test"><code>fogu:test</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-log"><code>fogu:log</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-regex"><code>fogu:regex</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-crypto"><code>fogu:crypto</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-password"><code>fogu:password</code></a></td></tr><tr><td class="py-2 pr-4 font-medium whitespace-nowrap">Data formats</td><td class="py-2"><a class="text-ember-600 dark:text-ember-400 underline" href="#mod-csv"><code>fogu:csv</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-excel"><code>fogu:excel</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-yaml"><code>fogu:yaml</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-toml"><code>fogu:toml</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-xml"><code>fogu:xml</code></a></td></tr><tr><td class="py-2 pr-4 font-medium whitespace-nowrap">Storage</td><td class="py-2"><a class="text-ember-600 dark:text-ember-400 underline" href="#mod-kv"><code>fogu:kv</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-surrealkv"><code>fogu:surrealkv</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-surrealdb"><code>fogu:surrealdb</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-sql"><code>fogu:sql</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-orm"><code>fogu:orm</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-redis"><code>fogu:redis</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-s3"><code>fogu:s3</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-scylla"><code>fogu:scylla</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-etcd"><code>fogu:etcd</code></a></td></tr><tr><td class="py-2 pr-4 font-medium whitespace-nowrap">Web &amp; network</td><td class="py-2"><a class="text-ember-600 dark:text-ember-400 underline" href="#mod-http"><code>fogu:http</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-web"><code>fogu:web</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-jwt"><code>fogu:jwt</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-topcoat"><code>fogu:topcoat</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-websocket"><code>fogu:websocket</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-socketio"><code>fogu:socketio</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-grpc"><code>fogu:grpc</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-net"><code>fogu:net</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-tls"><code>fogu:tls</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-security"><code>fogu:security</code></a></td></tr><tr><td class="py-2 pr-4 font-medium whitespace-nowrap">Messaging &amp; events</td><td class="py-2"><a class="text-ember-600 dark:text-ember-400 underline" href="#mod-nats"><code>fogu:nats</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-kafka"><code>fogu:kafka</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-rabbitmq"><code>fogu:rabbitmq</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-mqtt"><code>fogu:mqtt</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-broker"><code>fogu:broker</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-fogumq"><code>fogu:fogumq</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-foguMQ-client"><code>fogu:foguMQ-client</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-events"><code>fogu:events</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-cron"><code>fogu:cron</code></a></td></tr><tr><td class="py-2 pr-4 font-medium whitespace-nowrap">Integrations</td><td class="py-2"><a class="text-ember-600 dark:text-ember-400 underline" href="#mod-mail"><code>fogu:mail</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-ai"><code>fogu:ai</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-ssh"><code>fogu:ssh</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-shell"><code>fogu:shell</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-ffi"><code>fogu:ffi</code></a> <a class="text-ember-600 dark:text-ember-400 underline" href="#mod-playbook"><code>fogu:playbook</code></a></td></tr></tbody></table></div></p>
       <h3 class="text-lg font-semibold">Conventions</h3>
-      <p><strong>Errors are values.</strong> Operational failures — a missing file, a refused connection, a server error, malformed input — come back as an <code>error</code> value: handle them with <code>?</code> (propagate) or <code>const [value, err] = f()</code>. Programming mistakes — a wrong argument type, an unknown option — stop the program with a message. <strong>Options</strong> are passed as a last map argument: <code>f(x, { timeout: 5s })</code>. <strong>Durations</strong> accept a duration literal (<code>500ms</code>, <code>2s</code>, <code>1h</code>) or an int number of milliseconds; a duration has the fields <code>ns us ms</code> (int) and <code>seconds minutes hours</code> (float). Network operations wait cooperatively: other <code>fg</code> tasks keep running while one waits.</p>
+      <p><strong>Errors are values.</strong> Operational failures — a missing file, a refused connection, a server error, malformed input — come back as an <code>error</code> value: handle them with <code>?</code> (propagate) or <code>const value, err = f()</code>. Programming mistakes — a wrong argument type, an unknown option — stop the program with a message. <strong>Options</strong> are passed as a last map argument: <code>f(x, { timeout: 5s })</code>. <strong>Durations</strong> accept a duration literal (<code>500ms</code>, <code>2s</code>, <code>1h</code>) or an int number of milliseconds; a duration has the fields <code>ns us ms</code> (int) and <code>seconds minutes hours</code> (float). Network operations wait cooperatively: other <code>fg</code> tasks keep running while one waits.</p>
       <script type="text/x-fogu" data-title="example.fg">import json from "fogu:json"
 
-const [cfg, err] = json.parse("{ broken")      // an error value, not a crash
+const cfg, err = json.parse("{ broken")      // an error value, not a crash
 if err != nil {
     print("invalid config:", err.message)
 }
@@ -2046,7 +2046,7 @@ print(json.stringify({ ok: true, list: [1, 2.5, nil] }))</script>
       <h2 class="text-2xl font-bold"><code>fogu:types</code></h2>
       <p>Runtime type checks, lenient conversions and schemas for data that comes from outside (JSON bodies, query strings, environment variables, files).</p>
       <script type="text/x-fogu" data-title="import">import types from "fogu:types"</script>
-      <div class="overflow-x-auto mt-4"><table class="w-full text-sm border-collapse"><thead><tr class="text-left border-b border-slate-200 dark:border-slate-800"><th class="py-2 pr-4">Function</th><th class="py-2 pr-4">Returns</th><th class="py-2">Description</th></tr></thead><tbody class="[&>tr]:border-b [&>tr]:border-slate-100 dark:[&>tr]:border-slate-800/60"><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.isInt isFloat isNumber isStr isBool isNil isList isMap isBuffer isFn isError isDuration isRange isStruct isObject isChan (v)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">bool</td><td class="py-2"></td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.isEmpty(v)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">bool</td><td class="py-2"><code>nil</code>, <code>""</code>, <code>[]</code>, <code>{}</code>, an empty buffer or range.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.of(v)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">str</td><td class="py-2">Like <code>typeof</code>, but the name of a struct or native object (<code>"User"</code>, <code>"Date"</code>).</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.toInt toFloat toBool toStr toList toMap (v, default?)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">value · error</td><td class="py-2">Lenient conversions: <code>" 0x1F "</code> → 31, <code>"1_000"</code> → 1000, <code>"yes"/"off"</code> → bool, a struct → map, pairs → map. When it can't convert: <code>default</code>, or an error value.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.is(v, spec)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">bool</td><td class="py-2">Whether <code>v</code> matches the spec.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.check(v, spec)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">value · error</td><td class="py-2"><code>v</code>, or an error value naming the first problem with its path (<code>tags[1]: expected str, got int 2</code>).</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.validate(v, spec)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">list</td><td class="py-2">Every problem (empty when valid).</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.assert(v, spec)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">value</td><td class="py-2">Like <code>check</code>, but a mismatch stops the program.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.coerce(v, spec)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">value · error</td><td class="py-2">A copy where texts become the ints, floats and bools the spec asks for (query strings, forms, env vars), then checked.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.equal(a, b) · types.clone(v)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">bool · value</td><td class="py-2">Deep equality (structs by fields); a deep copy.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>spec</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap"></td><td class="py-2">A type name (<code>any nil bool int float number str list map buffer fn error duration range struct object chan</code>, or a struct/object name); <code>"T?"</code> also nil, <code>"A|B"</code>, <code>"[T]"</code> a list of T, <code>"{T}"</code> a map of T; <code>[spec]</code>; <code>{ field: spec, "opt?": spec }</code>; or <code>{ "$type": spec, min, max, minLen, maxLen, pattern, oneOf, nullable, fields, items, strict }</code>.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.str() int() float() number() bool() any() duration() buffer()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">Schema</td><td class="py-2">Schemas in the style of Zod: a spec with methods. Every method returns a new schema.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.object({ field: schema | spec, … }, { strict }) · types.list(item) · types.map(values)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">Schema</td><td class="py-2">A map with those fields (a field made with <code>.optional()</code> may be missing or nil; <code>strict</code> refuses unknown fields); a list of <code>item</code>; a map whose values match <code>values</code>.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.enum([values]) · types.literal(v) · types.union([schemas]) · types.instance("Date") · types.schema(spec)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">Schema</td><td class="py-2">One of the values; exactly <code>v</code>; a value that matches one of the schemas; a struct or native object by name; a plain spec as a schema.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>schema.min(n) max(n) minLen(n) maxLen(n) length(n) pattern(re) email() url() uuid() oneOf([…]) optional() nullable() default(v) strict() describe(text)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">Schema</td><td class="py-2">The constraints of the spec table (<code>min</code>/<code>max</code> are the value of a number or the length of a text, list or map); <code>default(v)</code> fills a missing field in <code>parse</code> and <code>coerce</code>.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>schema.parse(v)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">value · error</td><td class="py-2"><code>v</code> with its defaults, or an error value with the first problem (<code>const [u, err] = User.parse(body)</code>).</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>schema.safeParse(v)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">map</td><td class="py-2"><code>{ ok: true, value }</code>, or <code>{ ok: false, errors: [every problem] }</code>.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>schema.is(v) · validate(v) · assert(v) · coerce(v) · spec()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">bool · list · value · value · error · map</td><td class="py-2">As the module functions, for this schema; <code>spec()</code> is the plain spec it stands for (usable anywhere a spec is).</td></tr></tbody></table></div>
+      <div class="overflow-x-auto mt-4"><table class="w-full text-sm border-collapse"><thead><tr class="text-left border-b border-slate-200 dark:border-slate-800"><th class="py-2 pr-4">Function</th><th class="py-2 pr-4">Returns</th><th class="py-2">Description</th></tr></thead><tbody class="[&>tr]:border-b [&>tr]:border-slate-100 dark:[&>tr]:border-slate-800/60"><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.isInt isFloat isNumber isStr isBool isNil isList isMap isBuffer isFn isError isDuration isRange isStruct isObject isChan (v)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">bool</td><td class="py-2"></td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.isEmpty(v)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">bool</td><td class="py-2"><code>nil</code>, <code>""</code>, <code>[]</code>, <code>{}</code>, an empty buffer or range.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.of(v)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">str</td><td class="py-2">Like <code>typeof</code>, but the name of a struct or native object (<code>"User"</code>, <code>"Date"</code>).</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.toInt toFloat toBool toStr toList toMap (v, default?)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">value · error</td><td class="py-2">Lenient conversions: <code>" 0x1F "</code> → 31, <code>"1_000"</code> → 1000, <code>"yes"/"off"</code> → bool, a struct → map, pairs → map. When it can't convert: <code>default</code>, or an error value.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.is(v, spec)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">bool</td><td class="py-2">Whether <code>v</code> matches the spec.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.check(v, spec)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">value · error</td><td class="py-2"><code>v</code>, or an error value naming the first problem with its path (<code>tags[1]: expected str, got int 2</code>).</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.validate(v, spec)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">list</td><td class="py-2">Every problem (empty when valid).</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.assert(v, spec)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">value</td><td class="py-2">Like <code>check</code>, but a mismatch stops the program.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.coerce(v, spec)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">value · error</td><td class="py-2">A copy where texts become the ints, floats and bools the spec asks for (query strings, forms, env vars), then checked.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.equal(a, b) · types.clone(v)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">bool · value</td><td class="py-2">Deep equality (structs by fields); a deep copy.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>spec</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap"></td><td class="py-2">A type name (<code>any nil bool int float number str list map buffer fn error duration range struct object chan</code>, or a struct/object name); <code>"T?"</code> also nil, <code>"A|B"</code>, <code>"[T]"</code> a list of T, <code>"{T}"</code> a map of T; <code>[spec]</code>; <code>{ field: spec, "opt?": spec }</code>; or <code>{ "$type": spec, min, max, minLen, maxLen, pattern, oneOf, nullable, fields, items, strict }</code>.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.str() int() float() number() bool() any() duration() buffer()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">Schema</td><td class="py-2">Schemas in the style of Zod: a spec with methods. Every method returns a new schema.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.object({ field: schema | spec, … }, { strict }) · types.list(item) · types.map(values)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">Schema</td><td class="py-2">A map with those fields (a field made with <code>.optional()</code> may be missing or nil; <code>strict</code> refuses unknown fields); a list of <code>item</code>; a map whose values match <code>values</code>.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>types.enum([values]) · types.literal(v) · types.union([schemas]) · types.instance("Date") · types.schema(spec)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">Schema</td><td class="py-2">One of the values; exactly <code>v</code>; a value that matches one of the schemas; a struct or native object by name; a plain spec as a schema.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>schema.min(n) max(n) minLen(n) maxLen(n) length(n) pattern(re) email() url() uuid() oneOf([…]) optional() nullable() default(v) strict() describe(text)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">Schema</td><td class="py-2">The constraints of the spec table (<code>min</code>/<code>max</code> are the value of a number or the length of a text, list or map); <code>default(v)</code> fills a missing field in <code>parse</code> and <code>coerce</code>.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>schema.parse(v)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">value · error</td><td class="py-2"><code>v</code> with its defaults, or an error value with the first problem (<code>const u, err = User.parse(body)</code>).</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>schema.safeParse(v)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">map</td><td class="py-2"><code>{ ok: true, value }</code>, or <code>{ ok: false, errors: [every problem] }</code>.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>schema.is(v) · validate(v) · assert(v) · coerce(v) · spec()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">bool · list · value · value · error · map</td><td class="py-2">As the module functions, for this schema; <code>spec()</code> is the plain spec it stands for (usable anywhere a spec is).</td></tr></tbody></table></div>
       <script type="text/x-fogu" data-title="example.fg">import types from "fogu:types"
 print(types.isInt(3), types.of([]), types.toInt("0x1F"), types.toBool("yes"), types.toInt("x", 0))
 const User = { name: { "$type": "str", minLen: 1 }, "age?": { "$type": "int", min: 0 }, tags: "[str]" }
@@ -2119,7 +2119,7 @@ fs.append("data/a.txt", "\nworld")?
 print(fs.readLines("data/a.txt")?, fs.stat("data/a.txt")?.size)
 fs.copy("data/a.txt", "data/logs/b.txt")?
 print(fs.list("data")?, fs.glob("data/**/*.txt"))
-const [_, err] = fs.readText("missing.txt")
+const _, err = fs.readText("missing.txt")
 print(err != nil)
 fs.removeAll("data")?
 print(fs.exists("data"))</script>
@@ -2172,7 +2172,7 @@ a/c true false</script>
       <script type="text/x-fogu" data-title="example.fg">import process from "fogu:process"
 const r = process.run("git", ["--version"])?
 print(r.ok, r.code, r.stdout.starts_with("git version"))
-const [_, err] = process.run("no-such-program-xyz")
+const _, err = process.run("no-such-program-xyz")
 print(err != nil)</script>
       <script type="text/x-fogu" data-lang="text" data-title="output">true 0 true
 true</script>
@@ -2295,7 +2295,7 @@ const avg = readings.map((r) => r.value).chunk(5).map((b) => b.reduce((a, x) => 
 for v in avg { print("average", v) }
 
 // an error value from a function ends the stream; the terminal returns it
-const [_, err] = stream.of(1, 2, 0, 4).map((x) => {
+const _, err = stream.of(1, 2, 0, 4).map((x) => {
     if x == 0 { return nil, error("division by zero") }
     return 12 / x
 }).toList()
@@ -2354,7 +2354,7 @@ print(crypto.hash("sha256", "abc"))
 print(crypto.hmac("sha256", "key", "The quick brown fox jumps over the lazy dog"))
 const box = crypto.encrypt("card 4242", "my secret")
 print(crypto.decrypt(box, "my secret")?)
-const [_, err] = crypto.decrypt(box, "wrong")
+const _, err = crypto.decrypt(box, "wrong")
 print(err)
 const h = crypto.hashPassword("hunter2")
 print(crypto.verifyPassword("hunter2", h), crypto.verifyPassword("hunter3", h))
@@ -2394,7 +2394,7 @@ print(password.info(b), password.needsRehash(b))
 const secret = { pepper: "kept outside the database" }
 const p = password.hash("hunter2", { algorithm: "scrypt", n: 16384, pepper: secret.pepper })
 print(password.verify("hunter2", p, secret), password.verify("hunter2", p))
-const [_, err] = password.verify("hunter2", "not a hash")
+const _, err = password.verify("hunter2", "not a hash")
 print(err)
 print(len(password.generate()), len(password.generate(24, { symbols: false })), password.passphrase(4).split("-").len())
 print(password.strength("password").score, password.strength("correct horse battery staple 9!").score)</script>
@@ -2504,7 +2504,7 @@ print(xml.stringify({ name: "note", attrs: { to: "Ana" }, children: [{ name: "bo
 const cfg = json5.parse("{\n  // the server\n  host: 'localhost',\n  port: 0x1F90,\n  tags: ['web', 'api',],\n}")?
 print(cfg.host, cfg.port, cfg.tags)
 print(json5.stringify({ name: "fogu", "dash-key": 1, ratio: 0.5 }))
-const [_, err] = json5.parse("{ a: 1,\n  b: }")
+const _, err = json5.parse("{ a: 1,\n  b: }")
 print(err.message)</script>
       <script type="text/x-fogu" data-lang="text" data-title="output">localhost 8080 [web, api]
 {"dash-key":1,name:"fogu",ratio:0.5}
@@ -2518,7 +2518,7 @@ json5.parse: line 2:6: unexpected character '}'</script>
       <div class="overflow-x-auto mt-4"><table class="w-full text-sm border-collapse"><thead><tr class="text-left border-b border-slate-200 dark:border-slate-800"><th class="py-2 pr-4">Function</th><th class="py-2 pr-4">Returns</th><th class="py-2">Description</th></tr></thead><tbody class="[&>tr]:border-b [&>tr]:border-slate-100 dark:[&>tr]:border-slate-800/60"><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>markdown.toHtml(text, { gfm = true, sanitize = false, headingIds = false, smart = false })</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">str</td><td class="py-2">HTML. <code>sanitize</code> escapes raw HTML and turns <code>javascript:</code>/<code>vbscript:</code>/<code>file:</code>/non-image <code>data:</code> links into <code>#</code> (for untrusted text); <code>headingIds</code> gives headings their slug as <code>id</code>; <code>smart</code>: curly quotes and dashes.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>markdown.toText(text)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">str</td><td class="py-2">Plain text: no markup, blocks separated by blank lines, list items with <code>- </code> / <code>1. </code>, table cells joined by <code> | </code>.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>markdown.parse(text)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">list</td><td class="py-2">The block nodes as maps <code>{ type, … }</code>: <code>heading</code> (level, id), <code>paragraph</code>, <code>list</code> (ordered, start) of <code>item</code> (checked), <code>codeBlock</code> (lang, text), <code>blockquote</code> (kind), <code>table</code> (align) of <code>row</code> (header) of <code>cell</code>, <code>html</code>, <code>rule</code>, <code>footnote</code> (label); inline: <code>text</code>, <code>code</code>, <code>emphasis</code>, <code>strong</code>, <code>strikethrough</code>, <code>link</code> (url, title), <code>image</code> (url, title, alt), <code>footnoteRef</code>, <code>break</code>. Containers have <code>children</code>.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>markdown.headings(text)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">list</td><td class="py-2"><code>{ level, text, id }</code> for every heading; <code>id</code> is a unique GitHub-style slug.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>markdown.toc(text, { minLevel = 1, maxLevel = 6 })</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">str</td><td class="py-2">A table of contents: a nested Markdown list of links to the headings.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>markdown.slug(text)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">str</td><td class="py-2">GitHub-style anchor: <code>"Hello, World!"</code> → <code>hello-world</code>.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>markdown.frontmatter(text)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">tuple · error</td><td class="py-2"><code>[meta, body]</code>; <code>meta</code> is <code>{}</code> without front matter. Invalid YAML/TOML is an error value.</td></tr></tbody></table></div>
       <script type="text/x-fogu" data-title="example.fg">import markdown from "fogu:markdown"
 const src = "---\ntitle: Notes\n---\n# Intro\n\nSome *text* and a [link](https://fogu.dev).\n\n## Tasks\n\n- [x] parse\n- [ ] render\n"
-const [meta, body] = markdown.frontmatter(src)?
+const meta, body = markdown.frontmatter(src)?
 print(meta.title)
 print(markdown.toHtml(body, { headingIds: true }))
 print(markdown.toc(src))
@@ -2576,7 +2576,7 @@ db.run("INSERT INTO users (name, age) VALUES (?, ?)", ["Bob", 25])?
 print("inserted:", n)
 print(db.query("SELECT * FROM users WHERE age > ? ORDER BY name", [20])?)
 print(db.one("SELECT COUNT(*) AS n FROM users")?.n, db.driver)
-const [_, err] = db.query("SELECT * FROM nope")
+const _, err = db.query("SELECT * FROM nope")
 print(err != nil)</script>
       <script type="text/x-fogu" data-lang="text" data-title="output">inserted: 1
 [{age: 30, id: 1, name: Ana}, {age: 25, id: 2, name: Bob}]
@@ -2653,7 +2653,7 @@ const t2 = db.begin()
 t1.set("stock", 5)
 t2.set("stock", 7)
 t1.commit()?
-const [_, err] = t2.commit()
+const _, err = t2.commit()
 print(err != nil, db.get("stock"))
 db.close()</script>
       <script type="text/x-fogu" data-lang="text" data-title="output">[{key: user:1, value: {name: Ana}}, {key: user:2, value: {name: Bia}}]
@@ -2782,7 +2782,7 @@ Fogu.signal.wait()    // serves requests until Ctrl+C / SIGTERM</script>
 const r = http.get("http://127.0.0.1:8080/hello")?
 print(r.status, r.headers["content-type"], r.json())
 print(http.get("http://127.0.0.1:8080/nope")?.status)
-const [_, err] = http.get("http://127.0.0.1:1/")
+const _, err = http.get("http://127.0.0.1:1/")
 print(err != nil)</script>
       <script type="text/x-fogu" data-lang="text" data-title="output">200 application/json {hello: world, method: GET}
 404
@@ -2952,8 +2952,8 @@ const token = jwt.sign({ sub: "42", role: "admin" }, "s3cret", { expiresIn: 1h, 
 const claims = jwt.verify(token, "s3cret", { issuer: "fogu" })?
 print(claims.sub, claims.role, claims.exp - claims.iat)
 print(jwt.decode(token)?.header)
-const [_, e1] = jwt.verify(token, "wrong")
-const [_, e2] = jwt.verify(jwt.sign({ a: 1 }, "s3cret", { expiresIn: -10 }), "s3cret")
+const _, e1 = jwt.verify(token, "wrong")
+const _, e2 = jwt.verify(jwt.sign({ a: 1 }, "s3cret", { expiresIn: -10 }), "s3cret")
 print(e1, e2)</script>
       <script type="text/x-fogu" data-lang="text" data-title="output">42 admin 3600
 {alg: HS256, typ: JWT}
@@ -3275,7 +3275,7 @@ const c = tls.connect(server.addr, { ca: pair.cert, serverName: "localhost" })?
 c.writeLine("tls")?
 print(c.readLine()?, c.protocol, c.peerCert.commonName)
 c.close()
-const [_, err] = tls.connect(server.addr)       // the system roots do not trust it
+const _, err = tls.connect(server.addr)       // the system roots do not trust it
 print(typeof(err))</script>
       <script type="text/x-fogu" data-lang="text" data-title="output">hello tls TLSv1.3 localhost
 error</script>
@@ -3302,9 +3302,9 @@ false [order]</script>
 
     <section id="mod-cron" data-group="Messaging &amp; events" data-title="fogu:cron" class="scroll-mt-20 mt-16">
       <h2 class="text-2xl font-bold"><code>fogu:cron</code></h2>
-      <p>Jobs run when the program calls <code>cron.tick()</code> (typically in its main loop).</p>
+      <p>Jobs run when the program calls <code>cron.tick()</code> (typically in its main loop). <code>tick()</code> runs the jobs that are due one after the other and returns when they have ended: two runs of a job never overlap, and a job slower than its interval skips the runs it missed instead of queuing them. A <code>tick()</code> with nothing due costs one comparison, whatever the number of jobs.</p>
       <script type="text/x-fogu" data-title="import">import cron from "fogu:cron"</script>
-      <div class="overflow-x-auto mt-4"><table class="w-full text-sm border-collapse"><thead><tr class="text-left border-b border-slate-200 dark:border-slate-800"><th class="py-2 pr-4">Function</th><th class="py-2 pr-4">Returns</th><th class="py-2">Description</th></tr></thead><tbody class="[&>tr]:border-b [&>tr]:border-slate-100 dark:[&>tr]:border-slate-800/60"><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.every(interval, fn)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">nil</td><td class="py-2">A job every <code>interval</code> (duration, ms or a str like <code>"2s"</code>; at least 1 ms).</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.schedule(expression, fn)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">nil</td><td class="py-2">5-field cron expression (<code>"*/5 * * * *"</code>), evaluated in <b>UTC</b>: each field is a list of <code>*</code>, <code>n</code> or <code>a-b</code>, each with an optional <code>/step</code>; month and weekday names (<code>JAN</code>, <code>MON-FRI</code>); weekday 7 is Sunday; the macros <code>@yearly @monthly @weekly @daily @hourly</code>. When both day of month and day of week are restricted, a day matches either (as in Vixie cron). An invalid expression, one that never matches a date (<code>0 0 31 2 *</code>) or <code>L W # ?</code> stops the program.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.tick()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">int</td><td class="py-2">Runs the jobs that are due; returns how many ran.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.list()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">list</td><td class="py-2">Job names (<code>every(10ms)</code>, the cron expression…).</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.clear()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">nil</td><td class="py-2">Removes every job.</td></tr></tbody></table></div>
+      <div class="overflow-x-auto mt-4"><table class="w-full text-sm border-collapse"><thead><tr class="text-left border-b border-slate-200 dark:border-slate-800"><th class="py-2 pr-4">Function</th><th class="py-2 pr-4">Returns</th><th class="py-2">Description</th></tr></thead><tbody class="[&>tr]:border-b [&>tr]:border-slate-100 dark:[&>tr]:border-slate-800/60"><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.every(interval, fn)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">CronJob</td><td class="py-2">A job every <code>interval</code> (duration, ms or a str like <code>"2s"</code>; at least 1 ms). Returns the job (below).</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.schedule(expression, fn)</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">CronJob</td><td class="py-2">5-field cron expression (<code>"*/5 * * * *"</code>), evaluated in <b>UTC</b>: each field is a list of <code>*</code>, <code>n</code> or <code>a-b</code>, each with an optional <code>/step</code>; month and weekday names (<code>JAN</code>, <code>MON-FRI</code>); weekday 7 is Sunday; the macros <code>@yearly @monthly @weekly @daily @hourly</code>. When both day of month and day of week are restricted, a day matches either (as in Vixie cron). An invalid expression, one that never matches a date (<code>0 0 31 2 *</code>) or <code>L W # ?</code> stops the program.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.tick()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">int</td><td class="py-2">Runs the jobs that are due; returns how many ran.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.list()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">list</td><td class="py-2">Job names (<code>every(10ms)</code>, the cron expression…).</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.clear()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">nil</td><td class="py-2">Removes every job.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.stop()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">nil</td><td class="py-2">Suspends every job: <code>tick()</code> runs nothing until <code>cron.start()</code>. The jobs stay registered.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.start()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">nil</td><td class="py-2">Resumes after <code>stop()</code>. The runs missed meanwhile are not made up: each job waits its interval (or its next date) from now.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.restart()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">nil</td><td class="py-2">Resumes, and every running job starts its wait over from now.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.reset()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">nil</td><td class="py-2">Every job as if it had just been registered: running (also those stopped one by one), its wait starting now, <code>runs</code> back to 0.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>cron.running()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">bool</td><td class="py-2">False between <code>cron.stop()</code> and <code>cron.start()</code>.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>job.stop() · job.start() · job.restart() · job.reset()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">nil</td><td class="py-2">The same for one job: <code>stop</code> keeps it registered without running it; <code>start</code> runs it again, waiting from now (a job that is running keeps its cadence); <code>restart</code> starts its wait over from now; <code>reset</code> also puts <code>runs</code> back to 0. On a removed job they stop the program.</td></tr><tr class="align-top"><td class="py-2 pr-4 whitespace-nowrap"><code>job.remove()</code></td><td class="py-2 pr-4 text-slate-500 whitespace-nowrap">bool</td><td class="py-2">Removes the job; false when it was removed already. Fields: <code>job.name</code>, <code>job.running</code> (false while it or the scheduler is stopped), <code>job.runs</code> (how many times it ran), <code>job.removed</code>.</td></tr></tbody></table></div>
       <script type="text/x-fogu" data-title="example.fg">import cron from "fogu:cron"
 import time from "fogu:time"
 let beats = 0
@@ -3314,8 +3314,24 @@ for i in 0..6 {
     cron.tick()
     time.delay(10ms)
 }
-print(beats >= 3, cron.list())</script>
-      <script type="text/x-fogu" data-lang="text" data-title="output">true [every(10ms), schedule(0 3 * * *)]</script>
+print(beats >= 3, cron.list())
+
+const job = cron.every(10ms, () => { beats = beats + 100 })
+job.stop()                               // registered, but it does not run
+time.delay(15ms)
+cron.tick()
+print(beats < 100, job.running, job.runs)
+job.start()                              // waits its interval from now
+time.delay(15ms)
+cron.tick()
+print(beats >= 100, job.runs)
+cron.stop()                              // every job
+print(cron.running(), job.running)
+cron.clear()</script>
+      <script type="text/x-fogu" data-lang="text" data-title="output">true [every(10ms), schedule(0 3 * * *)]
+true false 0
+true 1
+false false</script>
     </section>
 
     <section id="mod-nats" data-group="Messaging &amp; events" data-title="fogu:nats" class="scroll-mt-20 mt-16">
@@ -3413,7 +3429,7 @@ const room = c.channel("chat")
 const svc = room.act("add")?
 fg fn() {
     while true {
-        const [r, err] = svc.next()
+        const r, err = svc.next()
         if err != nil { break }          // the broker closed
         r.reply(r.params.a + r.params.b)
     }
@@ -3547,7 +3563,7 @@ const r = mailer.send({
 print(r)
 const gmail = mail.connect({ provider: "gmail", user: "me@gmail.com", password: "app-password" })?
 print(gmail.host, gmail.port, gmail.secure)
-const [_, err] = mailer.send({ to: "not-an-address", subject: "x", text: "x" })
+const _, err = mailer.send({ to: "not-an-address", subject: "x", text: "x" })
 print(err)</script>
       <script type="text/x-fogu" data-lang="text" data-title="output">--- mail ---
 From: Shop <shop@example.com>
@@ -3623,7 +3639,7 @@ s.upload("dist/app", "/srv/app")?
 const db = s.forward(0, "127.0.0.1", 5432)?          // the server's PostgreSQL, locally
 print("postgres://app@127.0.0.1:" + str(db.localPort) + "/app")
 db.close()
-const [_, busy] = s.forward(8080, "127.0.0.1", 80, { bind: "127.0.0.1" })
+const _, busy = s.forward(8080, "127.0.0.1", 80, { bind: "127.0.0.1" })
 print(busy)                                          // 8080 is taken on this machine
 const r = s.reverse(0, "127.0.0.1", 3000)?                 // the server picks the port
 print("server port", r.port, "pid", r.pid())
@@ -3667,7 +3683,7 @@ shell.run(`echo ok > data/${shell.quote(name)}`)?
 print(shell.text("echo \"$WHO has $(cat data/fruits.txt | wc -l) fruits\"", { env: { WHO: "Ana" } })?)
 const r = shell.run("grep kiwi data/fruits.txt || echo 'no kiwi'")?
 print(r.ok, r.stdout.trim())
-const [_, err] = shell.text("cat missing.txt")
+const _, err = shell.text("cat missing.txt")
 print(err)</script>
       <script type="text/x-fogu" data-lang="text" data-title="output">apple
 [fruits.txt] 2
@@ -3818,7 +3834,7 @@ const square = vm.Script("n * n")?
 print([1, 2, 3].map((n) => square.runInNewContext({ n: n })?))
 const add = vm.compileFunction("return a + b", ["a", "b"])?
 print(add(2, 3))
-const [v, err] = vm.runInNewContext("while true {}", nil, { timeout: 50ms })
+const v, err = vm.runInNewContext("while true {}", nil, { timeout: 50ms })
 print(err)
 print(vm.runInNewContext("1 +", nil, "bad.fg"))</script>
       <script type="text/x-fogu" data-lang="text" data-title="output">42
@@ -3876,7 +3892,7 @@ fn apiFor(name) {
 fn emit(event, data) {
     const out = []
     for h in hooks[event] ?? [] {
-        const [r, err] = vm.runInNewContext("hook(data)", { hook: h.fn, data: data }, { timeout: 50ms, filename: h.plugin })
+        const r, err = vm.runInNewContext("hook(data)", { hook: h.fn, data: data }, { timeout: 50ms, filename: h.plugin })
         if err != nil {
             out.push(`${h.plugin}: failed (${err.message})`)
         } else {
@@ -3910,7 +3926,7 @@ const sources = {
 const contexts = {}
 for name, code in sources {
     const ctx = vm.createContext(apiFor(name))
-    const [_, err] = vm.runInContext(code, ctx, { filename: name + ".fg", timeout: 100ms })
+    const _, err = vm.runInContext(code, ctx, { filename: name + ".fg", timeout: 100ms })
     if err != nil { print("could not load", name, err.message) }
     contexts[name] = ctx
 }
@@ -4027,7 +4043,7 @@ const page = html.render("<h1>{{ title }}</h1>{% for p in items %}<li>{{ loop.in
     items: [{ name: "café" }, { name: "pão" }],
 })?
 print(page)
-const [_, err] = html.render("{% if %}", {})
+const _, err = html.render("{% if %}", {})
 print(err)</script>
       <script type="text/x-fogu" data-lang="text" data-title="output"><h1>Tom &amp; Jerry</h1><li>1. CAFÉ</li><li>2. PÃO</li>
 error: html.render: syntax error: unexpected end of block (in <string>:1)</script>
@@ -4256,7 +4272,7 @@ const bytes = schema.encode("shop.Order", { id: 42, customerName: "Ana", items: 
 print(len(bytes), "bytes")
 print(schema.decode("shop.Order", bytes)?)
 print(schema.toJson("shop.Order", bytes)?)
-const [_, err] = schema.encode("shop.Item", { nope: 1 })
+const _, err = schema.encode("shop.Item", { nope: 1 })
 print(err)</script>
       <script type="text/x-fogu" data-lang="text" data-title="output">[shop.Item, shop.Order]
 28 bytes

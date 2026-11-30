@@ -23,6 +23,34 @@ be incompatible changes (spec §75).
   `return`, `break`, `continue` or `defer` that would leave the branch is a syntax error.
 - **`const v, err = f()`** (and `let a, b = …`, `const _, err = …`): the same destructuring as `const [v, err] = f()`,
   which keeps working.
+- **`fogu check --escape`**: for each function, the lists, maps and structs it makes and whether each one is
+  `scoped` (it never leaves the function, even when an outer scope of the function keeps it) or `shared`, with the
+  reason and its line; `--json` gives the same as data. It is the analysis of phase 1 of
+  `docs/architecture/memory-scopes.md` (`runtime/escape.rs`): it answers a question and changes nothing in how a
+  program runs or manages memory — a program that is run does not call it. On every Fogu program of the project,
+  13% of the containers made in functions are provably local today.
+- **`fogu:cron`: `stop`, `start`, `restart`, `reset`**, for every job (`cron.stop()` … `cron.reset()`, `cron.running()`)
+  and for one: `cron.every` and `cron.schedule` now return the job (they returned `nil`), with `job.stop()`,
+  `job.start()`, `job.restart()`, `job.reset()`, `job.remove()` and the fields `name running runs removed`. `stop`
+  keeps the jobs registered without running them; `start` resumes without making up the runs that were missed
+  (each job waits its interval, or its next date, from now); `restart` starts every wait over from now; `reset`
+  leaves a job as if it had just been registered (running, `runs` 0).
+- Tests: `defer_stress.fg` (300,000 calls with `defer` — a call, a block that captures its scope, an early return,
+  `?`, a method — and 5,000 `fg` tasks: memory stays flat, measured where `/proc` exists), `syntax_tour.fg`
+  (`examples/basics.fg` on the three engines), `errors_ports.fg`, `cron_control.fg`.
+- `spec/grammar.ebnf`: the grammar alone, generated from `docs/grammar.md`; `docs/fep.md`: the FEP process.
+- **`fogu audit`**: every package of `fogu.lock` must be installed and its files must still hash to the lock's
+  `integrity`; every dependency of fogu.json must be locked; the license each package declares is listed; `--json`.
+  Exit code 1 on a problem. It checks integrity and licenses only, and says so: Fogu has no package registry, so
+  there is no list of known vulnerabilities to consult.
+- **`fogu doc [files] [-o file]`**: Markdown of what the files export — functions with the parameter types, defaults
+  and return type written in the source, constants, structs (public fields and methods), interfaces — each with the
+  `//` comment lines right above it. Nothing is run.
+- `tests/fuzz.rs`: the front end (lexer, parser, resolver, escape analysis) on thousands of damaged copies of every
+  program of the repository, reproducibly; it must answer whatever the text.
+- `fogu:cron`: a `tick()` with nothing due costs one comparison whatever the number of jobs (it looked at every job);
+  `cron_load.fg` (10,000 jobs and 100,000 ticks, 100,000 jobs made and removed with memory back, 1,000 jobs due
+  together, a job slower than its interval: no overlap, missed runs skipped).
 - **The Docker Hub image** `microaitec/fogu` (`linux/amd64`, `linux/arm64`, `linux/arm/v7`): `docker/` builds it from the
   Linux executables of a GitHub release (`docker/fetch.sh` checks them against `SHA256SUMS`), and
   `.github/workflows/docker.yml` pushes `:<version>`, `:<major>.<minor>` and `:latest` after the release workflow of
@@ -30,7 +58,7 @@ be incompatible changes (spec §75).
 - Documentation: **Runtime architecture** (`/docs/architecture`), every part of the runtime in one diagram; `defer`,
   the conditional operator and statements in an `if` value in the language sections, the grammar, the guide and the
   skill; `docs/architecture/memory-scopes.md`, the design of memory without a collector (Rust's ownership with
-  Goose's scopes), not implemented yet.
+  Goose's scopes): phase 1, the analysis, is `fogu check --escape`; the rest is research, not implemented.
 - VS Code extension: `defer`, the conditional and `const v, err` (highlighting, completion, outline, snippets).
 
 ### Removed
@@ -40,6 +68,9 @@ be incompatible changes (spec §75).
 
 ### Changed
 
+- Examples, tests, the guide, the reference and the site's tour use `const v, err = f()`, `defer` and `c ? a : b`
+  where they read better (`tests/spec/tuples.fg` keeps the bracket form, which stays valid; the published
+  libraries keep it too, so they run on released versions).
 - `fogu fmt` keeps the space the author wrote before `?` and `:` (`c ? a : b` stays as it is; `f()?` and
   `{ a: 1 }` are unchanged).
 - `fogu build --compile`: embedded files follow the bundle's JSON as raw bytes instead of base64

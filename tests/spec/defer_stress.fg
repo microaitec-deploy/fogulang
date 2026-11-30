@@ -1,0 +1,78 @@
+// defer under load: the deferred calls of a function are gone when it ends.
+// Hundreds of thousands of calls (a call, a block that captures locals, an
+// early return, `?`, a method) and thousands of fg tasks; where the process
+// can be measured (Linux), its memory must not grow with the number of calls.
+import fs from "fogu:fs"
+import sync from "fogu:sync"
+
+// resident memory in KB, or nil where /proc is not there
+fn rss() {
+    if !fs.exists("/proc/self/status") { return nil }
+    for line in fs.readText("/proc/self/status").lines() {
+        if line.starts_with("VmRSS:") {
+            return int(line.replace("VmRSS:", "").replace("kB", "").trim())
+        }
+    }
+    return nil
+}
+
+let closed = 0
+fn close(n) { closed += n }
+
+fn half(x: int): (int, error) {
+    if x % 2 != 0 { return 0, error("odd") }
+    return x / 2, nil
+}
+
+// a deferred call, a deferred block with a list and a closure of its own
+// scope (a cycle if the record of the defer outlived the function), `?`
+fn work(i: int): (int, error) {
+    defer close(1)
+    const scratch = [i, i + 1, i + 2]
+    const helper = () => scratch.len()
+    defer { closed += helper() - 3 }
+    if i % 7 == 0 { return -1, nil }           // an early return
+    const h = half(i)?                         // odd: the error leaves through the defers
+    const log = []
+    defer log.push(h)                          // a method, its receiver kept until the end
+    return h, nil
+}
+
+fn round(n) {
+    let ok = 0
+    let failed = 0
+    for i in 0..n {
+        const v, err = work(i)
+        if err != nil { failed += 1 } else { ok += 1 }
+    }
+    return ok, failed
+}
+
+// warm up: the allocator and the caches reach their working size
+round(20000)
+const before = rss()
+closed = 0
+const ok, failed = round(300000)
+print("calls:", ok + failed, "ok:", ok, "failed:", failed, "deferred:", closed)
+
+// tasks that end through a defer
+const wg = sync.WaitGroup()
+let done = 0
+fn task(id) {
+    defer wg.done()
+    defer { done += 1 }
+    if id % 3 == 0 { return }
+    const data = { id: id }
+}
+for i in 0..5000 {
+    wg.add(1)
+    fg task(i)
+}
+wg.wait()
+print("tasks:", done, "waiting:", wg.count)
+
+const after = rss()
+// 300,000 calls that each kept one deferred record (about 100 bytes) would be 30 MB
+const grew = if before == nil { 0 } else { after - before }
+print("memory flat:", grew < 16000)
+if grew >= 16000 { print("grew by", grew, "kB") }

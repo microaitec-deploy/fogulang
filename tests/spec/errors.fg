@@ -11,13 +11,13 @@ fn compute(a, b) {
     return x * 2, nil
 }
 
-const [ok, e1] = compute(10, 2)
+const ok, e1 = compute(10, 2)
 print(ok, e1)
-const [r, e2] = compute(1, 0)
+const r, e2 = compute(1, 0)
 print(r, e2.message, typeof(e2))
 
 const base = error("base")
 const wrapped = error("wrapper", base)
 print(wrapped.message, wrapped.cause.message)
-const [_, second] = [1, 2]
+const _, second = [1, 2]
 print(second)

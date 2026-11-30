@@ -3231,14 +3231,14 @@
     {
      "name": "every",
      "signature": "cron.every(interval, fn)",
-     "returns": "nil",
-     "doc": "A job every `interval` (duration, ms or a str like `\"2s\"`; at least 1 ms).",
+     "returns": "CronJob",
+     "doc": "A job every `interval` (duration, ms or a str like `\"2s\"`; at least 1 ms). Returns the job (below).",
      "kind": "function"
     },
     {
      "name": "schedule",
      "signature": "cron.schedule(expression, fn)",
-     "returns": "nil",
+     "returns": "CronJob",
      "doc": "5-field cron expression (`\"*/5 * * * *\"`), evaluated in UTC : each field is a list of `*`, `n` or `a-b`, each with an optional `/step`; month and weekday names (`JAN`, `MON-FRI`); weekday 7 is Sunday; the macros `@yearly @monthly @weekly @daily @hourly`. When both day of month and day of week are restricted, a day matches either (as in Vixie cron). An invalid expression, one that never matches a date (`0 0 31 2 *`) or `L W # ?` stops the program.",
      "kind": "function"
     },
@@ -3261,6 +3261,41 @@
      "signature": "cron.clear()",
      "returns": "nil",
      "doc": "Removes every job.",
+     "kind": "function"
+    },
+    {
+     "name": "stop",
+     "signature": "cron.stop()",
+     "returns": "nil",
+     "doc": "Suspends every job: `tick()` runs nothing until `cron.start()`. The jobs stay registered.",
+     "kind": "function"
+    },
+    {
+     "name": "start",
+     "signature": "cron.start()",
+     "returns": "nil",
+     "doc": "Resumes after `stop()`. The runs missed meanwhile are not made up: each job waits its interval (or its next date) from now.",
+     "kind": "function"
+    },
+    {
+     "name": "restart",
+     "signature": "cron.restart()",
+     "returns": "nil",
+     "doc": "Resumes, and every running job starts its wait over from now.",
+     "kind": "function"
+    },
+    {
+     "name": "reset",
+     "signature": "cron.reset()",
+     "returns": "nil",
+     "doc": "Every job as if it had just been registered: running (also those stopped one by one), its wait starting now, `runs` back to 0.",
+     "kind": "function"
+    },
+    {
+     "name": "running",
+     "signature": "cron.running()",
+     "returns": "bool",
+     "doc": "False between `cron.stop()` and `cron.start()`.",
      "kind": "function"
     }
    ]

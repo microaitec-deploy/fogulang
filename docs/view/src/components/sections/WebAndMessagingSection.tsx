@@ -48,8 +48,8 @@ const token = jwt.sign({ sub: "42", role: "admin" }, "s3cret", { expiresIn: 1h, 
 const claims = jwt.verify(token, "s3cret", { issuer: "fogu" })?
 print(claims.sub, claims.role, claims.exp - claims.iat)
 print(jwt.decode(token)?.header)
-const [_, e1] = jwt.verify(token, "wrong")
-const [_, e2] = jwt.verify(jwt.sign({ a: 1 }, "s3cret", { expiresIn: -10 }), "s3cret")
+const _, e1 = jwt.verify(token, "wrong")
+const _, e2 = jwt.verify(jwt.sign({ a: 1 }, "s3cret", { expiresIn: -10 }), "s3cret")
 print(e1, e2)`}
         />
         <DocCodeBlock

@@ -127,7 +127,7 @@ shell.run(\`echo ok > data/\${shell.quote(name)}\`)?
 print(shell.text("echo \\"$WHO has $(cat data/fruits.txt | wc -l) fruits\\"", { env: { WHO: "Ana" } })?)
 const r = shell.run("grep kiwi data/fruits.txt || echo 'no kiwi'")?
 print(r.ok, r.stdout.trim())
-const [_, err] = shell.text("cat missing.txt")
+const _, err = shell.text("cat missing.txt")
 print(err)`}
         />
         <DocCodeBlock
@@ -513,7 +513,7 @@ const page = html.render("<h1>{{ title }}</h1>{% for p in items %}<li>{{ loop.in
     items: [{ name: "café" }, { name: "pão" }],
 })?
 print(page)
-const [_, err] = html.render("{% if %}", {})
+const _, err = html.render("{% if %}", {})
 print(err)`}
         />
         <DocCodeBlock

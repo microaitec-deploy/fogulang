@@ -454,7 +454,7 @@ export fn create_client(opts = {}) {
     // transaction(work): commits when work() succeeds, rolls back when it returns an error
     client.transaction = (work) => {
         db.exec("BEGIN")?
-        const [result, err] = work()
+        const result, err = work()
         if err != nil {
             db.exec("ROLLBACK")?
             return nil, err

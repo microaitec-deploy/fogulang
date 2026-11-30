@@ -3,11 +3,11 @@ import markdown from "fogu:markdown"
 const doc = "---\ntitle: Hello\ntags: [a, b]\n---\n# Intro\n\nSome *emphasis*, **bold**, ~~gone~~ and `code`.\n\n## Install\n\n- [x] done\n- [ ] todo\n  1. nested\n\n```fogu\nprint(1)\n```\n\n| a | b |\n|:--|--:|\n| 1 | 2 |\n\nA note[^1] and ![logo](/l.png \"Logo\").\n\n[^1]: The footnote.\n\n## Install\n"
 
 // ---------- front matter ----------
-const [meta, body] = markdown.frontmatter(doc)?
+const meta, body = markdown.frontmatter(doc)?
 print(meta, body.starts_with("# Intro"))
 print(markdown.frontmatter("+++\ntitle = \"T\"\n+++\nbody")?)
 print(markdown.frontmatter("just text")?)
-const [fm, fe] = markdown.frontmatter("---\na: [1\n---\n")
+const fm, fe = markdown.frontmatter("---\na: [1\n---\n")
 print(fm, fe.message.starts_with("markdown.frontmatter: yaml:"))
 
 // ---------- headings, toc, slug ----------

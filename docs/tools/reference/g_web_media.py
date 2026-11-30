@@ -49,7 +49,7 @@ const page = html.render("<h1>{{ title }}</h1>{% for p in items %}<li>{{ loop.in
     items: [{ name: "café" }, { name: "pão" }],
 })?
 print(page)
-const [_, err] = html.render("{% if %}", {})
+const _, err = html.render("{% if %}", {})
 print(err)
 ''',
                 "run": True,

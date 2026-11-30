@@ -13,7 +13,7 @@ print(re.replaceAll("a@x.io b@y.io", "${user} at ${host}"), re.replace("a@x.io b
 print(regex.split("a, b;c ;d", "\\s*[,;]\\s*"), regex.split("a-b-c", "-", 2))
 print(regex.compile("HELLO", { ignoreCase: true })?.test("hello"), regex.escape("1+1=2?"))
 print(regex.test("2026-10-10", "^\\d{4}-\\d{2}-\\d{2}$"), re.names, re.groups)
-const [_, bad] = regex.compile("(unclosed")
+const _, bad = regex.compile("(unclosed")
 print(bad != nil)
 
 // ---------- crypto ----------
@@ -25,7 +25,7 @@ print(crypto.base64("olá"), crypto.fromBase64("b2zDoQ=="), crypto.base64([255, 
 print(crypto.hex("hi"), crypto.fromHex("6869"), crypto.fromHex("ff00", { bytes: true }))
 const box = crypto.encrypt("segredo ✓", "senha forte")
 print(box != crypto.encrypt("segredo ✓", "senha forte"), crypto.decrypt(box, "senha forte")?)
-const [_, wrong] = crypto.decrypt(box, "outra")
+const _, wrong = crypto.decrypt(box, "outra")
 print(wrong)
 const key = crypto.randomHex(32)
 print(len(key), crypto.decrypt(crypto.encrypt("with a raw key", key), key)?)

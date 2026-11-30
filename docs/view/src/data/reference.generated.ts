@@ -12,8 +12,8 @@ export const REFERENCE: Record<string, RefData> = {
   "blocks": [
    {
     "h3": "Conventions",
-    "text": "<strong>Errors are values.</strong> Operational failures — a missing file, a refused connection, a server error, malformed input — come back as an <code>error</code> value: handle them with <code>?</code> (propagate) or <code>const [value, err] = f()</code>. Programming mistakes — a wrong argument type, an unknown option — stop the program with a message. <strong>Options</strong> are passed as a last map argument: <code>f(x, { timeout: 5s })</code>. <strong>Durations</strong> accept a duration literal (<code>500ms</code>, <code>2s</code>, <code>1h</code>) or an int number of milliseconds; a duration has the fields <code>ns us ms</code> (int) and <code>seconds minutes hours</code> (float). Network operations wait cooperatively: other <code>fg</code> tasks keep running while one waits.",
-    "example": "import json from \"fogu:json\"\n\nconst [cfg, err] = json.parse(\"{ broken\")      // an error value, not a crash\nif err != nil {\n    print(\"invalid config:\", err.message)\n}\n\nfn load(text: str): error {\n    const data = json.parse(text)?              // ? returns the error to the caller\n    print(\"name:\", data.name)\n    return nil\n}\nprint(load(\"{\\\"name\\\": \\\"fogu\\\"}\"), load(\"nope\") != nil)",
+    "text": "<strong>Errors are values.</strong> Operational failures — a missing file, a refused connection, a server error, malformed input — come back as an <code>error</code> value: handle them with <code>?</code> (propagate) or <code>const value, err = f()</code>. Programming mistakes — a wrong argument type, an unknown option — stop the program with a message. <strong>Options</strong> are passed as a last map argument: <code>f(x, { timeout: 5s })</code>. <strong>Durations</strong> accept a duration literal (<code>500ms</code>, <code>2s</code>, <code>1h</code>) or an int number of milliseconds; a duration has the fields <code>ns us ms</code> (int) and <code>seconds minutes hours</code> (float). Network operations wait cooperatively: other <code>fg</code> tasks keep running while one waits.",
+    "example": "import json from \"fogu:json\"\n\nconst cfg, err = json.parse(\"{ broken\")      // an error value, not a crash\nif err != nil {\n    print(\"invalid config:\", err.message)\n}\n\nfn load(text: str): error {\n    const data = json.parse(text)?              // ? returns the error to the caller\n    print(\"name:\", data.name)\n    return nil\n}\nprint(load(\"{\\\"name\\\": \\\"fogu\\\"}\"), load(\"nope\") != nil)",
     "output": "invalid config: json.parse: invalid JSON at position 2: 'b'\nname: fogu\nnil true",
     "outputTitle": "output"
    }
@@ -695,7 +695,7 @@ export const REFERENCE: Record<string, RefData> = {
      [
       "schema.parse(v)",
       "value · error",
-      "<code>v</code> with its defaults, or an error value with the first problem (<code>const [u, err] = User.parse(body)</code>)."
+      "<code>v</code> with its defaults, or an error value with the first problem (<code>const u, err = User.parse(body)</code>)."
      ],
      [
       "schema.safeParse(v)",
@@ -1016,7 +1016,7 @@ export const REFERENCE: Record<string, RefData> = {
       "The same functions on a server through <a href=\"#mod-ssh\">fogu:ssh</a> (plus <code>upload(local, remote)</code> and <code>download(remote, local)</code>); every call is an SSH command."
      ]
     ],
-    "example": "import fs from \"fogu:fs\"\nfs.mkdir(\"data/logs\")?\nfs.writeText(\"data/a.txt\", \"hello\")?\nfs.append(\"data/a.txt\", \"\\nworld\")?\nprint(fs.readLines(\"data/a.txt\")?, fs.stat(\"data/a.txt\")?.size)\nfs.copy(\"data/a.txt\", \"data/logs/b.txt\")?\nprint(fs.list(\"data\")?, fs.glob(\"data/**/*.txt\"))\nconst [_, err] = fs.readText(\"missing.txt\")\nprint(err != nil)\nfs.removeAll(\"data\")?\nprint(fs.exists(\"data\"))",
+    "example": "import fs from \"fogu:fs\"\nfs.mkdir(\"data/logs\")?\nfs.writeText(\"data/a.txt\", \"hello\")?\nfs.append(\"data/a.txt\", \"\\nworld\")?\nprint(fs.readLines(\"data/a.txt\")?, fs.stat(\"data/a.txt\")?.size)\nfs.copy(\"data/a.txt\", \"data/logs/b.txt\")?\nprint(fs.list(\"data\")?, fs.glob(\"data/**/*.txt\"))\nconst _, err = fs.readText(\"missing.txt\")\nprint(err != nil)\nfs.removeAll(\"data\")?\nprint(fs.exists(\"data\"))",
     "output": "[hello, world] 11\n[a.txt, logs] [data/a.txt, data/logs/b.txt]\ntrue\nfalse",
     "outputTitle": "output"
    },
@@ -1135,7 +1135,7 @@ export const REFERENCE: Record<string, RefData> = {
       ""
      ]
     ],
-    "example": "import process from \"fogu:process\"\nconst r = process.run(\"git\", [\"--version\"])?\nprint(r.ok, r.code, r.stdout.starts_with(\"git version\"))\nconst [_, err] = process.run(\"no-such-program-xyz\")\nprint(err != nil)",
+    "example": "import process from \"fogu:process\"\nconst r = process.run(\"git\", [\"--version\"])?\nprint(r.ok, r.code, r.stdout.starts_with(\"git version\"))\nconst _, err = process.run(\"no-such-program-xyz\")\nprint(err != nil)",
     "output": "true 0 true\ntrue",
     "outputTitle": "output"
    }
@@ -1321,7 +1321,7 @@ export const REFERENCE: Record<string, RefData> = {
       ""
      ]
     ],
-    "example": "import stream from \"fogu:stream\"\n\n// infinite, lazy: only what take(5) needs is computed\nprint(stream.range(0).map((x) => x * 2).filter((x) => x > 10).take(5).toList()?)\n\n// a producer task and a consumer: at most 4 values wait in between\nconst readings = stream.create({ buffer: 4 })\nfg fn() {\n    for i in 0..10 { readings.write({ sensor: \"t1\", value: 20 + i % 3 })? }\n    readings.close()\n}()\nconst avg = readings.map((r) => r.value).chunk(5).map((b) => b.reduce((a, x) => a + x, 0) / len(b))\nfor v in avg { print(\"average\", v) }\n\n// an error value from a function ends the stream; the terminal returns it\nconst [_, err] = stream.of(1, 2, 0, 4).map((x) => {\n    if x == 0 { return nil, error(\"division by zero\") }\n    return 12 / x\n}).toList()\nprint(err)",
+    "example": "import stream from \"fogu:stream\"\n\n// infinite, lazy: only what take(5) needs is computed\nprint(stream.range(0).map((x) => x * 2).filter((x) => x > 10).take(5).toList()?)\n\n// a producer task and a consumer: at most 4 values wait in between\nconst readings = stream.create({ buffer: 4 })\nfg fn() {\n    for i in 0..10 { readings.write({ sensor: \"t1\", value: 20 + i % 3 })? }\n    readings.close()\n}()\nconst avg = readings.map((r) => r.value).chunk(5).map((b) => b.reduce((a, x) => a + x, 0) / len(b))\nfor v in avg { print(\"average\", v) }\n\n// an error value from a function ends the stream; the terminal returns it\nconst _, err = stream.of(1, 2, 0, 4).map((x) => {\n    if x == 0 { return nil, error(\"division by zero\") }\n    return 12 / x\n}).toList()\nprint(err)",
     "output": "[12, 14, 16, 18, 20]\naverage 20\naverage 21\nerror: division by zero",
     "outputTitle": "output"
    }
@@ -1559,7 +1559,7 @@ export const REFERENCE: Record<string, RefData> = {
       "Constant-time comparison."
      ]
     ],
-    "example": "import crypto from \"fogu:crypto\"\nprint(crypto.hash(\"sha256\", \"abc\"))\nprint(crypto.hmac(\"sha256\", \"key\", \"The quick brown fox jumps over the lazy dog\"))\nconst box = crypto.encrypt(\"card 4242\", \"my secret\")\nprint(crypto.decrypt(box, \"my secret\")?)\nconst [_, err] = crypto.decrypt(box, \"wrong\")\nprint(err)\nconst h = crypto.hashPassword(\"hunter2\")\nprint(crypto.verifyPassword(\"hunter2\", h), crypto.verifyPassword(\"hunter3\", h))\nprint(crypto.base64(\"olá\"), crypto.fromBase64(\"b2zDoQ==\"), crypto.hex(\"hi\"), len(crypto.uuid()))\nprint(crypto.uuidv5(\"dns\", \"example.com\"), crypto.uuidv5(\"url\", \"https://fogu.dev\") == crypto.uuid(5, \"url\", \"https://fogu.dev\"))\nconst a = crypto.uuidv7()\nconst b = crypto.uuidv7()\nprint(a < b, crypto.uuidInfo(a)?.version, crypto.uuidInfo(crypto.uuidv4())?.time, crypto.uuidInfo(a)?.time > 0)\nprint(crypto.uuidInfo(\"not-a-uuid\"))\nconst k = crypto.generateKeyPair(\"p256\")\nconst sig = crypto.sign(\"ES256\", k.privateKey, \"pay 10 to ana\")?\nprint(crypto.verify(\"ES256\", k.publicKey, \"pay 10 to ana\", sig)?, crypto.verify(\"ES256\", k.publicKey, \"pay 99 to ana\", sig)?)\nprint(crypto.verify(\"ES256\", crypto.jwk(k.publicKey), \"pay 10 to ana\", sig)?, crypto.jwk(k.publicKey).crv)",
+    "example": "import crypto from \"fogu:crypto\"\nprint(crypto.hash(\"sha256\", \"abc\"))\nprint(crypto.hmac(\"sha256\", \"key\", \"The quick brown fox jumps over the lazy dog\"))\nconst box = crypto.encrypt(\"card 4242\", \"my secret\")\nprint(crypto.decrypt(box, \"my secret\")?)\nconst _, err = crypto.decrypt(box, \"wrong\")\nprint(err)\nconst h = crypto.hashPassword(\"hunter2\")\nprint(crypto.verifyPassword(\"hunter2\", h), crypto.verifyPassword(\"hunter3\", h))\nprint(crypto.base64(\"olá\"), crypto.fromBase64(\"b2zDoQ==\"), crypto.hex(\"hi\"), len(crypto.uuid()))\nprint(crypto.uuidv5(\"dns\", \"example.com\"), crypto.uuidv5(\"url\", \"https://fogu.dev\") == crypto.uuid(5, \"url\", \"https://fogu.dev\"))\nconst a = crypto.uuidv7()\nconst b = crypto.uuidv7()\nprint(a < b, crypto.uuidInfo(a)?.version, crypto.uuidInfo(crypto.uuidv4())?.time, crypto.uuidInfo(a)?.time > 0)\nprint(crypto.uuidInfo(\"not-a-uuid\"))\nconst k = crypto.generateKeyPair(\"p256\")\nconst sig = crypto.sign(\"ES256\", k.privateKey, \"pay 10 to ana\")?\nprint(crypto.verify(\"ES256\", k.publicKey, \"pay 10 to ana\", sig)?, crypto.verify(\"ES256\", k.publicKey, \"pay 99 to ana\", sig)?)\nprint(crypto.verify(\"ES256\", crypto.jwk(k.publicKey), \"pay 10 to ana\", sig)?, crypto.jwk(k.publicKey).crv)",
     "output": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nf7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8\ncard 4242\nerror: crypto.decrypt: wrong key or corrupted data\ntrue false\nb2zDoQ== olá 6869 36\ncfbff0d1-9375-5685-968c-48ce8b15ae17 true\ntrue 7 nil true\nerror: uuidInfo: 'not-a-uuid' is not a UUID: invalid character: found `n` at 0\ntrue false\ntrue P-256",
     "outputTitle": "output"
    }
@@ -1616,7 +1616,7 @@ export const REFERENCE: Record<string, RefData> = {
       "The algorithm names <code>hash</code> accepts."
      ]
     ],
-    "example": "import password from \"fogu:password\"\nconst h = password.hash(\"hunter2\")\nprint(h.starts_with(\"$argon2id$v=19$m=19456,t=2,p=1$\"), password.verify(\"hunter2\", h), password.verify(\"hunter3\", h))\nconst b = password.hash(\"hunter2\", { algorithm: \"bcrypt\", cost: 10 })\nprint(password.info(b), password.needsRehash(b))\nconst secret = { pepper: \"kept outside the database\" }\nconst p = password.hash(\"hunter2\", { algorithm: \"scrypt\", n: 16384, pepper: secret.pepper })\nprint(password.verify(\"hunter2\", p, secret), password.verify(\"hunter2\", p))\nconst [_, err] = password.verify(\"hunter2\", \"not a hash\")\nprint(err)\nprint(len(password.generate()), len(password.generate(24, { symbols: false })), password.passphrase(4).split(\"-\").len())\nprint(password.strength(\"password\").score, password.strength(\"correct horse battery staple 9!\").score)",
+    "example": "import password from \"fogu:password\"\nconst h = password.hash(\"hunter2\")\nprint(h.starts_with(\"$argon2id$v=19$m=19456,t=2,p=1$\"), password.verify(\"hunter2\", h), password.verify(\"hunter3\", h))\nconst b = password.hash(\"hunter2\", { algorithm: \"bcrypt\", cost: 10 })\nprint(password.info(b), password.needsRehash(b))\nconst secret = { pepper: \"kept outside the database\" }\nconst p = password.hash(\"hunter2\", { algorithm: \"scrypt\", n: 16384, pepper: secret.pepper })\nprint(password.verify(\"hunter2\", p, secret), password.verify(\"hunter2\", p))\nconst _, err = password.verify(\"hunter2\", \"not a hash\")\nprint(err)\nprint(len(password.generate()), len(password.generate(24, { symbols: false })), password.passphrase(4).split(\"-\").len())\nprint(password.strength(\"password\").score, password.strength(\"correct horse battery staple 9!\").score)",
     "output": "true true false\n{algorithm: bcrypt, cost: 10, version: 2b} true\ntrue false\nerror: password.verify: not a valid password hash (password hash string missing field)\n16 24 4\n0 4",
     "outputTitle": "output"
    }
@@ -1807,7 +1807,7 @@ export const REFERENCE: Record<string, RefData> = {
       "The same, from/to a file."
      ]
     ],
-    "example": "import json5 from \"fogu:json5\"\nconst cfg = json5.parse(\"{\\n  // the server\\n  host: 'localhost',\\n  port: 0x1F90,\\n  tags: ['web', 'api',],\\n}\")?\nprint(cfg.host, cfg.port, cfg.tags)\nprint(json5.stringify({ name: \"fogu\", \"dash-key\": 1, ratio: 0.5 }))\nconst [_, err] = json5.parse(\"{ a: 1,\\n  b: }\")\nprint(err.message)",
+    "example": "import json5 from \"fogu:json5\"\nconst cfg = json5.parse(\"{\\n  // the server\\n  host: 'localhost',\\n  port: 0x1F90,\\n  tags: ['web', 'api',],\\n}\")?\nprint(cfg.host, cfg.port, cfg.tags)\nprint(json5.stringify({ name: \"fogu\", \"dash-key\": 1, ratio: 0.5 }))\nconst _, err = json5.parse(\"{ a: 1,\\n  b: }\")\nprint(err.message)",
     "output": "localhost 8080 [web, api]\n{\"dash-key\":1,name:\"fogu\",ratio:0.5}\njson5.parse: line 2:6: unexpected character '}'",
     "outputTitle": "output"
    }
@@ -1858,7 +1858,7 @@ export const REFERENCE: Record<string, RefData> = {
       "<code>[meta, body]</code>; <code>meta</code> is <code>{}</code> without front matter. Invalid YAML/TOML is an error value."
      ]
     ],
-    "example": "import markdown from \"fogu:markdown\"\nconst src = \"---\\ntitle: Notes\\n---\\n# Intro\\n\\nSome *text* and a [link](https://fogu.dev).\\n\\n## Tasks\\n\\n- [x] parse\\n- [ ] render\\n\"\nconst [meta, body] = markdown.frontmatter(src)?\nprint(meta.title)\nprint(markdown.toHtml(body, { headingIds: true }))\nprint(markdown.toc(src))\nprint(markdown.toText(src))\nprint(markdown.parse(\"Hi **there**\")[0])",
+    "example": "import markdown from \"fogu:markdown\"\nconst src = \"---\\ntitle: Notes\\n---\\n# Intro\\n\\nSome *text* and a [link](https://fogu.dev).\\n\\n## Tasks\\n\\n- [x] parse\\n- [ ] render\\n\"\nconst meta, body = markdown.frontmatter(src)?\nprint(meta.title)\nprint(markdown.toHtml(body, { headingIds: true }))\nprint(markdown.toc(src))\nprint(markdown.toText(src))\nprint(markdown.parse(\"Hi **there**\")[0])",
     "output": "Notes\n<h1 id=\"intro\">Intro</h1>\n<p>Some <em>text</em> and a <a href=\"https://fogu.dev\">link</a>.</p>\n<h2 id=\"tasks\">Tasks</h2>\n<ul>\n<li><input disabled=\"\" type=\"checkbox\" checked=\"\"/>\nparse</li>\n<li><input disabled=\"\" type=\"checkbox\"/>\nrender</li>\n</ul>\n\n- [Intro](#intro)\n  - [Tasks](#tasks)\nIntro\n\nSome text and a link.\n\nTasks\n\n- [x] parse\n- [ ] render\n{children: [{text: Hi , type: text}, {children: [{text: there, type: text}], type: strong}], type: paragraph}",
     "outputTitle": "output"
    }
@@ -1950,7 +1950,7 @@ export const REFERENCE: Record<string, RefData> = {
       "<code>inTransaction</code>: whether the calling task has one open."
      ]
     ],
-    "example": "import sql from \"fogu:sql\"\nconst db = sql.open(\"sqlite::memory:\")?\ndb.exec(\"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INT)\")?\nconst n = db.run(\"INSERT INTO users (name, age) VALUES (?, ?)\", [\"Ana\", 30])?\ndb.run(\"INSERT INTO users (name, age) VALUES (?, ?)\", [\"Bob\", 25])?\nprint(\"inserted:\", n)\nprint(db.query(\"SELECT * FROM users WHERE age > ? ORDER BY name\", [20])?)\nprint(db.one(\"SELECT COUNT(*) AS n FROM users\")?.n, db.driver)\nconst [_, err] = db.query(\"SELECT * FROM nope\")\nprint(err != nil)",
+    "example": "import sql from \"fogu:sql\"\nconst db = sql.open(\"sqlite::memory:\")?\ndb.exec(\"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INT)\")?\nconst n = db.run(\"INSERT INTO users (name, age) VALUES (?, ?)\", [\"Ana\", 30])?\ndb.run(\"INSERT INTO users (name, age) VALUES (?, ?)\", [\"Bob\", 25])?\nprint(\"inserted:\", n)\nprint(db.query(\"SELECT * FROM users WHERE age > ? ORDER BY name\", [20])?)\nprint(db.one(\"SELECT COUNT(*) AS n FROM users\")?.n, db.driver)\nconst _, err = db.query(\"SELECT * FROM nope\")\nprint(err != nil)",
     "output": "inserted: 1\n[{age: 30, id: 1, name: Ana}, {age: 25, id: 2, name: Bob}]\n2 sqlite\ntrue",
     "outputTitle": "output"
    }
@@ -2104,7 +2104,7 @@ export const REFERENCE: Record<string, RefData> = {
       ""
      ]
     ],
-    "example": "import surrealkv from \"fogu:surrealkv\"\nconst db = surrealkv.open(\"shop.db\", { versions: true })?\ndb.set(\"user:1\", { name: \"Ana\" })?\ndb.set(\"user:2\", { name: \"Bia\" })?\nprint(db.scan({ prefix: \"user:\" }))\ndb.set(\"price\", 10, { at: 1000 })?\ndb.set(\"price\", 12, { at: 2000 })?\nprint(db.getAt(\"price\", 1500), db.get(\"price\"), db.history(\"price\").len())\n\nconst t1 = db.begin()\nconst t2 = db.begin()\nt1.set(\"stock\", 5)\nt2.set(\"stock\", 7)\nt1.commit()?\nconst [_, err] = t2.commit()\nprint(err != nil, db.get(\"stock\"))\ndb.close()",
+    "example": "import surrealkv from \"fogu:surrealkv\"\nconst db = surrealkv.open(\"shop.db\", { versions: true })?\ndb.set(\"user:1\", { name: \"Ana\" })?\ndb.set(\"user:2\", { name: \"Bia\" })?\nprint(db.scan({ prefix: \"user:\" }))\ndb.set(\"price\", 10, { at: 1000 })?\ndb.set(\"price\", 12, { at: 2000 })?\nprint(db.getAt(\"price\", 1500), db.get(\"price\"), db.history(\"price\").len())\n\nconst t1 = db.begin()\nconst t2 = db.begin()\nt1.set(\"stock\", 5)\nt2.set(\"stock\", 7)\nt1.commit()?\nconst _, err = t2.commit()\nprint(err != nil, db.get(\"stock\"))\ndb.close()",
     "output": "[{key: user:1, value: {name: Ana}}, {key: user:2, value: {name: Bia}}]\n10 12 2\ntrue 5",
     "outputTitle": "output"
    }
@@ -2507,7 +2507,7 @@ export const REFERENCE: Record<string, RefData> = {
    },
    {
     "title": "client.fg",
-    "example": "import http from \"fogu:http\"\nconst r = http.get(\"http://127.0.0.1:8080/hello\")?\nprint(r.status, r.headers[\"content-type\"], r.json())\nprint(http.get(\"http://127.0.0.1:8080/nope\")?.status)\nconst [_, err] = http.get(\"http://127.0.0.1:1/\")\nprint(err != nil)",
+    "example": "import http from \"fogu:http\"\nconst r = http.get(\"http://127.0.0.1:8080/hello\")?\nprint(r.status, r.headers[\"content-type\"], r.json())\nprint(http.get(\"http://127.0.0.1:8080/nope\")?.status)\nconst _, err = http.get(\"http://127.0.0.1:1/\")\nprint(err != nil)",
     "output": "200 application/json {hello: world, method: GET}\n404\ntrue",
     "outputTitle": "output"
    },
@@ -2833,7 +2833,7 @@ export const REFERENCE: Record<string, RefData> = {
       "For <code>fogu:web</code>: <code>Authorization: Bearer</code> → <code>ctx.user</code>, otherwise 401. Any <code>key</code> <code>verify</code> takes; with <code>jwt.jwks</code> the request waits for the keys without holding up the server."
      ]
     ],
-    "example": "import jwt from \"fogu:jwt\"\nconst token = jwt.sign({ sub: \"42\", role: \"admin\" }, \"s3cret\", { expiresIn: 1h, issuer: \"fogu\" })\nconst claims = jwt.verify(token, \"s3cret\", { issuer: \"fogu\" })?\nprint(claims.sub, claims.role, claims.exp - claims.iat)\nprint(jwt.decode(token)?.header)\nconst [_, e1] = jwt.verify(token, \"wrong\")\nconst [_, e2] = jwt.verify(jwt.sign({ a: 1 }, \"s3cret\", { expiresIn: -10 }), \"s3cret\")\nprint(e1, e2)",
+    "example": "import jwt from \"fogu:jwt\"\nconst token = jwt.sign({ sub: \"42\", role: \"admin\" }, \"s3cret\", { expiresIn: 1h, issuer: \"fogu\" })\nconst claims = jwt.verify(token, \"s3cret\", { issuer: \"fogu\" })?\nprint(claims.sub, claims.role, claims.exp - claims.iat)\nprint(jwt.decode(token)?.header)\nconst _, e1 = jwt.verify(token, \"wrong\")\nconst _, e2 = jwt.verify(jwt.sign({ a: 1 }, \"s3cret\", { expiresIn: -10 }), \"s3cret\")\nprint(e1, e2)",
     "output": "42 admin 3600\n{alg: HS256, typ: JWT}\nerror: jwt: invalid signature error: jwt: token expired",
     "outputTitle": "output"
    },
@@ -3388,7 +3388,7 @@ export const REFERENCE: Record<string, RefData> = {
       "<code>subject commonName issuer names serial notBefore notAfter daysLeft expired selfSigned ca signature keyType keyBits sha256</code>."
      ]
     ],
-    "example": "import tls from \"fogu:tls\"\nconst pair = tls.selfSigned([\"localhost\", \"127.0.0.1\"])?\nconst server = tls.listen(\"127.0.0.1:0\", { cert: pair.cert, key: pair.key })?\nfg fn() {\n    for conn in server {\n        conn.writeLine(\"hello \" + conn.readLine()?)?\n        conn.close()\n    }\n}()\nconst c = tls.connect(server.addr, { ca: pair.cert, serverName: \"localhost\" })?\nc.writeLine(\"tls\")?\nprint(c.readLine()?, c.protocol, c.peerCert.commonName)\nc.close()\nconst [_, err] = tls.connect(server.addr)       // the system roots do not trust it\nprint(typeof(err))",
+    "example": "import tls from \"fogu:tls\"\nconst pair = tls.selfSigned([\"localhost\", \"127.0.0.1\"])?\nconst server = tls.listen(\"127.0.0.1:0\", { cert: pair.cert, key: pair.key })?\nfg fn() {\n    for conn in server {\n        conn.writeLine(\"hello \" + conn.readLine()?)?\n        conn.close()\n    }\n}()\nconst c = tls.connect(server.addr, { ca: pair.cert, serverName: \"localhost\" })?\nc.writeLine(\"tls\")?\nprint(c.readLine()?, c.protocol, c.peerCert.commonName)\nc.close()\nconst _, err = tls.connect(server.addr)       // the system roots do not trust it\nprint(typeof(err))",
     "output": "hello tls TLSv1.3 localhost\nerror",
     "outputTitle": "output"
    }
@@ -3440,18 +3440,18 @@ export const REFERENCE: Record<string, RefData> = {
   "group": "Messaging & events",
   "title": "fogu:cron",
   "import": "import cron from \"fogu:cron\"",
-  "intro": "Jobs run when the program calls <code>cron.tick()</code> (typically in its main loop).",
+  "intro": "Jobs run when the program calls <code>cron.tick()</code> (typically in its main loop). <code>tick()</code> runs the jobs that are due one after the other and returns when they have ended: two runs of a job never overlap, and a job slower than its interval skips the runs it missed instead of queuing them. A <code>tick()</code> with nothing due costs one comparison, whatever the number of jobs.",
   "blocks": [
    {
     "api": [
      [
       "cron.every(interval, fn)",
-      "nil",
-      "A job every <code>interval</code> (duration, ms or a str like <code>\"2s\"</code>; at least 1 ms)."
+      "CronJob",
+      "A job every <code>interval</code> (duration, ms or a str like <code>\"2s\"</code>; at least 1 ms). Returns the job (below)."
      ],
      [
       "cron.schedule(expression, fn)",
-      "nil",
+      "CronJob",
       "5-field cron expression (<code>\"*/5 * * * *\"</code>), evaluated in <b>UTC</b>: each field is a list of <code>*</code>, <code>n</code> or <code>a-b</code>, each with an optional <code>/step</code>; month and weekday names (<code>JAN</code>, <code>MON-FRI</code>); weekday 7 is Sunday; the macros <code>@yearly @monthly @weekly @daily @hourly</code>. When both day of month and day of week are restricted, a day matches either (as in Vixie cron). An invalid expression, one that never matches a date (<code>0 0 31 2 *</code>) or <code>L W # ?</code> stops the program."
      ],
      [
@@ -3468,10 +3468,45 @@ export const REFERENCE: Record<string, RefData> = {
       "cron.clear()",
       "nil",
       "Removes every job."
+     ],
+     [
+      "cron.stop()",
+      "nil",
+      "Suspends every job: <code>tick()</code> runs nothing until <code>cron.start()</code>. The jobs stay registered."
+     ],
+     [
+      "cron.start()",
+      "nil",
+      "Resumes after <code>stop()</code>. The runs missed meanwhile are not made up: each job waits its interval (or its next date) from now."
+     ],
+     [
+      "cron.restart()",
+      "nil",
+      "Resumes, and every running job starts its wait over from now."
+     ],
+     [
+      "cron.reset()",
+      "nil",
+      "Every job as if it had just been registered: running (also those stopped one by one), its wait starting now, <code>runs</code> back to 0."
+     ],
+     [
+      "cron.running()",
+      "bool",
+      "False between <code>cron.stop()</code> and <code>cron.start()</code>."
+     ],
+     [
+      "job.stop() · job.start() · job.restart() · job.reset()",
+      "nil",
+      "The same for one job: <code>stop</code> keeps it registered without running it; <code>start</code> runs it again, waiting from now (a job that is running keeps its cadence); <code>restart</code> starts its wait over from now; <code>reset</code> also puts <code>runs</code> back to 0. On a removed job they stop the program."
+     ],
+     [
+      "job.remove()",
+      "bool",
+      "Removes the job; false when it was removed already. Fields: <code>job.name</code>, <code>job.running</code> (false while it or the scheduler is stopped), <code>job.runs</code> (how many times it ran), <code>job.removed</code>."
      ]
     ],
-    "example": "import cron from \"fogu:cron\"\nimport time from \"fogu:time\"\nlet beats = 0\ncron.every(10ms, () => { beats = beats + 1 })\ncron.schedule(\"0 3 * * *\", () => print(\"nightly backup\"))\nfor i in 0..6 {\n    cron.tick()\n    time.delay(10ms)\n}\nprint(beats >= 3, cron.list())",
-    "output": "true [every(10ms), schedule(0 3 * * *)]",
+    "example": "import cron from \"fogu:cron\"\nimport time from \"fogu:time\"\nlet beats = 0\ncron.every(10ms, () => { beats = beats + 1 })\ncron.schedule(\"0 3 * * *\", () => print(\"nightly backup\"))\nfor i in 0..6 {\n    cron.tick()\n    time.delay(10ms)\n}\nprint(beats >= 3, cron.list())\n\nconst job = cron.every(10ms, () => { beats = beats + 100 })\njob.stop()                               // registered, but it does not run\ntime.delay(15ms)\ncron.tick()\nprint(beats < 100, job.running, job.runs)\njob.start()                              // waits its interval from now\ntime.delay(15ms)\ncron.tick()\nprint(beats >= 100, job.runs)\ncron.stop()                              // every job\nprint(cron.running(), job.running)\ncron.clear()",
+    "output": "true [every(10ms), schedule(0 3 * * *)]\ntrue false 0\ntrue 1\nfalse false",
     "outputTitle": "output"
    }
   ]
@@ -3780,7 +3815,7 @@ export const REFERENCE: Record<string, RefData> = {
       "Nodes link to the <code>peers</code> they are given (one side is enough) and authenticate with <code>secret</code> (default: the token). Channel messages and publications reach every node; <code>call</code> goes to the node that registered the method; KV writes made while the nodes are linked are copied to every node (last write wins; <code>incr</code> is atomic per node; there is no catch-up of older keys)."
      ]
     ],
-    "example": "import broker from \"fogu:broker\"\nconst b = broker.start(\"127.0.0.1:0\", { token: \"root1\", node: \"n1\" })?\nconst c = b.client()\nc.kv.set(\"visits\", 10)?\nprint(c.kv.incr(\"visits\")?)\nconst room = c.channel(\"chat\")\nconst svc = room.act(\"add\")?\nfg fn() {\n    while true {\n        const [r, err] = svc.next()\n        if err != nil { break }          // the broker closed\n        r.reply(r.params.a + r.params.b)\n    }\n}()\nprint(room.call(\"add\", { a: 1, b: 2 })?)\nconst sub = room.sub(\"news\")?\nroom.pub(\"news\", { id: 1 })?\nprint(sub.next(1s))\n\n// a second node: RPC, publications and KV writes cross the link\nconst n2 = broker.start(\"127.0.0.1:0\", { token: \"root1\", node: \"n2\", peers: [b.address] })?\nFogu.sleep(300ms)\nconst c2 = n2.client()\nc.kv.set(\"shared\", \"from n1\")?          // written while the nodes are linked\nFogu.sleep(100ms)\nprint(c2.channel(\"chat\").call(\"add\", { a: 20, b: 22 })?, c2.kv.get(\"shared\")?)\nprint(n2.stats().remoteActions)\nn2.close()\nb.close()",
+    "example": "import broker from \"fogu:broker\"\nconst b = broker.start(\"127.0.0.1:0\", { token: \"root1\", node: \"n1\" })?\nconst c = b.client()\nc.kv.set(\"visits\", 10)?\nprint(c.kv.incr(\"visits\")?)\nconst room = c.channel(\"chat\")\nconst svc = room.act(\"add\")?\nfg fn() {\n    while true {\n        const r, err = svc.next()\n        if err != nil { break }          // the broker closed\n        r.reply(r.params.a + r.params.b)\n    }\n}()\nprint(room.call(\"add\", { a: 1, b: 2 })?)\nconst sub = room.sub(\"news\")?\nroom.pub(\"news\", { id: 1 })?\nprint(sub.next(1s))\n\n// a second node: RPC, publications and KV writes cross the link\nconst n2 = broker.start(\"127.0.0.1:0\", { token: \"root1\", node: \"n2\", peers: [b.address] })?\nFogu.sleep(300ms)\nconst c2 = n2.client()\nc.kv.set(\"shared\", \"from n1\")?          // written while the nodes are linked\nFogu.sleep(100ms)\nprint(c2.channel(\"chat\").call(\"add\", { a: 20, b: 22 })?, c2.kv.get(\"shared\")?)\nprint(n2.stats().remoteActions)\nn2.close()\nb.close()",
     "output": "11\n3\n{data: {id: 1}, topic: chat/news}\n42 from n1\n[chat/add]",
     "outputTitle": "output"
    }
@@ -4173,7 +4208,7 @@ export const REFERENCE: Record<string, RefData> = {
       "<code>content</code>: str or list of bytes; <code>cid</code> makes it inline (<code>&lt;img src=\"cid:logo\"&gt;</code>)."
      ]
     ],
-    "example": "import mail from \"fogu:mail\"\nconst mailer = mail.connect({ provider: \"console\", from: \"Shop <shop@example.com>\" })?\nconst r = mailer.send({\n    to: [\"ana@example.com\", { name: \"Bob\", email: \"bob@example.com\" }],\n    subject: \"Your order\",\n    text: \"Thanks for buying!\",\n    attachments: [{ filename: \"invoice.csv\", content: \"item,price\\nbook,10\\n\" }],\n})?\nprint(r)\nconst gmail = mail.connect({ provider: \"gmail\", user: \"me@gmail.com\", password: \"app-password\" })?\nprint(gmail.host, gmail.port, gmail.secure)\nconst [_, err] = mailer.send({ to: \"not-an-address\", subject: \"x\", text: \"x\" })\nprint(err)",
+    "example": "import mail from \"fogu:mail\"\nconst mailer = mail.connect({ provider: \"console\", from: \"Shop <shop@example.com>\" })?\nconst r = mailer.send({\n    to: [\"ana@example.com\", { name: \"Bob\", email: \"bob@example.com\" }],\n    subject: \"Your order\",\n    text: \"Thanks for buying!\",\n    attachments: [{ filename: \"invoice.csv\", content: \"item,price\\nbook,10\\n\" }],\n})?\nprint(r)\nconst gmail = mail.connect({ provider: \"gmail\", user: \"me@gmail.com\", password: \"app-password\" })?\nprint(gmail.host, gmail.port, gmail.secure)\nconst _, err = mailer.send({ to: \"not-an-address\", subject: \"x\", text: \"x\" })\nprint(err)",
     "output": "--- mail ---\nFrom: Shop <shop@example.com>\nTo: ana@example.com, Bob <bob@example.com>\nSubject: Your order\nAttachment: invoice.csv (text/csv, 19 bytes)\n\nThanks for buying!\n---\n{id: console-1, provider: console}\nsmtp.gmail.com 587 starttls\nerror: mail: invalid address 'not-an-address' in 'to'",
     "outputTitle": "output"
    }
@@ -4385,7 +4420,7 @@ export const REFERENCE: Record<string, RefData> = {
       ""
      ]
     ],
-    "example": "import ssh from \"fogu:ssh\"\nimport fs from \"fogu:fs\"\nconst s = ssh.connect(\"deploy@server.example.com:22\", { key: \"~/.ssh/id_ed25519\" })?\nprint(s.run(\"uname -s\")?.stdout.trim())\ns.upload(\"dist/app\", \"/srv/app\")?\nconst db = s.forward(0, \"127.0.0.1\", 5432)?          // the server's PostgreSQL, locally\nprint(\"postgres://app@127.0.0.1:\" + str(db.localPort) + \"/app\")\ndb.close()\nconst [_, busy] = s.forward(8080, \"127.0.0.1\", 80, { bind: \"127.0.0.1\" })\nprint(busy)                                          // 8080 is taken on this machine\nconst r = s.reverse(0, \"127.0.0.1\", 3000)?                 // the server picks the port\nprint(\"server port\", r.port, \"pid\", r.pid())\nr.close()\nconst www = s.mount(\"/var/www\", \"./www\", { readonly: true })?   // a local folder backed by the server\nprint(fs.list(\"./www\")?)\nwww.unmount()?\ns.close()",
+    "example": "import ssh from \"fogu:ssh\"\nimport fs from \"fogu:fs\"\nconst s = ssh.connect(\"deploy@server.example.com:22\", { key: \"~/.ssh/id_ed25519\" })?\nprint(s.run(\"uname -s\")?.stdout.trim())\ns.upload(\"dist/app\", \"/srv/app\")?\nconst db = s.forward(0, \"127.0.0.1\", 5432)?          // the server's PostgreSQL, locally\nprint(\"postgres://app@127.0.0.1:\" + str(db.localPort) + \"/app\")\ndb.close()\nconst _, busy = s.forward(8080, \"127.0.0.1\", 80, { bind: \"127.0.0.1\" })\nprint(busy)                                          // 8080 is taken on this machine\nconst r = s.reverse(0, \"127.0.0.1\", 3000)?                 // the server picks the port\nprint(\"server port\", r.port, \"pid\", r.pid())\nr.close()\nconst www = s.mount(\"/var/www\", \"./www\", { readonly: true })?   // a local folder backed by the server\nprint(fs.list(\"./www\")?)\nwww.unmount()?\ns.close()",
     "output": "Linux\npostgres://app@127.0.0.1:53110/app\nssh.forward: local port 8080 (127.0.0.1) is already in use\nserver port 41873 pid 23116\n[index.html, static]",
     "outputTitle": "output (with an SSH server)"
    },
@@ -4441,7 +4476,7 @@ export const REFERENCE: Record<string, RefData> = {
       "<code>which</code>: the full path or nil; on Windows with the <code>PATHEXT</code> extension (<code>C:/Program Files/nodejs/npm.cmd</code>)."
      ]
     ],
-    "example": "import shell from \"fogu:shell\"\nshell.run(\"mkdir -p data && echo banana > data/fruits.txt && echo apple >> data/fruits.txt\")?\nprint(shell.text(\"cat data/fruits.txt | sort | head -n 1\")?)\nprint(shell.lines(\"ls data\")?, shell.text(\"cat data/*.txt | wc -l\")?)\nconst name = \"file with spaces.txt\"\nshell.run(`echo ok > data/${shell.quote(name)}`)?\nprint(shell.text(\"echo \\\"$WHO has $(cat data/fruits.txt | wc -l) fruits\\\"\", { env: { WHO: \"Ana\" } })?)\nconst r = shell.run(\"grep kiwi data/fruits.txt || echo 'no kiwi'\")?\nprint(r.ok, r.stdout.trim())\nconst [_, err] = shell.text(\"cat missing.txt\")\nprint(err)",
+    "example": "import shell from \"fogu:shell\"\nshell.run(\"mkdir -p data && echo banana > data/fruits.txt && echo apple >> data/fruits.txt\")?\nprint(shell.text(\"cat data/fruits.txt | sort | head -n 1\")?)\nprint(shell.lines(\"ls data\")?, shell.text(\"cat data/*.txt | wc -l\")?)\nconst name = \"file with spaces.txt\"\nshell.run(`echo ok > data/${shell.quote(name)}`)?\nprint(shell.text(\"echo \\\"$WHO has $(cat data/fruits.txt | wc -l) fruits\\\"\", { env: { WHO: \"Ana\" } })?)\nconst r = shell.run(\"grep kiwi data/fruits.txt || echo 'no kiwi'\")?\nprint(r.ok, r.stdout.trim())\nconst _, err = shell.text(\"cat missing.txt\")\nprint(err)",
     "output": "apple\n[fruits.txt] 2\nAna has 2 fruits\ntrue no kiwi\nerror: shell.text: exit code 1: cat: missing.txt: No such file or directory",
     "outputTitle": "output"
    }
@@ -4723,7 +4758,7 @@ export const REFERENCE: Record<string, RefData> = {
       "A context runs one script at a time (concurrent runs wait); its lock is a real <code>sync.Mutex</code> the program can hold. A run may nest in its own context."
      ]
     ],
-    "example": "import vm from \"fogu:vm\"\nprint(vm.runInNewContext(\"x * 2 + y\", { x: 20, y: 2 })?)\nconst ctx = vm.createContext({ count: 0 })\nvm.runInContext(\"count += 1; let msg = `count is ${count}`\", ctx)?\nprint(ctx.sandbox.count, ctx.msg)\nconst square = vm.Script(\"n * n\")?\nprint([1, 2, 3].map((n) => square.runInNewContext({ n: n })?))\nconst add = vm.compileFunction(\"return a + b\", [\"a\", \"b\"])?\nprint(add(2, 3))\nconst [v, err] = vm.runInNewContext(\"while true {}\", nil, { timeout: 50ms })\nprint(err)\nprint(vm.runInNewContext(\"1 +\", nil, \"bad.fg\"))",
+    "example": "import vm from \"fogu:vm\"\nprint(vm.runInNewContext(\"x * 2 + y\", { x: 20, y: 2 })?)\nconst ctx = vm.createContext({ count: 0 })\nvm.runInContext(\"count += 1; let msg = `count is ${count}`\", ctx)?\nprint(ctx.sandbox.count, ctx.msg)\nconst square = vm.Script(\"n * n\")?\nprint([1, 2, 3].map((n) => square.runInNewContext({ n: n })?))\nconst add = vm.compileFunction(\"return a + b\", [\"a\", \"b\"])?\nprint(add(2, 3))\nconst v, err = vm.runInNewContext(\"while true {}\", nil, { timeout: 50ms })\nprint(err)\nprint(vm.runInNewContext(\"1 +\", nil, \"bad.fg\"))",
     "output": "42\n1 count is 1\n[1, 4, 9]\n5\nerror: <vm>:1: runtime error: script execution timed out after 50ms\nerror: bad.fg: line 1:4: syntax error: unexpected expression: Eof",
     "outputTitle": "output"
    },
@@ -4737,7 +4772,7 @@ export const REFERENCE: Record<string, RefData> = {
     "h3": "A complete example: plugins, in both directions",
     "text": "The host gives each plugin an API — functions it may call, a store kept between runs, a channel to send messages back — through the sandbox of its context. A plugin registers hooks the host calls, calls the host back, and defines functions the host reads from the context (<code>ctx.report</code>). Each hook runs with its own deadline: a plugin that fails or loops is stopped and reported alone, the others go on.",
     "title": "plugins.fg",
-    "example": "// Plugins in fogu:vm, both ways: the host gives each plugin an API (functions,\n// a store, a channel); a plugin registers hooks the host calls, calls the host\n// back, and answers messages. A plugin that fails or loops is stopped alone.\nimport vm from \"fogu:vm\"\nimport time from \"fogu:time\"\n\n// ---------- the host's side ----------\nconst hooks = {}                 // event → [ { plugin, fn } ]\nconst logs = []\nconst inbox = chan(16)           // plugins → host messages\n\n// the API one plugin sees: what it may call on the host\nfn apiFor(name) {\n    return {\n        plugin: name,\n        log: (msg) => logs.push(`[${name}] ${msg}`),\n        on: (event, f) => {                       // a plugin registers a hook\n            if !hooks.has(event) { hooks[event] = [] }\n            hooks[event].push({ plugin: name, fn: f })\n        },\n        send: (msg) => { inbox <- { from: name, msg: msg } },\n        store: {},                                // its own state, kept between runs\n    }\n}\n\n// fire an event: call every hook, each bounded by a deadline, each failure apart\nfn emit(event, data) {\n    const out = []\n    for h in hooks[event] ?? [] {\n        const [r, err] = vm.runInNewContext(\"hook(data)\", { hook: h.fn, data: data }, { timeout: 50ms, filename: h.plugin })\n        if err != nil {\n            out.push(`${h.plugin}: failed (${err.message})`)\n        } else {\n            out.push(`${h.plugin}: ${r}`)\n        }\n    }\n    return out\n}\n\n// ---------- the plugins: code the host did not write ----------\nconst sources = {\n    greeter: `\n        log(\"loaded\")\n        on(\"user.created\", (u) => {\n            send(\"welcome mail for \" + u.name)\n            return \"hello, \" + u.name\n        })`,\n    counter: `\n        store.count = 0\n        on(\"user.created\", (u) => {\n            store.count += 1\n            return \"users so far: \" + str(store.count)\n        })\n        // a function the host can call directly\n        fn report() { return { plugin: plugin, users: store.count } }`,\n    broken: `\n        on(\"user.created\", (u) => u.missing.field)   // a bug: fails, alone\n        on(\"tick\", (n) => { while true {} })         // a loop: stopped by the timeout`,\n}\n\nconst contexts = {}\nfor name, code in sources {\n    const ctx = vm.createContext(apiFor(name))\n    const [_, err] = vm.runInContext(code, ctx, { filename: name + \".fg\", timeout: 100ms })\n    if err != nil { print(\"could not load\", name, err.message) }\n    contexts[name] = ctx\n}\n\n// host → plugins: events\nfor line in emit(\"user.created\", { name: \"Ana\" }) { print(line) }\nfor line in emit(\"user.created\", { name: \"Rui\" }) { print(line) }\nfor line in emit(\"tick\", 1) { print(line) }\n\n// host → plugin: call a function the plugin defined, and read its state\nconst report = contexts.counter.report\nprint(\"report:\", report())\nprint(\"counter store:\", contexts.counter.sandbox.store)\n\n// plugins → host: the messages they sent, through the channel\nwhile len(inbox) > 0 {\n    const m = <-inbox\n    print(\"inbox:\", m.from, \"->\", m.msg)\n}\nprint(logs)\n\n// a plugin compiled once and run concurrently, each run in its own task\nconst scorer = vm.Script(\"score(x) * weight\")?\nconst tasks = [1, 2, 3].map((x) => scorer.spawn({ x: x, weight: 10, score: (v) => v * v }))\nprint(\"scores:\", vm.all(tasks)?)",
+    "example": "// Plugins in fogu:vm, both ways: the host gives each plugin an API (functions,\n// a store, a channel); a plugin registers hooks the host calls, calls the host\n// back, and answers messages. A plugin that fails or loops is stopped alone.\nimport vm from \"fogu:vm\"\nimport time from \"fogu:time\"\n\n// ---------- the host's side ----------\nconst hooks = {}                 // event → [ { plugin, fn } ]\nconst logs = []\nconst inbox = chan(16)           // plugins → host messages\n\n// the API one plugin sees: what it may call on the host\nfn apiFor(name) {\n    return {\n        plugin: name,\n        log: (msg) => logs.push(`[${name}] ${msg}`),\n        on: (event, f) => {                       // a plugin registers a hook\n            if !hooks.has(event) { hooks[event] = [] }\n            hooks[event].push({ plugin: name, fn: f })\n        },\n        send: (msg) => { inbox <- { from: name, msg: msg } },\n        store: {},                                // its own state, kept between runs\n    }\n}\n\n// fire an event: call every hook, each bounded by a deadline, each failure apart\nfn emit(event, data) {\n    const out = []\n    for h in hooks[event] ?? [] {\n        const r, err = vm.runInNewContext(\"hook(data)\", { hook: h.fn, data: data }, { timeout: 50ms, filename: h.plugin })\n        if err != nil {\n            out.push(`${h.plugin}: failed (${err.message})`)\n        } else {\n            out.push(`${h.plugin}: ${r}`)\n        }\n    }\n    return out\n}\n\n// ---------- the plugins: code the host did not write ----------\nconst sources = {\n    greeter: `\n        log(\"loaded\")\n        on(\"user.created\", (u) => {\n            send(\"welcome mail for \" + u.name)\n            return \"hello, \" + u.name\n        })`,\n    counter: `\n        store.count = 0\n        on(\"user.created\", (u) => {\n            store.count += 1\n            return \"users so far: \" + str(store.count)\n        })\n        // a function the host can call directly\n        fn report() { return { plugin: plugin, users: store.count } }`,\n    broken: `\n        on(\"user.created\", (u) => u.missing.field)   // a bug: fails, alone\n        on(\"tick\", (n) => { while true {} })         // a loop: stopped by the timeout`,\n}\n\nconst contexts = {}\nfor name, code in sources {\n    const ctx = vm.createContext(apiFor(name))\n    const _, err = vm.runInContext(code, ctx, { filename: name + \".fg\", timeout: 100ms })\n    if err != nil { print(\"could not load\", name, err.message) }\n    contexts[name] = ctx\n}\n\n// host → plugins: events\nfor line in emit(\"user.created\", { name: \"Ana\" }) { print(line) }\nfor line in emit(\"user.created\", { name: \"Rui\" }) { print(line) }\nfor line in emit(\"tick\", 1) { print(line) }\n\n// host → plugin: call a function the plugin defined, and read its state\nconst report = contexts.counter.report\nprint(\"report:\", report())\nprint(\"counter store:\", contexts.counter.sandbox.store)\n\n// plugins → host: the messages they sent, through the channel\nwhile len(inbox) > 0 {\n    const m = <-inbox\n    print(\"inbox:\", m.from, \"->\", m.msg)\n}\nprint(logs)\n\n// a plugin compiled once and run concurrently, each run in its own task\nconst scorer = vm.Script(\"score(x) * weight\")?\nconst tasks = [1, 2, 3].map((x) => scorer.spawn({ x: x, weight: 10, score: (v) => v * v }))\nprint(\"scores:\", vm.all(tasks)?)",
     "output": "broken: failed (broken.fg:2: runtime error: access '.field' not applicable to 'nil')\ncounter: users so far: 1\ngreeter: hello, Ana\nbroken: failed (broken.fg:2: runtime error: access '.field' not applicable to 'nil')\ncounter: users so far: 2\ngreeter: hello, Rui\nbroken: failed (broken.fg:3: runtime error: script execution timed out after 50ms)\nreport: {plugin: counter, users: 2}\ncounter store: {count: 2}\ninbox: greeter -> welcome mail for Ana\ninbox: greeter -> welcome mail for Rui\n[[greeter] loaded]\nscores: [10, 40, 90]",
     "outputTitle": "output"
    }
@@ -4915,7 +4950,7 @@ export const REFERENCE: Record<string, RefData> = {
       "<code>render(name, data)</code>, <code>renderString(source, data)</code>, <code>has(name)</code>; <code>extends</code>/<code>include</code>/<code>import</code> load from the folder; autoescape by extension (an inline <code>renderString</code> template counts as <code>.html</code>)."
      ]
     ],
-    "example": "import html from \"fogu:html\"\nconst page = html.render(\"<h1>{{ title }}</h1>{% for p in items %}<li>{{ loop.index }}. {{ p.name | upper }}</li>{% endfor %}\", {\n    title: \"Tom & Jerry\",\n    items: [{ name: \"café\" }, { name: \"pão\" }],\n})?\nprint(page)\nconst [_, err] = html.render(\"{% if %}\", {})\nprint(err)",
+    "example": "import html from \"fogu:html\"\nconst page = html.render(\"<h1>{{ title }}</h1>{% for p in items %}<li>{{ loop.index }}. {{ p.name | upper }}</li>{% endfor %}\", {\n    title: \"Tom & Jerry\",\n    items: [{ name: \"café\" }, { name: \"pão\" }],\n})?\nprint(page)\nconst _, err = html.render(\"{% if %}\", {})\nprint(err)",
     "output": "<h1>Tom &amp; Jerry</h1><li>1. CAFÉ</li><li>2. PÃO</li>\nerror: html.render: syntax error: unexpected end of block (in <string>:1)",
     "outputTitle": "output"
    },
@@ -5501,7 +5536,7 @@ export const REFERENCE: Record<string, RefData> = {
       ""
      ]
     ],
-    "example": "import protobuf from \"fogu:protobuf\"\nconst schema = protobuf.parse(\"\nsyntax = \\\"proto3\\\";\npackage shop;\nenum Status { UNKNOWN = 0; PAID = 1; }\nmessage Item { string sku = 1; int32 qty = 2; double price = 3; }\nmessage Order { int64 id = 1; string customer_name = 2; repeated Item items = 3; Status status = 4; }\n\")?\nprint(schema.messages)\nconst bytes = schema.encode(\"shop.Order\", { id: 42, customerName: \"Ana\", items: [{ sku: \"cafe\", qty: 2, price: 4.5 }], status: \"PAID\" })?\nprint(len(bytes), \"bytes\")\nprint(schema.decode(\"shop.Order\", bytes)?)\nprint(schema.toJson(\"shop.Order\", bytes)?)\nconst [_, err] = schema.encode(\"shop.Item\", { nope: 1 })\nprint(err)",
+    "example": "import protobuf from \"fogu:protobuf\"\nconst schema = protobuf.parse(\"\nsyntax = \\\"proto3\\\";\npackage shop;\nenum Status { UNKNOWN = 0; PAID = 1; }\nmessage Item { string sku = 1; int32 qty = 2; double price = 3; }\nmessage Order { int64 id = 1; string customer_name = 2; repeated Item items = 3; Status status = 4; }\n\")?\nprint(schema.messages)\nconst bytes = schema.encode(\"shop.Order\", { id: 42, customerName: \"Ana\", items: [{ sku: \"cafe\", qty: 2, price: 4.5 }], status: \"PAID\" })?\nprint(len(bytes), \"bytes\")\nprint(schema.decode(\"shop.Order\", bytes)?)\nprint(schema.toJson(\"shop.Order\", bytes)?)\nconst _, err = schema.encode(\"shop.Item\", { nope: 1 })\nprint(err)",
     "output": "[shop.Item, shop.Order]\n28 bytes\n{customerName: Ana, id: 42, items: [{price: 4.5, qty: 2, sku: cafe}], status: PAID}\n{\"id\":\"42\",\"customerName\":\"Ana\",\"items\":[{\"sku\":\"cafe\",\"qty\":2,\"price\":4.5}],\"status\":\"PAID\"}\nerror: protobuf: unrecognized field name 'nope' at line 1 column 7",
     "outputTitle": "output"
    }

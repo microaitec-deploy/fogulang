@@ -37,7 +37,7 @@ for i in 0..n {
 }
 for w in workers {
     fg fn(w) {
-        const [_, err] = w.call("serve")
+        const _, err = w.call("serve")
         if err != nil { print("worker failed: " + str(err)) }
     }(w)
 }

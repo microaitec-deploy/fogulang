@@ -23,7 +23,7 @@ print(m.sendMany([
 print(m.sent)
 
 // a bad address is an error value
-const [_, e1] = m.send({ to: "not-an-address", subject: "x", text: "x" })
+const _, e1 = m.send({ to: "not-an-address", subject: "x", text: "x" })
 print(e1)
 
 // smtp settings from presets and urls (no connection is made by connect)

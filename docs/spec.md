@@ -419,7 +419,7 @@ fn divide(a: int, b: int): (int, error) {
 Use:
 
 ```fogu
-const [result, err] = divide(10, 2)
+const result, err = divide(10, 2)
 ```
 
 Tuples are immutable and may hold different types.
@@ -428,14 +428,14 @@ A tuple is a value of its own, not a list (`typeof` gives `"tuple"`). It prints
 as a list (`[3, nil]`), converts to a JSON array, and supports `len`, indexing,
 `for x in`, `for i, x in` and `==`. Destructuring follows the type:
 
-| `const [a, b] = …` | `a`, `b` |
+| `const a, b = …` | `a`, `b` |
 | --- | --- |
 | a tuple | its values |
 | an `error` | `nil`, the error |
 | a list written in the declaration (`[1, 2]`) | its items |
 | any other value — a list returned by a function included | the value, `nil` |
 
-So `const [rows, err] = db.query(…)` always gives the whole list of rows. Missing
+So `const rows, err = db.query(…)` always gives the whole list of rows. Missing
 values are `nil`. The annotations `tuple` and `(T1, T2, …)` match a tuple; `list`
 matches a list.
 
@@ -1015,7 +1015,7 @@ fn divide(a: int, b: int): (int, error) {
 Use:
 
 ```fogu
-const [result, err] = divide(10, 0)
+const result, err = divide(10, 0)
 
 if err != nil {
     print(err.message)
@@ -1068,7 +1068,7 @@ const x = operation()?
 into behaviour equivalent to:
 
 ```fogu
-const [x, err] = operation()
+const x, err = operation()
 
 if err != nil {
     return nil, err
@@ -1275,7 +1275,7 @@ Implemented (0.7.3) — every form below runs today:
 
 ```fogu
 export const PI = 3.14                    // let/const, fn, struct, interface
-export const [W, H] = [800, 600]          // list destructuring
+export const W, H = [800, 600]          // list destructuring
 export { a, b as c }                      // names already declared (their value at this point)
 export { a, default as main } from "./m.fg"   // re-export names (`default` included)
 export * from "./m.fg"                    // every public export of m except `default`
@@ -1644,7 +1644,7 @@ Fogu.run()
 Example:
 
 ```fogu
-const [result, err] = Fogu.run(
+const result, err = Fogu.run(
     "docker",
     ["ps"]
 )?

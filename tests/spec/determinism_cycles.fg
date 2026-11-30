@@ -48,7 +48,7 @@ const m = { name: "m" }
 m.self = m
 print(a, m)
 print(a == a, len(a))
-const [s, err] = json.stringify(m)
+const s, err = json.stringify(m)
 print(s, typeof(err))
 
 // --- floats: fixed textual form

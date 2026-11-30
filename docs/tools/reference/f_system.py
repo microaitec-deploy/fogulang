@@ -246,7 +246,7 @@ const square = vm.Script("n * n")?
 print([1, 2, 3].map((n) => square.runInNewContext({ n: n })?))
 const add = vm.compileFunction("return a + b", ["a", "b"])?
 print(add(2, 3))
-const [v, err] = vm.runInNewContext("while true {}", nil, { timeout: 50ms })
+const v, err = vm.runInNewContext("while true {}", nil, { timeout: 50ms })
 print(err)
 print(vm.runInNewContext("1 +", nil, "bad.fg"))
 """,
@@ -308,7 +308,7 @@ fn apiFor(name) {
 fn emit(event, data) {
     const out = []
     for h in hooks[event] ?? [] {
-        const [r, err] = vm.runInNewContext("hook(data)", { hook: h.fn, data: data }, { timeout: 50ms, filename: h.plugin })
+        const r, err = vm.runInNewContext("hook(data)", { hook: h.fn, data: data }, { timeout: 50ms, filename: h.plugin })
         if err != nil {
             out.push(`${h.plugin}: failed (${err.message})`)
         } else {
@@ -342,7 +342,7 @@ const sources = {
 const contexts = {}
 for name, code in sources {
     const ctx = vm.createContext(apiFor(name))
-    const [_, err] = vm.runInContext(code, ctx, { filename: name + ".fg", timeout: 100ms })
+    const _, err = vm.runInContext(code, ctx, { filename: name + ".fg", timeout: 100ms })
     if err != nil { print("could not load", name, err.message) }
     contexts[name] = ctx
 }

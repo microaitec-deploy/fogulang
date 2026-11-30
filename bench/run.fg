@@ -26,7 +26,7 @@ const pick = fn(cond, yes, no) {
 
 // the machine's load average (1 minute), recorded with the results
 const loadavg = fn() {
-    const [text, err] = fs.readText("/proc/loadavg")
+    const text, err = fs.readText("/proc/loadavg")
     if err != nil { return nil }
     return float(text.split(" ")[0])
 }
@@ -43,7 +43,7 @@ let runs = 5
 let only = []
 for a in Fogu.args {
     if a == "programs" { continue }
-    const [n, err] = json.parse(a)
+    const n, err = json.parse(a)
     if err == nil && typeof(n) == "int" { runs = n } else { only.push(a) }
 }
 const benches = all.filter(fn(b) { return only.len() == 0 || only.contains(b) })
@@ -58,7 +58,7 @@ const bindir = path.join(dir, ".bin")
 let haveGo = true
 fs.mkdir(bindir)?
 for b in benches {
-    const [r, err] = process.run(gobin, ["build", "-o", path.join(bindir, b), path.join(dir, b + ".go")])
+    const r, err = process.run(gobin, ["build", "-o", path.join(bindir, b), path.join(dir, b + ".go")])
     if err != nil || !r.ok {
         print("go build failed, skipping Go:", err ?? r.stderr)
         haveGo = false
@@ -76,7 +76,7 @@ const langs = [
 ].filter(fn(l) { return l.ext != "go" || haveGo }).filter(fn(l) { return programMode || l.name != "Fogu (VM)" })
 
 const version = fn(cmd, args) {
-    const [r, err] = process.run(cmd, args)
+    const r, err = process.run(cmd, args)
     if err != nil { return "?" }
     return (r.stdout + r.stderr).trim().split("\n")[0]
 }
@@ -87,7 +87,7 @@ const median = fn(xs) {
 }
 
 const cpu = fn() {
-    const [text, err] = fs.readText("/proc/cpuinfo")
+    const text, err = fs.readText("/proc/cpuinfo")
     if err != nil { return system.info.os + " " + system.info.arch }
     for line in text.split("\n") {
         if line.starts_with("model name") { return line.split(":")[1].trim() }
@@ -115,7 +115,7 @@ for b in benches {
                 args = []
             }
             const t0 = time.monotonic()
-            const [r, err] = process.run(cmd, args)
+            const r, err = process.run(cmd, args)
             const ms = (time.monotonic() - t0) * 1000
             if err != nil || !r.ok {
                 print("failed:", l.name, b, err ?? r.stderr)

@@ -8,7 +8,7 @@ const clients = []
 // accept connections; each one gets its own task
 fg fn() {
     while true {
-        const [ws, err] = server.accept()
+        const ws, err = server.accept()
         if err != nil || ws == nil { break }
         clients.push(ws)
         fg fn(conn) {

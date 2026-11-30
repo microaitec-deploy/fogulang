@@ -4,7 +4,7 @@ import json from "fogu:json"
 const m = {a: 1}
 m.self = m
 print(json.stringify({a: [1, 2]}))
-const [s, err] = json.stringify(m)
+const s, err = json.stringify(m)
 print(s, typeof(err))
 print(err.message)
 const l = [1]

@@ -31,15 +31,15 @@ for a in s.run("args")?.stdout.split("\n") {
 }
 
 // ssh exits: an error value with its own words, not a dead tunnel
-const [t1, e1] = s.forward(0, "127.0.0.1", 80)
+const t1, e1 = s.forward(0, "127.0.0.1", 80)
 print(t1, str(e1).contains("ssh.forward: "), str(e1).split(" via ")[1])
-const [t2, e2] = s.reverse(2222, "127.0.0.1", 3000)
+const t2, e2 = s.reverse(2222, "127.0.0.1", 3000)
 print(t2, e2)
 
 // a local port another program holds: caught before ssh starts
 const busy = net.tcpListen("127.0.0.1:0")?
 const port = int(busy.addr.split(":")[1])
-const [t3, e3] = s.forward(port, "127.0.0.1", 80, { bind: "127.0.0.1" })
+const t3, e3 = s.forward(port, "127.0.0.1", 80, { bind: "127.0.0.1" })
 print(t3, str(e3).contains("is already in use"))
 busy.close()
 

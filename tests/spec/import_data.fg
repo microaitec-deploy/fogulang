@@ -42,5 +42,5 @@ print(blob)
 // import() works for data files too
 const dyn = import("./_data/config.yaml")
 print(dyn.port, dyn == yml)
-const [nope, err] = import("./_data/missing.json")
+const nope, err = import("./_data/missing.json")
 print(nope, err != nil)

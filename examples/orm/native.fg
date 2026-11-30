@@ -54,7 +54,7 @@ db.post.create({ data: { title: "Draft",     body: "...", authorId: john.id } })
 db.post.create({ data: { title: "Notes",     body: "...", authorId: mary.id } })?
 
 // errors are values: a duplicated unique email
-const [_, dup] = db.user.create({ data: { name: "Again", email: "john@x.com" } })
+const _, dup = db.user.create({ data: { name: "Again", email: "john@x.com" } })
 print("duplicate:", dup != nil)
 
 // ---------- include one-to-many ----------

@@ -43,7 +43,7 @@ print(c2.readLine()?, c2.serverName, c2.alpn)
 c2.close()
 
 // the system roots do not know the certificate: the handshake fails
-const [bad, err] = tls.connect(server.addr)
+const bad, err = tls.connect(server.addr)
 print(bad, typeof(err), err.message.contains("UnknownIssuer"))
 // verify: false accepts any certificate (development only)
 const c3 = tls.connect(server.addr, { verify: false })?
@@ -67,7 +67,7 @@ print(m.readLine()?, m.peerCert.commonName)
 m.close()
 // no client certificate: the server rejects the connection
 const m2 = tls.connect(mserver.addr, { ca: pair.cert })?
-const [line, e2] = m2.readLine()
+const line, e2 = m2.readLine()
 print(line, typeof(e2))
 m2.close()
 
@@ -100,7 +100,7 @@ fg fn() {
     print(r.status, r.json()?)
     const r2 = http.get("https://localhost:18435/", { insecure: true })?
     print(r2.status)
-    const [r3, e4] = http.get("https://127.0.0.1:18435/")
+    const r3, e4 = http.get("https://127.0.0.1:18435/")
     print(r3, typeof(e4))
     const h = tls.connect("127.0.0.1:18435", { ca: pair.cert, alpn: ["http/1.1"] })?
     h.write("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?

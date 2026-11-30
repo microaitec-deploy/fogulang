@@ -52,5 +52,5 @@ print(ctx.run("again()")?)
 // errors come back from wait / all
 const bad = vm.spawn("nope + 1", nil, { filename: "bad.fg" })
 print(bad.wait())
-const [_, err] = vm.all([vm.spawn("1"), bad])
+const _, err = vm.all([vm.spawn("1"), bad])
 print(err)

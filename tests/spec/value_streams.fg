@@ -53,7 +53,7 @@ const bad = stream.of(1, 2, 3, 4).map((x) => {
 const got = []
 for v in bad { got.push(v) }
 print(got, bad.error)
-const [_v, e] = stream.of(1, 0, 2).map((x) => { if x == 0 { return nil, error("zero") }
+const _v, e = stream.of(1, 0, 2).map((x) => { if x == 0 { return nil, error("zero") }
     return 10 / x }).toList()
 print(e)
 const f = stream.create()
@@ -67,7 +67,7 @@ let stopped = nil
 fg fn() {
     let i = 0
     loop {
-        const [_, err] = c.write(i)
+        const _, err = c.write(i)
         if err != nil { stopped = err.message
             break }
         i = i + 1

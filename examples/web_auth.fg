@@ -14,7 +14,7 @@ app.use(web.cors({ origin: "*" }))
 app.use("/api", jwt.middleware(SECRET))       // ctx.user = claims, or 401
 
 app.post("/login", (ctx) => {
-    const [body, err] = ctx.req.json()
+    const body, err = ctx.req.json()
     if err != nil || body.password != "fogu" {
         return web.json({ error: "invalid credentials" }, { status: 401 })
     }

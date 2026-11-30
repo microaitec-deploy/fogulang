@@ -14,7 +14,7 @@ fg fn() {
     c.write(burst + "aaaabbbbcccc" + "after frames\n" + "xyz" + "tail")?
     c.close()
 }()
-const [conn, aerr] = server.accept()
+const conn, aerr = server.accept()
 let ok = 0
 for i in 0..300 {
     if conn.readLine()? == "line " + str(i) { ok = ok + 1 }

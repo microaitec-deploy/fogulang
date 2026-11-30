@@ -7,7 +7,7 @@ print(cfg.port, cfg.tags, f.size()?, f.exists())
 f.append("\n")?
 print(len(f.lines()?))
 f.remove()?
-const [_, err] = f.text()
+const _, err = f.text()
 print(typeof(err))
 
 print(Fogu.hash("abc"))

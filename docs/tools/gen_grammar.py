@@ -173,11 +173,43 @@ def check(md):
     return failed == 0
 
 
+def ebnf(md):
+    """The grammar alone (spec/grammar.ebnf): every ```ebnf block of the
+    source, under the heading of its section."""
+    out = [
+        "(* The grammar of FoguScript, as the parser accepts it.",
+        "   Generated from docs/grammar.md by docs/tools/gen_grammar.py: edit that file.",
+        "   The rules that are not context-free are in its \"Notes\". *)",
+    ]
+    heading, inside = "", False
+    for line in md.split("\n"):
+        if line.startswith("## "):
+            heading = line[3:].strip()
+        elif line.strip() == "```ebnf":
+            inside = True
+            out += ["", "(* ---- %s ---- *)" % heading, ""]
+        elif inside and line.strip() == "```":
+            inside = False
+        elif inside:
+            out.append(line.rstrip())
+    return "\n".join(out) + "\n"
+
+
 def main():
     with open(SOURCE, encoding="utf-8", newline="") as f:
         md = f.read().replace("\r\n", "\n")
+    spec = os.path.join(os.path.dirname(SOURCE), "..", "spec", "grammar.ebnf")
     if "--check" in sys.argv:
-        sys.exit(0 if check(md) else 1)
+        ok = check(md)
+        current = open(spec, encoding="utf-8").read() if os.path.exists(spec) else ""
+        if current != ebnf(md):
+            print("spec/grammar.ebnf is not current: run python docs/tools/gen_grammar.py")
+            ok = False
+        sys.exit(0 if ok else 1)
+    os.makedirs(os.path.dirname(spec), exist_ok=True)
+    with open(spec, "w", encoding="utf-8", newline="\n") as f:
+        f.write(ebnf(md))
+    print("wrote spec/grammar.ebnf")
     with open(TARGET, encoding="utf-8", newline="") as f:
         page = f.read()
     newline = "\r\n" if "\r\n" in page else "\n"

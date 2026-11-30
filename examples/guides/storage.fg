@@ -19,9 +19,9 @@ fn buy(item, qty) {
     tx.commit()?
     return have - qty, nil
 }
-const [left, _] = buy("apple", 3)
+const left, _ = buy("apple", 3)
 print("apples left:", left)
-const [_, refused] = buy("pear", 9)
+const _, refused = buy("pear", 9)
 print("refused:", refused.message)
 
 // every version is kept: read the past

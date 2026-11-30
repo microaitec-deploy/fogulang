@@ -231,7 +231,7 @@ defining environment, every arithmetic / comparison / logical / bit operator,
 and listeners (one and two variables), `break` / `continue`, calls of
 functions, natives, methods and `new`, lists and map literals, templates,
 indexing and fields (read, write, compound), `return a, b`, `?`,
-`const [a, b] = …`, default and variadic parameters, parameter / variable /
+`const a, b = …`, default and variadic parameters, parameter / variable /
 return annotations, struct methods and constructors.
 
 **Not compiled yet** (the function runs on the tree-walker): closures and

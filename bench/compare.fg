@@ -43,7 +43,7 @@ fn pad(s, n) {
 }
 
 fn loadavg() {
-    const [text, err] = fs.readText("/proc/loadavg")
+    const text, err = fs.readText("/proc/loadavg")
     if err != nil { return -1.0 }
     return float(text.split(" ")[0])
 }
@@ -75,7 +75,7 @@ if load0 > maxLoad {
 }
 
 fn version(bin) {
-    const [r, err] = process.run(bin, ["--version"])
+    const r, err = process.run(bin, ["--version"])
     if err != nil { return "?" }
     return r.stdout.trim()
 }
@@ -83,7 +83,7 @@ fn version(bin) {
 // one run: milliseconds, or an error value saying why it is not valid
 fn once(bin, flags, file, expected) {
     const t0 = time.monotonic()
-    const [r, err] = process.run(bin, flags.concat([file]))
+    const r, err = process.run(bin, flags.concat([file]))
     const ms = (time.monotonic() - t0) * 1000.0
     if err != nil { return nil, err }
     if !r.ok { return nil, error(`exit ${r.code}: ${r.stderr.trim().slice(0, 120)}`) }
@@ -113,7 +113,7 @@ print("program        A median    A p95  A spread   B median    B p95  B spread 
 for name in programs {
     const file = path.join(dir, name + ".fg")
     // warm-up, and the reference output
-    const [warm, werr] = once(binA, [], file, nil)
+    const warm, werr = once(binA, [], file, nil)
     if werr != nil {
         print(name, "· A failed the warm-up:", werr.message)
         continue
@@ -130,7 +130,7 @@ for name in programs {
             if times[who].len() >= runs { continue }
             const bin = pick(who == "A", binA, binB)
             const flags = pick(who == "A", [], flagsB)
-            const [r, err] = once(bin, flags, file, expected)
+            const r, err = once(bin, flags, file, expected)
             if err != nil {
                 rejected += 1
                 why.push(`${who}: ${err.message}`)

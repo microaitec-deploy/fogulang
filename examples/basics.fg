@@ -37,6 +37,16 @@ if counter == 0 {
     print("counter is not zero")
 }
 
+// A conditional value: `c ? a : b`, or an `if` (its last line is the value)
+const label = counter == 0 ? "zero" : "not zero"
+const size = if counter > 10 {
+    const tens = counter / 10
+    tens * 10
+} else {
+    counter
+}
+print(label, size)    // zero 0
+
 // While
 while counter < 3 {
     print("counter =", counter)
@@ -91,6 +101,7 @@ fn factorial(n) {
 }
 
 const double = (x) => x * 2
+
 fn greet(who = "world") { return `hello, ${who}` }
 
 print(sum(10, 20))        // 30

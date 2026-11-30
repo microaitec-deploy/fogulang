@@ -22,5 +22,5 @@ const greet = vm.runInNewContext("fn(name) { return `${greeting}, ${name}!` }", 
 print(greet("Ana"))
 
 // errors and runaway code come back as error values
-const [_, err] = vm.runInNewContext("while true {}", nil, { timeout: 100ms })
+const _, err = vm.runInNewContext("while true {}", nil, { timeout: 100ms })
 print(err)

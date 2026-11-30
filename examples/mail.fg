@@ -33,7 +33,7 @@ const sent = mailer.send({
 print("sent:", sent.id)
 
 // failures (rejected sender, bad address, server down) are error values
-const [_, err] = mailer.send({ to: "not-an-address", subject: "x", text: "x" })
+const _, err = mailer.send({ to: "not-an-address", subject: "x", text: "x" })
 if err != nil {
     print("not sent:", err.message)
 }

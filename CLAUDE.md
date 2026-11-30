@@ -55,7 +55,9 @@ Environment: `FOGU_HOME` (default `~/.fogu`), `NO_COLOR`, `FOGU_JIT=0`,
   - `runtime/`: `lexer.rs`, `token.rs`, `parser.rs`, `ast.rs` (errors always with
     `line:column`); `resolver.rs` (static checks before running: names, types, `?`,
     `match`, a conservative type inference — `Ty::Any` is never reported —, warnings;
-    `analyze` collects everything for `fogu check`, `check` returns the first error); `interpreter.rs` — **semantic reference**;
+    `analyze` collects everything for `fogu check`, `check` returns the first error); `escape.rs` (escape analysis, only run by
+    `fogu check --escape`: which containers a function makes never leave it — `docs/architecture/memory-scopes.md`,
+    phase 1; nothing at run time reads it); `interpreter.rs` — **semantic reference**;
     `environment.rs` (lexical scope, FxHash, each top-level env knows its module;
     loop bodies reuse their scope via `LoopScope` unless a closure captured it);
     `value.rs` (`Value` uses `Rc<RefCell<..>>` → **not `Send`**; a struct instance is a

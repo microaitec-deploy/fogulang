@@ -1,4 +1,4 @@
-// Errors as values, `?`, destructuring and list/map/string methods.
+// Errors as values, `?`, `defer`, destructuring and list/map/string methods.
 fn divide(a, b) {
     if b == 0 {
         return nil, error("division by zero")
@@ -11,11 +11,22 @@ fn compute(a, b) {
     return x * 2, nil
 }
 
-const [ok, e1] = compute(10, 2)
+const ok, e1 = compute(10, 2)
 print(ok, e1)                        // 10 nil
 
-const [_, e2] = compute(1, 0)
+const _, e2 = compute(1, 0)
 print(e2.message, e2.trace)          // division by zero [file:line]
+
+// defer: the call runs when the function returns — at its end, at a
+// `return` or when `?` propagates an error — the last deferred first
+fn guarded(a, b) {
+    defer print("done with", a, b)   // the arguments are read here, not at the end
+    const x = divide(a, b)?
+    return x, nil
+}
+const half, e3 = guarded(8, 2)       // done with 8 2
+const none, e4 = guarded(8, 0)       // done with 8 0
+print(half, e3, none, e4)            // 4 nil nil error: division by zero
 
 let xs = [5, 3, 8]
 xs.push(1)

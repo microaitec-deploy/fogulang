@@ -52,7 +52,7 @@ print("open http://localhost:3000")
 
 while true {
     // waits in the room until a browser joins and calls
-    const [peer, err] = webrtc.connect("ws://127.0.0.1:3000/rtc", "chat")
+    const peer, err = webrtc.connect("ws://127.0.0.1:3000/rtc", "chat")
     if err != nil {
         print("connect failed:", err.message)
         continue

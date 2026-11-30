@@ -65,7 +65,7 @@ print(ch.open, other.closed)
 a.close()
 print(a.state, a.closed)
 b.close()
-const [_, err] = a.channel("late")
+const _, err = a.channel("late")
 print(err.message)
 
 // signaling over a WebSocket room on a fogu:web app

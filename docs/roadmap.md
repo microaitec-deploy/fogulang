@@ -58,7 +58,7 @@ What may change before 1.0, how deprecations are announced (warning in `fogu che
 minor version), what a package can rely on. Done: written in the reference and the changelog.
 
 **#5 Known semantic traps** · `language`
-Decide and fix or document: `const [v, err] = f()` when `f` returns a list; exports as values,
+Decide and fix or document: `const v, err = f()` when `f` returns a list; exports as values,
 not live bindings. Done: chosen behaviour has a spec test and a `fogu check` warning where useful.
 
 ## Stage 2 — Runtime & Language

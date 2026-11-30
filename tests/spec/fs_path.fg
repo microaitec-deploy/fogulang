@@ -17,7 +17,7 @@ print(fs.glob("fs.tmp.copy/**"))
 fs.remove("fs.tmp.copy/c.txt")?
 print(fs.list("fs.tmp.copy")?)
 
-const [text, err] = fs.readText("missing.txt")
+const text, err = fs.readText("missing.txt")
 print(text, typeof(err), err.message.starts_with("fs.readText: missing.txt"))
 
 print(path.join("a", "b/../c", "d.fg"), path.dirname("a/b/c.fg"), path.dirname("c.fg"))

@@ -60,9 +60,9 @@ print(up1.score, up2.score, up1.id == up2.id)               // 1.0 3.0 true
 
 const gone = db.author.delete({ where: { name: "Dan" } })?
 print(gone.name, db.author.count()?)                        // Dan 4
-const [_, err] = db.author.delete({ where: { name: "Dan" } })
+const _, err = db.author.delete({ where: { name: "Dan" } })
 print(err)
-const [_, dup] = db.profile.create({ data: { authorId: ana.id } })
+const _, dup = db.profile.create({ data: { authorId: ana.id } })
 print(dup != nil)
 print(db.query("SELECT COUNT(*) AS n FROM \"Profile\"")?)
 

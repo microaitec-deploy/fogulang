@@ -17,7 +17,7 @@ print(sp.equals(ny), sp.diff(ny))
 time.setZone("Asia/Tokyo")
 print(time.zone(), time.Date(1793793600000).hour)
 time.setZone("UTC")
-const [_, bad] = time.setZone("Mars/Olympus")
+const _, bad = time.setZone("Mars/Olympus")
 print(bad != nil, time.zone())
 
 // building, parsing and formatting
@@ -26,7 +26,7 @@ print(x.toISOString(), x.isLeapYear, x.dayOfYear, x.week, x.daysInMonth)
 print(time.parse("2026-03-08T10:15:00-03:00").toISOString())
 print(time.parse("04/11/2026 08:05", "%d/%m/%Y %H:%M", "Europe/Lisbon").iso())
 print(time.parse("2026-11-04").toISOString())
-const [_, perr] = time.parse("not a date")
+const _, perr = time.parse("not a date")
 print(perr != nil)
 print(time.format(0, "%A %d %B %Y"), time.format(d, "%H:%M", "Asia/Kolkata"))
 

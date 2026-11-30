@@ -19,5 +19,5 @@ const o = cli.parse({
     commands: [{ name: "logs", args: [{ name: "lines", short: "n", type: "int", default: 10 }] }],
 }, ["prod", "-f", "--tag", "a", "--tag", "b", "-vv", "logs", "-n", "5"])
 print(o)
-const [bad, err] = cli.parse({ name: "x", args: [{ name: "n", type: "int" }] }, ["--n", "abc"], { exit: false })
+const bad, err = cli.parse({ name: "x", args: [{ name: "n", type: "int" }] }, ["--n", "abc"], { exit: false })
 print(bad, err)

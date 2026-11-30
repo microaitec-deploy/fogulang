@@ -39,7 +39,7 @@ const r = mailer.send({
 print(r)
 const gmail = mail.connect({ provider: "gmail", user: "me@gmail.com", password: "app-password" })?
 print(gmail.host, gmail.port, gmail.secure)
-const [_, err] = mailer.send({ to: "not-an-address", subject: "x", text: "x" })
+const _, err = mailer.send({ to: "not-an-address", subject: "x", text: "x" })
 print(err)
 ''',
                 "run": True,
@@ -161,7 +161,7 @@ s.upload("dist/app", "/srv/app")?
 const db = s.forward(0, "127.0.0.1", 5432)?          // the server's PostgreSQL, locally
 print("postgres://app@127.0.0.1:" + str(db.localPort) + "/app")
 db.close()
-const [_, busy] = s.forward(8080, "127.0.0.1", 80, { bind: "127.0.0.1" })
+const _, busy = s.forward(8080, "127.0.0.1", 80, { bind: "127.0.0.1" })
 print(busy)                                          // 8080 is taken on this machine
 const r = s.reverse(0, "127.0.0.1", 3000)?                 // the server picks the port
 print("server port", r.port, "pid", r.pid())
@@ -223,7 +223,7 @@ shell.run(`echo ok > data/${shell.quote(name)}`)?
 print(shell.text("echo \"$WHO has $(cat data/fruits.txt | wc -l) fruits\"", { env: { WHO: "Ana" } })?)
 const r = shell.run("grep kiwi data/fruits.txt || echo 'no kiwi'")?
 print(r.ok, r.stdout.trim())
-const [_, err] = shell.text("cat missing.txt")
+const _, err = shell.text("cat missing.txt")
 print(err)
 ''',
                 "run": True,

@@ -15,5 +15,5 @@ fn pair(): (int, error) {
     const v = check(-2)?
     return v, nil
 }
-const [v, err] = pair()
+const v, err = pair()
 print(v, err.message)

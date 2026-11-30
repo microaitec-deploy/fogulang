@@ -37,7 +37,7 @@ fn find(id) {
 }
 fn nameOf(id) { return find(id)?.name, nil }
 print(nameOf(4))
-const [_, e] = nameOf(0)
+const _, e = nameOf(0)
 print(e)
 fn maybe(id) { return nil, nil }
 print(maybe(1)?.name)

@@ -56,7 +56,7 @@ fn make() {
         return x + local
     }
 }
-const [w1, e1] = sync.Worker(make())
+const w1, e1 = sync.Worker(make())
 print(w1, e1)
 
 let counter = 0
@@ -64,7 +64,7 @@ fn bump() {
     counter = counter + 1
     return counter
 }
-const [w2, e2] = sync.Worker(bump)
+const w2, e2 = sync.Worker(bump)
 print(w2, e2)
 
 // a built-in function has no source: a programming error

@@ -305,7 +305,7 @@ fn compute(a, b): (int, error) {
     return x * 2, nil
 }
 
-const [r, err] = compute(1, 0)
+const r, err = compute(1, 0)
 if err != nil {
     print(err.message, err.trace)   // also: err.cause  (error(msg, cause))
 }
@@ -318,7 +318,7 @@ values too:
 
 ```fogu
 const db = kv.open("data.redb")?            // propagates the error
-const [conn, err] = net.tcpConnect("host:9000")
+const conn, err = net.tcpConnect("host:9000")
 if err != nil { print("no connection:", err.message) }
 ```
 
@@ -405,7 +405,7 @@ import banner from "./banner.txt"      // .txt .md .html .css .sql .svg → str
 import logo from "./logo.png"          // images, fonts, .bin → buffer
 ```
 
-Other export forms: `export { a, b as c }`, `export const [a, b] = …`, `export default <expr>`
+Other export forms: `export { a, b as c }`, `export const a, b = …`, `export default <expr>`
 (`import x, { a } from "./m.fg"` takes both), and re-exports `export { a } from "./m.fg"`,
 `export * from "./m.fg"`, `export * as m from "./m.fg"`.
 
@@ -520,7 +520,9 @@ fogu .                       the project in this folder: its "start" script, or 
 fogu -e '<code>'             run code
 fogu -p '<expr>'             evaluate and print the result
 fogu --watch <file>          restart when *.fg / fogu.json change
-fogu check [paths] [opts]    syntax, names and types: files or folders (--json, --strict, --watch)
+fogu check [paths] [opts]    syntax, names and types: files or folders (--json, --strict, --watch, --escape)
+fogu audit [-g] [--json]     the packages of fogu.lock: installed, unchanged since locked, their licenses
+fogu doc [paths] [-o file]   Markdown documentation of what the files export
 fogu build --compile [file]  standalone executable in dist/ (--target linux-arm64|windows-x64|…|all)
 fogu test [paths] [-t text]  run the tests of *.test.fg files
 fogu fmt [paths] [--check]   format .fg files
@@ -842,7 +844,7 @@ executables (`build --compile`) and shared libraries (`build --lib`).
   cycle — a list that contains itself, two structs or maps that point at each other —
   is never freed: in a long-running program, break such cycles (set a field to
   `nil`) when they are no longer needed.
-- **Destructuring:** `const [a, b] = xs` splits a tuple or a list written in the
+- **Destructuring:** `const a, b = xs` splits a tuple or a list written in the
   declaration; any other list is one value (`a` is the list, `b` is `nil`). Index
   the list instead; `fogu check` warns (W0005).
 - **JIT:** it compiles numeric code and loops, and inside hot loops list `push`,

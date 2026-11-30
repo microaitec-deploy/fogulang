@@ -55,7 +55,7 @@ import http from "fogu:http"
 const r = http.get("http://127.0.0.1:8080/hello")?
 print(r.status, r.headers["content-type"], r.json())
 print(http.get("http://127.0.0.1:8080/nope")?.status)
-const [_, err] = http.get("http://127.0.0.1:1/")
+const _, err = http.get("http://127.0.0.1:1/")
 print(err != nil)
 ''',
                 "title": "client.fg",
@@ -321,8 +321,8 @@ const token = jwt.sign({ sub: "42", role: "admin" }, "s3cret", { expiresIn: 1h, 
 const claims = jwt.verify(token, "s3cret", { issuer: "fogu" })?
 print(claims.sub, claims.role, claims.exp - claims.iat)
 print(jwt.decode(token)?.header)
-const [_, e1] = jwt.verify(token, "wrong")
-const [_, e2] = jwt.verify(jwt.sign({ a: 1 }, "s3cret", { expiresIn: -10 }), "s3cret")
+const _, e1 = jwt.verify(token, "wrong")
+const _, e2 = jwt.verify(jwt.sign({ a: 1 }, "s3cret", { expiresIn: -10 }), "s3cret")
 print(e1, e2)
 ''',
                 "run": True,
@@ -815,7 +815,7 @@ const c = tls.connect(server.addr, { ca: pair.cert, serverName: "localhost" })?
 c.writeLine("tls")?
 print(c.readLine()?, c.protocol, c.peerCert.commonName)
 c.close()
-const [_, err] = tls.connect(server.addr)       // the system roots do not trust it
+const _, err = tls.connect(server.addr)       // the system roots do not trust it
 print(typeof(err))
 ''',
                 "run": True,

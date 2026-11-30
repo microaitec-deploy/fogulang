@@ -16,7 +16,7 @@ print(html.fromMarkdown("<script>alert(1)</script>**b**", { sanitize: true }).tr
 // maxBody: a number of bytes or a size written out
 http.serve(18543, (req) => http.text(str(len(req.body))), { quiet: true, maxBody: "1kb" })?
 for n in [1024, 1025] {
-    const [r, e] = http.post("http://127.0.0.1:18543/", "A".repeat(n))
+    const r, e = http.post("http://127.0.0.1:18543/", "A".repeat(n))
     print(n, r?.status)
 }
 http.serve(18544, (req) => http.text("x"), { quiet: true, maxBody: "ten" })

@@ -17,5 +17,5 @@ print(ws.next(5s)?.data)
 ws.close()
 
 // without the ca, the self-signed certificate is refused
-const [_, refused] = websocket.connect(server.url, { timeout: 3s })
+const _, refused = websocket.connect(server.url, { timeout: 3s })
 print(typeof(refused))

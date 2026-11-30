@@ -4,7 +4,7 @@ Status of every feature of the [Draft 0.4 specification](docs/spec.md) in the
 current code (v0.7.0), followed by the implementation plan by phase.
 Every new `[x]` item must have a test in `tests/spec/` (`cargo test`).
 
-Legend: `[x]` done · `[~]` partial · `[ ]` to do. `§` refers to the section of the specification.
+Legend: `[x]` done · `[~]` partial · `[ ]` to do · `[–]` decided otherwise (the reason is on the line). `§` refers to the section of the specification.
 
 ---
 
@@ -104,10 +104,10 @@ Legend: `[x]` done · `[~]` partial · `[ ]` to do. `§` refers to the section o
 - [x] `chan<int>(buffer: 1)` syntax (§34) — `concurrency.fg`
 - [x] `select` with `case`, `default` and a random choice among ready cases
 - [x] `timeout(1s)` in `select` and `<-timeout(d)` (§36) — `timeout.fg`
-- [ ] Value transfer model between tasks (§35)
+- [x] Value transfer model between tasks (§35) — by isolation: the tasks of a thread run one at a time and switch only where they wait, so a value sent on a channel needs no transfer; between `sync.Worker` threads nothing is shared, values cross as JSON copies (`docs/concurrency.md`)
 - [x] `fogu:sync` — `Mutex`, `Atomic`, `WaitGroup`, `Once` (§37); blocking operations yield cooperatively and deadlocks are reported — `sync.fg`, `error_mutex_deadlock.fg`
-- [ ] M:N multi-threaded scheduler, `FOGU_THREADS`, I/O that releases the thread (§57)
-- [ ] Data race prevention (§68)
+- [–] M:N multi-threaded scheduler, `FOGU_THREADS` (§57) — decided otherwise in the 0.8.0 engineering principles: an `fg` task stays on the thread that started it and parallelism is `sync.Worker` (a thread with its own interpreter, heap, scheduler and reactor). I/O does release the thread: a waiting task is parked and the others run (`reactor.rs`, `rt::offload`)
+- [x] Data race prevention (§68) — by construction: one task of a thread runs at a time (cooperative), `Value` is not `Send`, and workers share no values
 
 ## 10. Modules and packages (§38–41)
 
@@ -120,7 +120,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` to do. `§` refers to the section o
 - [x] No install scripts; integrity check
 - [~] git, tar and folder sources work; there is no central registry, so `"^1.2.0"` alone does not resolve
 - [ ] Signed packages (§41)
-- [ ] `fogu audit` (§41)
+- [~] `fogu audit` (§41) — checks every package of `fogu.lock`: installed, its files unchanged since it was locked (sha256 of the tree), every dependency of fogu.json locked; lists the licenses; `--json` (`tests/cli.rs`). Known vulnerabilities: there is no registry, so no list to consult — the command says so
 
 ## 11. Permissions and security (§42, §66–67)
 
@@ -137,7 +137,7 @@ Fundamental API (§44):
 `Fogu.*` global object (§45) — `fogu_global.fg`:
 
 - [x] `Fogu.file(path)` — `text lines json write append exists size remove`, fields `path name ext dir`
-- [ ] `Fogu.serve()` and `Fogu.reply()` (use `fogu:http` / `fogu:web`)
+- [–] `Fogu.serve()` and `Fogu.reply()` — decided otherwise: servers are `fogu:http` (`http.serve`) and `fogu:web`, one way to do it
 - [x] `Fogu.env` (map) and `Fogu.args` (list), plus `Fogu.version`, `Fogu.os`
 - [x] `Fogu.sleep()`, `Fogu.exit()`, `Fogu.hash()` (sha256/sha512), `Fogu.glob()`
 - [x] `Fogu.watch()` (`Fogu.watch(paths).next()` events)
@@ -188,23 +188,24 @@ Fundamental API (§44):
 - [x] Extras: `-e`, `-p`, `--watch`, `fogu.json` scripts, JIT flags
 - [x] CLI integration tests (`tests/cli.rs`): `init`, `test`, `build --compile`
 - [x] `fogu check` (§62) — syntax, undeclared names, use before declaration, unknown types, `?` misuse, non-exhaustive `match`, and warnings (unused variables and imports, unreachable code, shadowing); a conservative static type inference reports operators on incompatible types, annotation/argument/return mismatches and wrong argument counts; folders, `--json`, `--strict`, `--quiet`, `--watch`
+- [x] `fogu check --escape` — escape analysis (`runtime/escape.rs`, phase 1 of `docs/architecture/memory-scopes.md`): per function, the lists, maps and structs it makes, `scoped` or `shared` with the reason and its line; analysis only, nothing at run time uses it (unreleased, `tests/escape/handler.fg`)
 - [x] `fogu test` with `*.test.fg` files and `fogu:test` (`test`, `skip`, `expect(v).toBe/…`, `.not`), `-t` filter (§63) — `tests/cli.rs`
 - [x] `fogu fmt` (§61) — token-based, verified against the lexer; `tests/cli.rs`
 - [x] `fogu build --compile` — standalone executable in `dist/` with the program, its modules and its packages (§64)
 - [x] `fogu build --compile --target <platform>|all` — cross-platform executables from `fogu-<target>` runtimes (the runtimes of every platform come with each GitHub release, `.github/workflows/release.yml`)
 - [x] `fogu build --compile --service` — the executable installs/controls itself as a Windows service (`install uninstall start stop status`, SCM stop → `SIGTERM`/`service-stop`, log file) or a systemd unit (`toolkit/service.rs`)
-- [ ] `fogu build --target wasm` with the Core/Host layers (§65)
-- [ ] `fogu publish`, `fogu audit`, `fogu doc`
+- [x] `fogu build --compile --target wasm` (§65) — the program bundled into a `wasm32-wasip1` runtime (`toolkit/wasm_embed.rs`); the Core layer is what that build has (no sockets, no threads, no JIT: `jit_wasm.rs`, `sched_wasm.rs`), the Host layer is WASI; the site's tour runs on it
+- [x] `fogu audit` (integrity and licenses, see §10), `fogu doc` (Markdown of what files export: signatures with types and defaults, structs, interfaces, the `//` comments above each — `toolkit/doc.rs`, `tests/cli.rs`) — [ ] `fogu publish` (needs the package registry)
 
 ## 15. Quality and process (§70–76)
 
 - [~] Conformance suite `tests/spec/` (`.fg` + `.out` + `.err`) (§70) — core, types, kv, sql, tcp/udp; http/web tested by hand
 - [x] `cargo test` runs the suite with and without the JIT and compares (`tests/spec.rs`)
-- [ ] Fuzzing with `cargo-fuzz` (lexer, parser, VM) (§71)
-- [ ] Formal grammar `spec/grammar.ebnf`
-- [ ] Workspace split into crates (§72) — optional, may be left for the end
+- [~] Fuzzing (§71) — `tests/fuzz.rs`, run by `cargo test`: every program of the repository damaged in thousands of reproducible ways and given to the lexer, the parser, the resolver and the escape analysis, which must answer without panicking (190,000 texts with `FOGU_FUZZ_ROUNDS=600`). Not yet: coverage-guided `cargo-fuzz` targets, the bytecode compiler and the VM
+- [x] Formal grammar `spec/grammar.ebnf` — generated from `docs/grammar.md` (the grammar the parser accepts, its examples run by `fogu check`); `python docs/tools/gen_grammar.py --check` fails when it is not current
+- [x] Workspace split into crates (§72) — `fogu-core` (the language), `fogu-std` (the standard library, behind the `Host` trait), `fogu-pkg` (packages), and the CLI
 - [x] Startup of an empty program < 10 ms (§74) — measured 2026-11-11 (0.7.4): `print(1)` ≈ 6 ms, `--version` ≈ 2 ms (non-PIE executable, static OpenSSL, no huge-page request)
-- [ ] FEP process documented (§76)
+- [x] FEP process documented (§76) — `docs/fep.md`: when a change needs one, what it contains, how it is decided
 
 ---
 
@@ -252,7 +253,7 @@ to what already exists.
 - [x] `fogu:sync` (`Mutex`, `Atomic`, `WaitGroup`, `Once`)
 - [x] `fogu:test` + `fogu test` (moved forward from phase G)
 - [x] `fogu:log`, `fogu:regex`, `fogu:crypto`, `fogu:password`
-- [ ] `http.serve({ port, fetch })`; TLS in `net`/`http`
+- [x] TLS in `net`/`http` (`fogu:tls`: `tls.listen`, `tls.connect`; the `tls` option of `http.serve` and `app.listen` — `examples/tls.fg`) — [–] `http.serve({ port, fetch })`: the form is `http.serve(port, handler, options)`
 
 ### Phase F — Permissions (medium)
 
@@ -264,21 +265,21 @@ to what already exists.
 
 - [x] `fogu test` + `fogu:test`
 - [x] `fogu fmt` (single style, no configuration)
-- [ ] `fogu doc`
+- [x] `fogu doc`
 - [x] `fogu build --compile` (binary with the code and the dependencies embedded)
 
 ### Phase H — Real concurrency (high)
 
-- [ ] M:N multi-threaded scheduler, `FOGU_THREADS`, non-blocking I/O
-- [ ] Transfer model between tasks and data race prevention
-- [ ] `cron` and HTTP servers without a manual `delay`/`tick` loop
+- [–] M:N multi-threaded scheduler, `FOGU_THREADS` — decided otherwise (see §9): `sync.Worker` for cores; non-blocking I/O is done (per-thread `epoll` reactor, direct HTTP)
+- [x] Transfer model between tasks and data race prevention — by isolation (see §9)
+- [~] HTTP servers without a manual loop: done (requests are served while the program waits). `cron` is driven by `cron.tick()` on purpose for now: no scheduler feature is added before its behaviour under load is settled (`cron_load.fg`: 10,000 jobs, 100,000 ticks, 100,000 jobs made and removed, memory back)
 
 ### Phase I — Bytecode VM and memory (very high)
 
 - [~] AST → bytecode compiler, VM (0.8.1, opt-in); closures in bytecode: not yet
 - [ ] Integrate the JIT with the VM
 - [ ] GC (tracing, or reference counting with cycle collection)
-- [ ] Fuzzing of the lexer, parser, bytecode loader and VM
+- [~] Fuzzing of the lexer and the parser (`tests/fuzz.rs`, see §15); the bytecode compiler and the VM: not yet
 
 ### Phase J — Extensibility and ecosystem (high)
 
@@ -293,12 +294,12 @@ to what already exists.
 - [x] `foguMQ-client` (FlowMQ v6 protocol: channels, pub/sub, RPC, job queues, API keys)
 - [x] `scylla` (ScyllaDB/Cassandra CQL client)
 - [x] `websocket`, `mqtt`, `nats`, `redis`, `amqp` (`fogu:rabbitmq`), `smtp` (`fogu:mail`), `yaml`, `toml`, `csv`, `excel`, `xml`, `s3`, `shell`, `ai`
-- [ ] `kafka`, `dns`, `context`
+- [x] `kafka` (`fogu:kafka`), `dns` (`fogu:dns`) — [–] `context`: deadlines are `timeout(d)` in `select`, `{ timeout }` options and `fogu:vm` deadlines
 - [x] `serial`, `modbus`, `usb`, `hdmi` (CEC) — [ ] `--allow-device`
 - [x] `docker`/`podman`, `service` (systemd), `ssh.mount`, `fs.remote`
 
 ### Phase L — 1.0
 
-- [ ] `fogu build --target wasm` (Core/Host)
-- [ ] Frozen grammar, `spec/grammar.ebnf`, complete conformance suite
-- [ ] Startup < 10 ms, complete documentation, FEP process
+- [x] `fogu build --compile --target wasm` (Core/Host: see §14)
+- [~] `spec/grammar.ebnf` (generated, done); the grammar is not frozen before 1.0; conformance suite: 230+ programs on three engines
+- [x] Startup < 10 ms (2–3 ms), FEP process (`docs/fep.md`) — [~] complete documentation

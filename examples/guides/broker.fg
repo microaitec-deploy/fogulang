@@ -13,7 +13,7 @@ const room = c.channel("math")
 const svc = room.act("add")?
 fg fn() {
     while true {
-        const [r, err] = svc.next()
+        const r, err = svc.next()
         if err != nil { break }
         r.reply(r.params.a + r.params.b)
     }

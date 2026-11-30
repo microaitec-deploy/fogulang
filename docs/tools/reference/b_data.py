@@ -153,7 +153,7 @@ import json5 from "fogu:json5"
 const cfg = json5.parse("{\n  // the server\n  host: 'localhost',\n  port: 0x1F90,\n  tags: ['web', 'api',],\n}")?
 print(cfg.host, cfg.port, cfg.tags)
 print(json5.stringify({ name: "fogu", "dash-key": 1, ratio: 0.5 }))
-const [_, err] = json5.parse("{ a: 1,\n  b: }")
+const _, err = json5.parse("{ a: 1,\n  b: }")
 print(err.message)
 ''',
                 "run": True,
@@ -189,7 +189,7 @@ print(err.message)
                 "example": r'''
 import markdown from "fogu:markdown"
 const src = "---\ntitle: Notes\n---\n# Intro\n\nSome *text* and a [link](https://fogu.dev).\n\n## Tasks\n\n- [x] parse\n- [ ] render\n"
-const [meta, body] = markdown.frontmatter(src)?
+const meta, body = markdown.frontmatter(src)?
 print(meta.title)
 print(markdown.toHtml(body, { headingIds: true }))
 print(markdown.toc(src))
@@ -257,7 +257,7 @@ db.run("INSERT INTO users (name, age) VALUES (?, ?)", ["Bob", 25])?
 print("inserted:", n)
 print(db.query("SELECT * FROM users WHERE age > ? ORDER BY name", [20])?)
 print(db.one("SELECT COUNT(*) AS n FROM users")?.n, db.driver)
-const [_, err] = db.query("SELECT * FROM nope")
+const _, err = db.query("SELECT * FROM nope")
 print(err != nil)
 ''',
                 "run": True,
@@ -378,7 +378,7 @@ const t2 = db.begin()
 t1.set("stock", 5)
 t2.set("stock", 7)
 t1.commit()?
-const [_, err] = t2.commit()
+const _, err = t2.commit()
 print(err != nil, db.get("stock"))
 db.close()
 ''',

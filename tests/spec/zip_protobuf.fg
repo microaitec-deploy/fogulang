@@ -19,11 +19,11 @@ zip.write("mem.tmp.zip", { "x.json": "{\"a\": 1}", "bin.dat": [0, 1, 255], "empt
 print(len(zip.list("mem.tmp.zip")?), zip.read("mem.tmp.zip", "bin.dat")?)
 zip.zip("secret.tmp.zip", "src.tmp.d/a.txt", { password: "s3cret" })?
 print(zip.list("secret.tmp.zip")?[0].encrypted, zip.read("secret.tmp.zip", "a.txt", { password: "s3cret" })?)
-const [x, e1] = zip.read("secret.tmp.zip", "a.txt")
+const x, e1 = zip.read("secret.tmp.zip", "a.txt")
 print(e1 != nil)
-const [y, e2] = zip.read("pack.tmp.zip", "nope.txt")
+const y, e2 = zip.read("pack.tmp.zip", "nope.txt")
 print(e2)
-const [z, e3] = zip.list("missing.tmp.zip")
+const z, e3 = zip.list("missing.tmp.zip")
 print(e3 != nil)
 
 // ---------- tar and gzip ----------
@@ -32,7 +32,7 @@ print(len(zip.listTar("pack.tmp.tar.gz")?) > 2)
 print(zip.untar("pack.tmp.tar.gz", "untar.tmp.d")?)
 const packed = zip.gzip("hello hello hello hello")
 print(packed[0], packed[1], zip.gunzip(packed)?)
-const [g, ge] = zip.gunzip([1, 2, 3])
+const g, ge = zip.gunzip([1, 2, 3])
 print(ge != nil)
 print(zip.gzipFile("src.tmp.d/a.txt", "a.tmp.txt.gz")?, zip.gunzipFile("a.tmp.txt.gz")?)
 print(fs.readText("a.tmp.txt")?)
@@ -67,11 +67,11 @@ print(schema.decode("shop.Order", bytes, { protoNames: true, enumNumbers: true }
 print(schema.decode("shop.Item", schema.encode("shop.Item", { sku: "x" })?, { defaults: true })?)
 print(schema.toJson("shop.Item", schema.fromJson("shop.Item", "{\"sku\":\"y\",\"qty\":3}")?)?)
 print(schema.validate("shop.Item", { sku: "ok" })?)
-const [v, ve] = schema.encode("shop.Item", { nope: 1 })
+const v, ve = schema.encode("shop.Item", { nope: 1 })
 print(ve)
-const [d, de] = schema.decode("shop.Item", [255, 255, 255])
+const d, de = schema.decode("shop.Item", [255, 255, 255])
 print(de != nil)
-const [p, pe] = protobuf.parse("message {")
+const p, pe = protobuf.parse("message {")
 print(pe != nil)
 schema.saveDescriptor("shop.tmp.pb")?
 const again = protobuf.loadDescriptor("shop.tmp.pb")?

@@ -90,12 +90,12 @@ Integrations [`fogu:mail`](#fogumail) [`fogu:ai`](#foguai) [`fogu:ssh`](#fogussh
 
 ### Conventions
 
-**Errors are values.** Operational failures — a missing file, a refused connection, a server error, malformed input — come back as an `error` value: handle them with `?` (propagate) or `const [value, err] = f()`. Programming mistakes — a wrong argument type, an unknown option — stop the program with a message. **Options** are passed as a last map argument: `f(x, { timeout: 5s })`. **Durations** accept a duration literal (`500ms`, `2s`, `1h`) or an int number of milliseconds; a duration has the fields `ns us ms` (int) and `seconds minutes hours` (float). Network operations wait cooperatively: other `fg` tasks keep running while one waits.
+**Errors are values.** Operational failures — a missing file, a refused connection, a server error, malformed input — come back as an `error` value: handle them with `?` (propagate) or `const value, err = f()`. Programming mistakes — a wrong argument type, an unknown option — stop the program with a message. **Options** are passed as a last map argument: `f(x, { timeout: 5s })`. **Durations** accept a duration literal (`500ms`, `2s`, `1h`) or an int number of milliseconds; a duration has the fields `ns us ms` (int) and `seconds minutes hours` (float). Network operations wait cooperatively: other `fg` tasks keep running while one waits.
 
 ```fogu
 import json from "fogu:json"
 
-const [cfg, err] = json.parse("{ broken")      // an error value, not a crash
+const cfg, err = json.parse("{ broken")      // an error value, not a crash
 if err != nil {
     print("invalid config:", err.message)
 }
@@ -483,7 +483,7 @@ Runtime type checks, lenient conversions and schemas for data that comes from ou
 - `types.object({ field: schema | spec, … }, { strict }) · types.list(item) · types.map(values)` → Schema — A map with those fields (a field made with `.optional()` may be missing or nil; `strict` refuses unknown fields); a list of `item`; a map whose values match `values`.
 - `types.enum([values]) · types.literal(v) · types.union([schemas]) · types.instance("Date") · types.schema(spec)` → Schema — One of the values; exactly `v`; a value that matches one of the schemas; a struct or native object by name; a plain spec as a schema.
 - `schema.min(n) max(n) minLen(n) maxLen(n) length(n) pattern(re) email() url() uuid() oneOf([…]) optional() nullable() default(v) strict() describe(text)` → Schema — The constraints of the spec table (`min`/`max` are the value of a number or the length of a text, list or map); `default(v)` fills a missing field in `parse` and `coerce`.
-- `schema.parse(v)` → value · error — `v` with its defaults, or an error value with the first problem (`const [u, err] = User.parse(body)`).
+- `schema.parse(v)` → value · error — `v` with its defaults, or an error value with the first problem (`const u, err = User.parse(body)`).
 - `schema.safeParse(v)` → map — `{ ok: true, value }`, or `{ ok: false, errors: [every problem] }`.
 - `schema.is(v) · validate(v) · assert(v) · coerce(v) · spec()` → bool · list · value · value · error · map — As the module functions, for this schema; `spec()` is the plain spec it stands for (usable anywhere a spec is).
 
@@ -641,7 +641,7 @@ fs.append("data/a.txt", "\nworld")?
 print(fs.readLines("data/a.txt")?, fs.stat("data/a.txt")?.size)
 fs.copy("data/a.txt", "data/logs/b.txt")?
 print(fs.list("data")?, fs.glob("data/**/*.txt"))
-const [_, err] = fs.readText("missing.txt")
+const _, err = fs.readText("missing.txt")
 print(err != nil)
 fs.removeAll("data")?
 print(fs.exists("data"))
@@ -739,7 +739,7 @@ A program that exits with a non-zero code is not an error: check `ok` and `code`
 import process from "fogu:process"
 const r = process.run("git", ["--version"])?
 print(r.ok, r.code, r.stdout.starts_with("git version"))
-const [_, err] = process.run("no-such-program-xyz")
+const _, err = process.run("no-such-program-xyz")
 print(err != nil)
 ```
 
@@ -927,7 +927,7 @@ const avg = readings.map((r) => r.value).chunk(5).map((b) => b.reduce((a, x) => 
 for v in avg { print("average", v) }
 
 // an error value from a function ends the stream; the terminal returns it
-const [_, err] = stream.of(1, 2, 0, 4).map((x) => {
+const _, err = stream.of(1, 2, 0, 4).map((x) => {
     if x == 0 { return nil, error("division by zero") }
     return 12 / x
 }).toList()
@@ -1053,7 +1053,7 @@ print(crypto.hash("sha256", "abc"))
 print(crypto.hmac("sha256", "key", "The quick brown fox jumps over the lazy dog"))
 const box = crypto.encrypt("card 4242", "my secret")
 print(crypto.decrypt(box, "my secret")?)
-const [_, err] = crypto.decrypt(box, "wrong")
+const _, err = crypto.decrypt(box, "wrong")
 print(err)
 const h = crypto.hashPassword("hunter2")
 print(crypto.verifyPassword("hunter2", h), crypto.verifyPassword("hunter3", h))
@@ -1111,7 +1111,7 @@ print(password.info(b), password.needsRehash(b))
 const secret = { pepper: "kept outside the database" }
 const p = password.hash("hunter2", { algorithm: "scrypt", n: 16384, pepper: secret.pepper })
 print(password.verify("hunter2", p, secret), password.verify("hunter2", p))
-const [_, err] = password.verify("hunter2", "not a hash")
+const _, err = password.verify("hunter2", "not a hash")
 print(err)
 print(len(password.generate()), len(password.generate(24, { symbols: false })), password.passphrase(4).split("-").len())
 print(password.strength("password").score, password.strength("correct horse battery staple 9!").score)
@@ -1300,7 +1300,7 @@ import json5 from "fogu:json5"
 const cfg = json5.parse("{\n  // the server\n  host: 'localhost',\n  port: 0x1F90,\n  tags: ['web', 'api',],\n}")?
 print(cfg.host, cfg.port, cfg.tags)
 print(json5.stringify({ name: "fogu", "dash-key": 1, ratio: 0.5 }))
-const [_, err] = json5.parse("{ a: 1,\n  b: }")
+const _, err = json5.parse("{ a: 1,\n  b: }")
 print(err.message)
 ```
 
@@ -1331,7 +1331,7 @@ CommonMark plus the GitHub extensions (tables, strikethrough, task lists, footno
 ```fogu
 import markdown from "fogu:markdown"
 const src = "---\ntitle: Notes\n---\n# Intro\n\nSome *text* and a [link](https://fogu.dev).\n\n## Tasks\n\n- [x] parse\n- [ ] render\n"
-const [meta, body] = markdown.frontmatter(src)?
+const meta, body = markdown.frontmatter(src)?
 print(meta.title)
 print(markdown.toHtml(body, { headingIds: true }))
 print(markdown.toc(src))
@@ -1421,7 +1421,7 @@ db.run("INSERT INTO users (name, age) VALUES (?, ?)", ["Bob", 25])?
 print("inserted:", n)
 print(db.query("SELECT * FROM users WHERE age > ? ORDER BY name", [20])?)
 print(db.one("SELECT COUNT(*) AS n FROM users")?.n, db.driver)
-const [_, err] = db.query("SELECT * FROM nope")
+const _, err = db.query("SELECT * FROM nope")
 print(err != nil)
 ```
 
@@ -1544,7 +1544,7 @@ const t2 = db.begin()
 t1.set("stock", 5)
 t2.set("stock", 7)
 t1.commit()?
-const [_, err] = t2.commit()
+const _, err = t2.commit()
 print(err != nil, db.get("stock"))
 db.close()
 ```
@@ -1798,7 +1798,7 @@ import http from "fogu:http"
 const r = http.get("http://127.0.0.1:8080/hello")?
 print(r.status, r.headers["content-type"], r.json())
 print(http.get("http://127.0.0.1:8080/nope")?.status)
-const [_, err] = http.get("http://127.0.0.1:1/")
+const _, err = http.get("http://127.0.0.1:1/")
 print(err != nil)
 ```
 
@@ -2066,8 +2066,8 @@ const token = jwt.sign({ sub: "42", role: "admin" }, "s3cret", { expiresIn: 1h, 
 const claims = jwt.verify(token, "s3cret", { issuer: "fogu" })?
 print(claims.sub, claims.role, claims.exp - claims.iat)
 print(jwt.decode(token)?.header)
-const [_, e1] = jwt.verify(token, "wrong")
-const [_, e2] = jwt.verify(jwt.sign({ a: 1 }, "s3cret", { expiresIn: -10 }), "s3cret")
+const _, e1 = jwt.verify(token, "wrong")
+const _, e2 = jwt.verify(jwt.sign({ a: 1 }, "s3cret", { expiresIn: -10 }), "s3cret")
 print(e1, e2)
 ```
 
@@ -2583,7 +2583,7 @@ const c = tls.connect(server.addr, { ca: pair.cert, serverName: "localhost" })?
 c.writeLine("tls")?
 print(c.readLine()?, c.protocol, c.peerCert.commonName)
 c.close()
-const [_, err] = tls.connect(server.addr)       // the system roots do not trust it
+const _, err = tls.connect(server.addr)       // the system roots do not trust it
 print(typeof(err))
 ```
 
@@ -2633,13 +2633,20 @@ false [order]
 import cron from "fogu:cron"
 ```
 
-Jobs run when the program calls `cron.tick()` (typically in its main loop).
+Jobs run when the program calls `cron.tick()` (typically in its main loop). `tick()` runs the jobs that are due one after the other and returns when they have ended: two runs of a job never overlap, and a job slower than its interval skips the runs it missed instead of queuing them. A `tick()` with nothing due costs one comparison, whatever the number of jobs.
 
-- `cron.every(interval, fn)` → nil — A job every `interval` (duration, ms or a str like `"2s"`; at least 1 ms).
-- `cron.schedule(expression, fn)` → nil — 5-field cron expression (`"*/5 * * * *"`), evaluated in UTC : each field is a list of `*`, `n` or `a-b`, each with an optional `/step`; month and weekday names (`JAN`, `MON-FRI`); weekday 7 is Sunday; the macros `@yearly @monthly @weekly @daily @hourly`. When both day of month and day of week are restricted, a day matches either (as in Vixie cron). An invalid expression, one that never matches a date (`0 0 31 2 *`) or `L W # ?` stops the program.
+- `cron.every(interval, fn)` → CronJob — A job every `interval` (duration, ms or a str like `"2s"`; at least 1 ms). Returns the job (below).
+- `cron.schedule(expression, fn)` → CronJob — 5-field cron expression (`"*/5 * * * *"`), evaluated in UTC : each field is a list of `*`, `n` or `a-b`, each with an optional `/step`; month and weekday names (`JAN`, `MON-FRI`); weekday 7 is Sunday; the macros `@yearly @monthly @weekly @daily @hourly`. When both day of month and day of week are restricted, a day matches either (as in Vixie cron). An invalid expression, one that never matches a date (`0 0 31 2 *`) or `L W # ?` stops the program.
 - `cron.tick()` → int — Runs the jobs that are due; returns how many ran.
 - `cron.list()` → list — Job names (`every(10ms)`, the cron expression…).
 - `cron.clear()` → nil — Removes every job.
+- `cron.stop()` → nil — Suspends every job: `tick()` runs nothing until `cron.start()`. The jobs stay registered.
+- `cron.start()` → nil — Resumes after `stop()`. The runs missed meanwhile are not made up: each job waits its interval (or its next date) from now.
+- `cron.restart()` → nil — Resumes, and every running job starts its wait over from now.
+- `cron.reset()` → nil — Every job as if it had just been registered: running (also those stopped one by one), its wait starting now, `runs` back to 0.
+- `cron.running()` → bool — False between `cron.stop()` and `cron.start()`.
+- `job.stop() · job.start() · job.restart() · job.reset()` → nil — The same for one job: `stop` keeps it registered without running it; `start` runs it again, waiting from now (a job that is running keeps its cadence); `restart` starts its wait over from now; `reset` also puts `runs` back to 0. On a removed job they stop the program.
+- `job.remove()` → bool — Removes the job; false when it was removed already. Fields: `job.name`, `job.running` (false while it or the scheduler is stopped), `job.runs` (how many times it ran), `job.removed`.
 
 ```fogu
 import cron from "fogu:cron"
@@ -2652,12 +2659,28 @@ for i in 0..6 {
     time.delay(10ms)
 }
 print(beats >= 3, cron.list())
+
+const job = cron.every(10ms, () => { beats = beats + 100 })
+job.stop()                               // registered, but it does not run
+time.delay(15ms)
+cron.tick()
+print(beats < 100, job.running, job.runs)
+job.start()                              // waits its interval from now
+time.delay(15ms)
+cron.tick()
+print(beats >= 100, job.runs)
+cron.stop()                              // every job
+print(cron.running(), job.running)
+cron.clear()
 ```
 
 output:
 
 ```text
 true [every(10ms), schedule(0 3 * * *)]
+true false 0
+true 1
+false false
 ```
 
 ## fogu:nats
@@ -2847,7 +2870,7 @@ const room = c.channel("chat")
 const svc = room.act("add")?
 fg fn() {
     while true {
-        const [r, err] = svc.next()
+        const r, err = svc.next()
         if err != nil { break }          // the broker closed
         r.reply(r.params.a + r.params.b)
     }
@@ -3096,7 +3119,7 @@ const r = mailer.send({
 print(r)
 const gmail = mail.connect({ provider: "gmail", user: "me@gmail.com", password: "app-password" })?
 print(gmail.host, gmail.port, gmail.secure)
-const [_, err] = mailer.send({ to: "not-an-address", subject: "x", text: "x" })
+const _, err = mailer.send({ to: "not-an-address", subject: "x", text: "x" })
 print(err)
 ```
 
@@ -3237,7 +3260,7 @@ s.upload("dist/app", "/srv/app")?
 const db = s.forward(0, "127.0.0.1", 5432)?          // the server's PostgreSQL, locally
 print("postgres://app@127.0.0.1:" + str(db.localPort) + "/app")
 db.close()
-const [_, busy] = s.forward(8080, "127.0.0.1", 80, { bind: "127.0.0.1" })
+const _, busy = s.forward(8080, "127.0.0.1", 80, { bind: "127.0.0.1" })
 print(busy)                                          // 8080 is taken on this machine
 const r = s.reverse(0, "127.0.0.1", 3000)?                 // the server picks the port
 print("server port", r.port, "pid", r.pid())
@@ -3306,7 +3329,7 @@ shell.run(`echo ok > data/${shell.quote(name)}`)?
 print(shell.text("echo \"$WHO has $(cat data/fruits.txt | wc -l) fruits\"", { env: { WHO: "Ana" } })?)
 const r = shell.run("grep kiwi data/fruits.txt || echo 'no kiwi'")?
 print(r.ok, r.stdout.trim())
-const [_, err] = shell.text("cat missing.txt")
+const _, err = shell.text("cat missing.txt")
 print(err)
 ```
 
@@ -3547,7 +3570,7 @@ const square = vm.Script("n * n")?
 print([1, 2, 3].map((n) => square.runInNewContext({ n: n })?))
 const add = vm.compileFunction("return a + b", ["a", "b"])?
 print(add(2, 3))
-const [v, err] = vm.runInNewContext("while true {}", nil, { timeout: 50ms })
+const v, err = vm.runInNewContext("while true {}", nil, { timeout: 50ms })
 print(err)
 print(vm.runInNewContext("1 +", nil, "bad.fg"))
 ```
@@ -3624,7 +3647,7 @@ fn apiFor(name) {
 fn emit(event, data) {
     const out = []
     for h in hooks[event] ?? [] {
-        const [r, err] = vm.runInNewContext("hook(data)", { hook: h.fn, data: data }, { timeout: 50ms, filename: h.plugin })
+        const r, err = vm.runInNewContext("hook(data)", { hook: h.fn, data: data }, { timeout: 50ms, filename: h.plugin })
         if err != nil {
             out.push(`${h.plugin}: failed (${err.message})`)
         } else {
@@ -3658,7 +3681,7 @@ const sources = {
 const contexts = {}
 for name, code in sources {
     const ctx = vm.createContext(apiFor(name))
-    const [_, err] = vm.runInContext(code, ctx, { filename: name + ".fg", timeout: 100ms })
+    const _, err = vm.runInContext(code, ctx, { filename: name + ".fg", timeout: 100ms })
     if err != nil { print("could not load", name, err.message) }
     contexts[name] = ctx
 }
@@ -3848,7 +3871,7 @@ const page = html.render("<h1>{{ title }}</h1>{% for p in items %}<li>{{ loop.in
     items: [{ name: "café" }, { name: "pão" }],
 })?
 print(page)
-const [_, err] = html.render("{% if %}", {})
+const _, err = html.render("{% if %}", {})
 print(err)
 ```
 
@@ -4264,7 +4287,7 @@ const bytes = schema.encode("shop.Order", { id: 42, customerName: "Ana", items: 
 print(len(bytes), "bytes")
 print(schema.decode("shop.Order", bytes)?)
 print(schema.toJson("shop.Order", bytes)?)
-const [_, err] = schema.encode("shop.Item", { nope: 1 })
+const _, err = schema.encode("shop.Item", { nope: 1 })
 print(err)
 ```
 

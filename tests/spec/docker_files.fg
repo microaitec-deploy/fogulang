@@ -37,5 +37,5 @@ const c = docker.readCompose("compose.tmp.yaml")?
 c.services.web.restart = "always"
 print(docker.composeString({ services: { web: c.services.web } }))
 print(docker.compose("compose.tmp.yaml", { project: "shop" }), docker.service("api").name)
-const [r, e] = docker.readCompose("missing.tmp.yaml")
+const r, e = docker.readCompose("missing.tmp.yaml")
 print(e != nil)

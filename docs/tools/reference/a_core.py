@@ -37,7 +37,7 @@ SECTIONS = [
                 "h3": "Conventions",
                 "text": "<strong>Errors are values.</strong> Operational failures — a missing file, a refused "
                 "connection, a server error, malformed input — come back as an <code>error</code> value: handle them "
-                "with <code>?</code> (propagate) or <code>const [value, err] = f()</code>. Programming mistakes — a "
+                "with <code>?</code> (propagate) or <code>const value, err = f()</code>. Programming mistakes — a "
                 "wrong argument type, an unknown option — stop the program with a message. "
                 "<strong>Options</strong> are passed as a last map argument: <code>f(x, { timeout: 5s })</code>. "
                 "<strong>Durations</strong> accept a duration literal (<code>500ms</code>, <code>2s</code>, "
@@ -47,7 +47,7 @@ SECTIONS = [
                 "example": r'''
 import json from "fogu:json"
 
-const [cfg, err] = json.parse("{ broken")      // an error value, not a crash
+const cfg, err = json.parse("{ broken")      // an error value, not a crash
 if err != nil {
     print("invalid config:", err.message)
 }
@@ -388,7 +388,7 @@ print(json.stringify({ ok: true, list: [1, 2.5, nil] }))
                     ("types.object({ field: schema | spec, … }, { strict }) · types.list(item) · types.map(values)", "Schema", "A map with those fields (a field made with <code>.optional()</code> may be missing or nil; <code>strict</code> refuses unknown fields); a list of <code>item</code>; a map whose values match <code>values</code>."),
                     ("types.enum([values]) · types.literal(v) · types.union([schemas]) · types.instance(\"Date\") · types.schema(spec)", "Schema", "One of the values; exactly <code>v</code>; a value that matches one of the schemas; a struct or native object by name; a plain spec as a schema."),
                     ("schema.min(n) max(n) minLen(n) maxLen(n) length(n) pattern(re) email() url() uuid() oneOf([…]) optional() nullable() default(v) strict() describe(text)", "Schema", "The constraints of the spec table (<code>min</code>/<code>max</code> are the value of a number or the length of a text, list or map); <code>default(v)</code> fills a missing field in <code>parse</code> and <code>coerce</code>."),
-                    ("schema.parse(v)", "value · error", "<code>v</code> with its defaults, or an error value with the first problem (<code>const [u, err] = User.parse(body)</code>)."),
+                    ("schema.parse(v)", "value · error", "<code>v</code> with its defaults, or an error value with the first problem (<code>const u, err = User.parse(body)</code>)."),
                     ("schema.safeParse(v)", "map", "<code>{ ok: true, value }</code>, or <code>{ ok: false, errors: [every problem] }</code>."),
                     ("schema.is(v) · validate(v) · assert(v) · coerce(v) · spec()", "bool · list · value · value · error · map", "As the module functions, for this schema; <code>spec()</code> is the plain spec it stands for (usable anywhere a spec is)."),
                 ],
@@ -533,7 +533,7 @@ fs.append("data/a.txt", "\nworld")?
 print(fs.readLines("data/a.txt")?, fs.stat("data/a.txt")?.size)
 fs.copy("data/a.txt", "data/logs/b.txt")?
 print(fs.list("data")?, fs.glob("data/**/*.txt"))
-const [_, err] = fs.readText("missing.txt")
+const _, err = fs.readText("missing.txt")
 print(err != nil)
 fs.removeAll("data")?
 print(fs.exists("data"))
@@ -618,7 +618,7 @@ print(path.normalize("a/./b/../c"), path.isAbsolute("/etc"), path.isAbsolute("et
 import process from "fogu:process"
 const r = process.run("git", ["--version"])?
 print(r.ok, r.code, r.stdout.starts_with("git version"))
-const [_, err] = process.run("no-such-program-xyz")
+const _, err = process.run("no-such-program-xyz")
 print(err != nil)
 ''',
                 "run": True,
@@ -790,7 +790,7 @@ const avg = readings.map((r) => r.value).chunk(5).map((b) => b.reduce((a, x) => 
 for v in avg { print("average", v) }
 
 // an error value from a function ends the stream; the terminal returns it
-const [_, err] = stream.of(1, 2, 0, 4).map((x) => {
+const _, err = stream.of(1, 2, 0, 4).map((x) => {
     if x == 0 { return nil, error("division by zero") }
     return 12 / x
 }).toList()
@@ -903,7 +903,7 @@ print(crypto.hash("sha256", "abc"))
 print(crypto.hmac("sha256", "key", "The quick brown fox jumps over the lazy dog"))
 const box = crypto.encrypt("card 4242", "my secret")
 print(crypto.decrypt(box, "my secret")?)
-const [_, err] = crypto.decrypt(box, "wrong")
+const _, err = crypto.decrypt(box, "wrong")
 print(err)
 const h = crypto.hashPassword("hunter2")
 print(crypto.verifyPassword("hunter2", h), crypto.verifyPassword("hunter3", h))
@@ -950,7 +950,7 @@ print(password.info(b), password.needsRehash(b))
 const secret = { pepper: "kept outside the database" }
 const p = password.hash("hunter2", { algorithm: "scrypt", n: 16384, pepper: secret.pepper })
 print(password.verify("hunter2", p, secret), password.verify("hunter2", p))
-const [_, err] = password.verify("hunter2", "not a hash")
+const _, err = password.verify("hunter2", "not a hash")
 print(err)
 print(len(password.generate()), len(password.generate(24, { symbols: false })), password.passphrase(4).split("-").len())
 print(password.strength("password").score, password.strength("correct horse battery staple 9!").score)

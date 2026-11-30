@@ -2,7 +2,7 @@
 import json from "fogu:json"
 
 fn parsePort(text) {
-    const [n, err] = json.parse(text)
+    const n, err = json.parse(text)
     if err != nil || typeof(n) != "int" {
         return nil, error(`not a number: ${text}`)
     }
@@ -20,7 +20,7 @@ fn loadConfig(text) {
 }
 
 for input in ["{\"port\": 8080}", "{\"port\": 70000}", "{\"port\": \"x\"}", "{oops"] {
-    const [cfg, err] = loadConfig(input)
+    const cfg, err = loadConfig(input)
     if err != nil {
         print("✗", err.message)
     } else {

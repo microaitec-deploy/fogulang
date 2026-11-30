@@ -17,7 +17,7 @@ const origin = new Point(1, 2)
 const _hidden = 7
 
 export { greeting, double as twice, settings, Point, origin, sum as add }
-export const [first, second] = [10, 20]
+export const first, second = [10, 20]
 
 export default fn describe(p) {
     return `Point(${p.x}, ${p.y})`

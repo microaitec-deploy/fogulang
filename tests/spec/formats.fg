@@ -28,7 +28,7 @@ const back = excel.read("shop.tmp.xlsx")?
 print(back[0], back[2].price)
 print(excel.read("shop.tmp.xlsx", { sheet: "Totals", header: false })?)
 print(excel.read("shop.tmp.xlsx", { sheet: "*" })?.Totals)
-const [_, missing] = excel.read("nope.tmp.xlsx")
+const _, missing = excel.read("nope.tmp.xlsx")
 print(missing != nil)
 
 // ---------- YAML ----------
@@ -38,7 +38,7 @@ print(yaml.stringify({ app: "fogu", tags: ["a", "b"], nested: { x: 1.5 } }))
 print(yaml.parseAll("a: 1\n---\na: 2\n")?)
 yaml.write("cfg.tmp.yaml", cfg)?
 print(yaml.read("cfg.tmp.yaml")?.server.host)
-const [_, badYaml] = yaml.parse("a: [1, 2")
+const _, badYaml = yaml.parse("a: [1, 2")
 print(badYaml != nil)
 
 // ---------- TOML ----------
@@ -47,7 +47,7 @@ print(t.title, t.owner.born, t.servers.map((s) => s.ip))
 print(toml.stringify({ name: "app", version: 2, skip: nil, db: { url: "sqlite://x.db", pool: 5 } }))
 toml.write("cfg.tmp.toml", t)?
 print(toml.read("cfg.tmp.toml")?.servers[1].ip)
-const [_, badToml] = toml.parse("a = ")
+const _, badToml = toml.parse("a = ")
 print(badToml != nil)
 
 // ---------- XML ----------
@@ -57,7 +57,7 @@ print(doc.children[0].attrs.id, doc.children[0].text, doc.children[1].children, 
 print(xml.stringify({ name: "note", attrs: { to: "Ana & Bob" }, children: [{ name: "body", text: "1 < 2" }] }, { declaration: false, pretty: false }))
 xml.write("doc.tmp.xml", doc)?
 print(xml.read("doc.tmp.xml")?.children[0].text)
-const [_, badXml] = xml.parse("<a><b></a>")
+const _, badXml = xml.parse("<a><b></a>")
 print(badXml != nil)
 
 for f in ["people.tmp.csv", "shop.tmp.xlsx", "cfg.tmp.yaml", "cfg.tmp.toml", "doc.tmp.xml"] { fs.remove(f)? }

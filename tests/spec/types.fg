@@ -13,7 +13,7 @@ print(types.of(1), types.of("x"), types.of(new User()), types.of(time.Date(0)), 
 
 // lenient conversions: an error value, or the default given
 print(types.toInt("42"), types.toInt(" 0x1F "), types.toInt("1_000"), types.toInt(7.0), types.toInt(true))
-const [_, e1] = types.toInt("4.5")
+const _, e1 = types.toInt("4.5")
 print(e1.message)
 print(types.toInt("abc", -1), types.toFloat("2.5"), types.toBool("yes"), types.toBool("off"), types.toStr(12))
 print(types.toList("abc"), types.toList(1..4), types.toMap([["a", 1], ["b", 2]]), types.toMap(new User()))
@@ -29,7 +29,7 @@ const UserSpec = {
 const good = { name: "Ana", email: "ana@x.io", tags: ["a"], role: "user" }
 print(types.is(good, UserSpec), types.check(good, UserSpec)?.name)
 const bad = { name: "", age: 200, email: "nope", tags: ["a", 2], role: "root" }
-const [_, e2] = types.check(bad, UserSpec)
+const _, e2 = types.check(bad, UserSpec)
 print(e2.message)
 for p in types.validate(bad, UserSpec) { print(" -", p) }
 print(types.validate({}, { id: "int" }), types.is(5, "int|str"), types.is(nil, "str?"), types.is([1, "a"], "[int]"))
@@ -40,7 +40,7 @@ print(types.validate({ a: 1, x: 2 }, { "$type": "map", fields: { a: "int" }, str
 const q = types.coerce({ page: "2", size: "50", debug: "true", ratio: "0.5", ids: ["1", "2"] },
     { page: "int", size: { "$type": "int", max: 100 }, debug: "bool", ratio: "float", ids: "[int]" })?
 print(q)
-const [_, e3] = types.coerce({ size: "500" }, { size: { "$type": "int", max: 100 } })
+const _, e3 = types.coerce({ size: "500" }, { size: { "$type": "int", max: 100 } })
 print(e3.message)
 
 // deep equality and copies
@@ -60,7 +60,7 @@ const Signup = types.object({
     site: types.str().url().nullable(),
 }, { strict: true })
 print(Signup.is({ name: "Ana", email: "ana@x.io", site: nil }))
-const [u, perr] = Signup.parse({ name: "Ana", email: "ana@x.io", site: nil })
+const u, perr = Signup.parse({ name: "Ana", email: "ana@x.io", site: nil })
 print(u.name, u.role, u.tags, perr)
 const r = Signup.safeParse({ name: "", email: "nope", tags: ["a", "b", "c", "d"], role: "root", extra: 1 })
 print(r.ok)
@@ -69,7 +69,7 @@ const Q = types.object({ page: types.int().default(1), size: types.int().max(100
 print(Q.coerce({ page: "2", debug: "true" })?)
 const Id = types.union([types.int().min(1), types.str().uuid()])
 print(Id.is(7), Id.is("x"), Id.is(0))
-const [_, uerr] = Id.parse(0)
+const _, uerr = Id.parse(0)
 print(uerr.message)
 const Base = types.str()
 const Short = Base.max(3)

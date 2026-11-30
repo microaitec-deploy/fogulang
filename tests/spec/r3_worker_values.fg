@@ -10,7 +10,7 @@ fn plain() { return { a: [1, 2.5, "x", nil, true] } }
 fn retfn() { return (x) => x }
 fn echo(v) { return v }
 `)?
-const [v, e] = w.call("boom")
+const v, e = w.call("boom")
 print(v, typeof(e), e.message)
 const d = w.call("deep")?
 print(typeof(d.items[1]), d.items[1].message, d.ratio, d.top, d.low)

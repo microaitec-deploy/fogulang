@@ -957,3 +957,173 @@ fn build_compile_leaves_out_package_tests_and_excludes() {
     let o = Command::new(&exe).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "hi there", "{}", text(&o));
 }
+
+/// `fogu check --escape` (docs/architecture/memory-scopes.md, phase 1): the
+/// answer for tests/escape/handler.fg is pinned in handler.txt, and the
+/// analysis reads every program of the repository without failing.
+#[test]
+fn check_escape_lists_where_containers_live() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let d = TempDir::new("escape");
+    let src = fs::read_to_string(root.join("tests/escape/handler.fg")).unwrap();
+    d.write("handler.fg", &src);
+    let o = fogu(d.path(), &["check", "--escape", "handler.fg"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let want = fs::read_to_string(root.join("tests/escape/handler.txt")).unwrap().replace("\r\n", "\n");
+    assert_eq!(text(&o), want);
+
+    // --json: the same answer as data
+    let o = fogu(d.path(), &["check", "--escape", "--json", "handler.fg"]);
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(j["escape"]["scoped"], 5);
+    assert_eq!(j["escape"]["shared"], 3);
+    let row = j["escape"]["locals"].as_array().unwrap().iter().find(|l| l["name"] == "row").unwrap();
+    assert_eq!(row["tier"], "scoped");
+    assert_eq!(row["keptBy"], "rows");
+    assert_eq!(row["function"], "render");
+    // without the flag nothing of it is computed or printed
+    let o = fogu(d.path(), &["check", "--json", "handler.fg"]);
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(j.get("escape").is_none());
+
+    // every program of the repository: an answer for each, whatever it does
+    for folder in ["tests/spec", "examples", "bench"] {
+        let o = fogu(d.path(), &["check", "--escape", "--json", root.join(folder).to_str().unwrap()]);
+        let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{}: {}\n{}", folder, e, text(&o)));
+        let (scoped, shared) = (j["escape"]["scoped"].as_u64().unwrap(), j["escape"]["shared"].as_u64().unwrap());
+        assert_eq!(j["escape"]["locals"].as_array().unwrap().len() as u64, scoped + shared, "{}", folder);
+        assert!(scoped + shared > 0, "{}", folder);
+    }
+}
+
+/// `fogu audit`: the packages of fogu.lock against what is installed.
+#[test]
+fn audit_checks_the_lock_against_what_is_installed() {
+    let lib = TempDir::new("audit-lib");
+    lib.write("fogu.json", "{ \"name\": \"lib1\", \"version\": \"1.2.0\", \"license\": \"MIT\", \"entry\": \"main.fg\" }\n");
+    lib.write("main.fg", "export fn one() { return 1 }\n");
+    let d = TempDir::new("audit");
+    assert!(fogu(d.path(), &["init", "-y"]).status.success());
+    // no dependencies yet
+    let o = fogu(d.path(), &["audit"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = fogu(d.path(), &["add", lib.path().to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    let o = fogu(d.path(), &["audit"]);
+    assert!(o.status.success(), "{}", text(&o));
+    // a package added from a folder is named after the folder
+    assert!(text(&o).contains("@1.2.0  MIT"), "{}", text(&o));
+    assert!(text(&o).contains("1 package(s), 0 problem(s)"), "{}", text(&o));
+    // it does not claim what it does not do
+    assert!(text(&o).contains("no list of known vulnerabilities"), "{}", text(&o));
+
+    // a file of the installed package changed since it was locked
+    let store = d.path().join(".fogu-home").join("fogu_modules");
+    let installed = fs::read_dir(&store).unwrap().flatten().map(|e| e.path()).find(|p| p.is_dir()).unwrap();
+    fs::write(installed.join("main.fg"), "export fn one() { return 2 }\n").unwrap();
+    let o = fogu(d.path(), &["audit"]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("its files changed since it was locked"), "{}", text(&o));
+    let o = fogu(d.path(), &["audit", "--json"]);
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(j["ok"], false);
+    assert_eq!(j["problems"], 1);
+    assert_eq!(j["packages"][0]["license"], "MIT");
+
+    // not installed at all
+    fs::remove_dir_all(&installed).unwrap();
+    let o = fogu(d.path(), &["audit"]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("not installed"), "{}", text(&o));
+}
+
+/// `fogu doc`: what a file exports, with the comments above each declaration.
+#[test]
+fn doc_writes_what_a_file_exports() {
+    let d = TempDir::new("doc");
+    d.write(
+        "lib.fg",
+        "// lib: greetings.\n\n// Greets someone.\n// `times` repeats it.\nexport fn greet(who: str, times: int = 1, ...extra): str {\n    return who\n}\n\n// The answer.\nexport const ANSWER = 42\n\n         export struct Point {\n    x = 0\n    _secret = 1\n    fn norm2(): int { return this.x }\n    fn _hidden() {}\n}\n\nexport const double = (x: int): int => x * 2\nfn internal() {}\n",
+    );
+    let o = fogu(d.path(), &["doc", "lib.fg"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let want = concat!(
+        "# lib.fg\n\nlib: greetings.\n\n",
+        "## fn greet\n\n```fogu\nfn greet(who: str, times: int = 1, ...extra): str\n```\n\nGreets someone.\n`times` repeats it.\n\n",
+        "## const ANSWER\n\n```fogu\nconst ANSWER = 42\n```\n\nThe answer.\n\n",
+        "## struct Point\n\n```fogu\nstruct Point {\n    x = 0\n    fn norm2(): int\n}\n```\n\n",
+        "## fn double\n\n```fogu\nconst double = fn(x: int): int\n```\n",
+    );
+    assert_eq!(text(&o), want);
+    // -o writes a file; a file that exports nothing is an error
+    let o = fogu(d.path(), &["doc", "lib.fg", "-o", "API.md"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read_to_string(d.path().join("API.md")).unwrap().replace("\r\n", "\n"), want);
+    d.write("none.fg", "print(1)\n");
+    let o = fogu(d.path(), &["doc", "none.fg"]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("no file exports anything"), "{}", text(&o));
+}
+
+/// The contracts of `fogu audit` and `fogu doc`: exit codes, bad input, and
+/// the same documentation whatever the folder the command is run from.
+#[test]
+fn audit_and_doc_contracts() {
+    let d = TempDir::new("contracts");
+    d.write("sub/lib.fg", "// Adds one.\nexport fn inc(x: int): int { return x + 1 }\n");
+    let abs = d.path().join("sub").join("lib.fg");
+
+    // doc: a relative path, an absolute one, and from inside the folder
+    let rel = fogu(d.path(), &["doc", "sub/lib.fg"]);
+    assert!(rel.status.success(), "{}", text(&rel));
+    assert!(text(&rel).starts_with("# sub/lib.fg\n"), "{}", text(&rel));
+    let by_abs = fogu(d.path(), &["doc", abs.to_str().unwrap()]);
+    assert_eq!(text(&by_abs), text(&rel));
+    let inside = fogu(&d.path().join("sub"), &["doc", "lib.fg"]);
+    assert_eq!(text(&inside).replacen("# lib.fg", "# sub/lib.fg", 1), text(&rel));
+    // a folder: the same file is found
+    let folder = fogu(d.path(), &["doc", "sub"]);
+    assert_eq!(text(&folder), text(&rel));
+
+    // doc: help is 0, a bad option or a missing value is 2, bad input is 1
+    assert_eq!(fogu(d.path(), &["doc", "--help"]).status.code(), Some(0));
+    assert_eq!(fogu(d.path(), &["doc", "--nope"]).status.code(), Some(2));
+    assert_eq!(fogu(d.path(), &["doc", "sub/lib.fg", "-o"]).status.code(), Some(2));
+    assert_eq!(fogu(d.path(), &["doc", "missing.fg"]).status.code(), Some(1));
+    d.write("broken.fg", "export fn (((\n");
+    let o = fogu(d.path(), &["doc", "broken.fg"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o).contains("broken.fg"), "{}", text(&o));
+    // not text at all
+    fs::write(d.path().join("binary.fg"), [0xffu8, 0xfe, 0x00, 0x80, 0xc3]).unwrap();
+    assert_eq!(fogu(d.path(), &["doc", "binary.fg"]).status.code(), Some(1));
+
+    // audit: no project, help, a bad option, a manifest that is not JSON
+    let o = fogu(d.path(), &["audit"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert_eq!(fogu(d.path(), &["audit", "--help"]).status.code(), Some(0));
+    assert!(fogu(d.path(), &["init", "-y"]).status.success());
+    assert_eq!(fogu(d.path(), &["audit"]).status.code(), Some(0));
+    assert_ne!(fogu(d.path(), &["audit", "--nope"]).status.code(), Some(0));
+    // a dependency that was never locked is a problem, in text and in JSON
+    let manifest = d.path().join("fogu.json");
+    let mut m: serde_json::Value = serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
+    m["dependencies"] = serde_json::json!({ "ghost": "github:nobody/ghost" });
+    fs::write(&manifest, serde_json::to_string_pretty(&m).unwrap()).unwrap();
+    let o = fogu(d.path(), &["audit"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o).contains("ghost"), "{}", text(&o));
+    let o = fogu(d.path(), &["audit", "--json"]);
+    assert_eq!(o.status.code(), Some(1));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(j["ok"], false);
+    // a lock that is not JSON locks nothing: the dependency is still a problem
+    fs::write(d.path().join("fogu.lock"), "{ not json").unwrap();
+    assert_eq!(fogu(d.path(), &["audit"]).status.code(), Some(1));
+    // a manifest that is not JSON: an error, not a crash
+    fs::write(&manifest, "{ not json").unwrap();
+    let o = fogu(d.path(), &["audit"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o).contains("fogu.json"), "{}", text(&o));
+}

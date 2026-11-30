@@ -150,11 +150,11 @@ if err != nil {
   `const v, err = f()` (or `const [v, err] = f()`) splits a tuple; an `error` gives `nil, err`; **any other
   value is one result** — a list returned by `db.query` or `json.parse` gives
   `[theList, nil]`, never its items. Only a list written in the declaration itself
-  is split: `const [a, b] = [1, 2]`. To take items of a list, index it (`xs[0]`).
+  is split: `const a, b = [1, 2]`. To take items of a list, index it (`xs[0]`).
 - `?` returns the error to the caller: it reacts to an `error` or a tuple whose
   last value is an `error`, never to a list. At the **top level** an error reaching
   `?` stops the program with that message, which is fine for scripts. Use
-  `const [v, err] = …` where the program must continue.
+  `const v, err = …` where the program must continue.
 - Native functions return `error` **values** for operational failures (missing
   file, refused connection, bad SQL, invalid JSON) but **stop the program** on
   programming errors (wrong argument type, `int("abc")`, unknown method). Validate
@@ -174,7 +174,7 @@ import config from "./config.json"           // data files: .json .json5 .yaml .
 import { port } from "./config.yaml"         //   .txt .md .html .css .sql .svg → str, images/.bin → buffer
 ```
 
-Exports: `export fn/const/let/struct/interface …`, `export const [a, b] = …`,
+Exports: `export fn/const/let/struct/interface …`, `export const a, b = …`,
 `export { a, b as c }` (names declared above; their value at that point),
 `export default <expr>` (or `export default fn f() {}` / `struct S {}`), re-exports
 `export { a } from "./m.fg"`, `export * from "./m.fg"`, `export * as m from "./m.fg"`.
@@ -312,7 +312,7 @@ toContain toHaveLength toBeGreaterThan toBeLessThan toBeCloseTo`, each with `.no
 | Wrong | Right |
 | --- | --- |
 | `var x = 1` | `let x = 1` |
-| `try { … } catch` | `const [v, err] = f()` or `f()?` |
+| `try { … } catch` | `const v, err = f()` or `f()?` |
 | `throw new Error("x")` | `return nil, error("x")` |
 | `"total: " + n` | `` `total: ${n}` `` or `"total: " + str(n)` |
 | `7 / 2` expecting `3.5` | `7.0 / 2` or `float(7) / 2` |

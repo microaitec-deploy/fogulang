@@ -27,7 +27,7 @@ const pick = fn(cond, yes, no) {
 
 // the machine's load average (1 minute), recorded with the results
 const loadavg = fn() {
-    const [text, err] = fs.readText("/proc/loadavg")
+    const text, err = fs.readText("/proc/loadavg")
     if err != nil { return nil }
     return float(text.split(" ")[0])
 }
@@ -79,10 +79,10 @@ const start = fn(cmd, args, probe) {
     const pid = r.stdout.trim()
     const deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline {
-        const [text, _] = fs.readText(log)
+        const text, _ = fs.readText(log)
         if text != nil && text.contains("ready") {
             if probe == nil { return { pid: pid, port: port } }
-            const [res, err] = http.get(probe.replace("PORT", str(port)), { timeout: 1s })
+            const res, err = http.get(probe.replace("PORT", str(port)), { timeout: 1s })
             if err == nil && res.status == 200 { return { pid: pid, port: port } }
         }
         time.delay(50ms)
@@ -108,7 +108,7 @@ if want("http") {
     for impl in impls { data[impl.name] = { rps: [], p50: [], p99: [], errors: 0 } }
     for round in 0..rounds {
         for impl in impls {
-            const [s, serr] = start(impl.cmd, impl.args, "http://127.0.0.1:PORT/hello")
+            const s, serr = start(impl.cmd, impl.args, "http://127.0.0.1:PORT/hello")
             if serr != nil { if round == 0 { print("http ·", impl.name, "· skipped (did not start)") }
                 continue
             }
@@ -137,7 +137,7 @@ if want("ws") {
     for impl in impls { data[impl.name] = { mps: [], errors: 0 } }
     for round in 0..rounds {
         for impl in impls {
-            const [s, serr] = start(impl.cmd, impl.args, nil)
+            const s, serr = start(impl.cmd, impl.args, nil)
             if serr != nil { if round == 0 { print("ws ·", impl.name, "· skipped (did not start)") }
                 continue
             }
@@ -170,7 +170,7 @@ const echo = fn(kind, conns, multicore) {
     for impl in impls { data[impl.name] = { mps: [], p50: [], p99: [], errors: 0 } }
     for round in 0..rounds {
         for impl in impls {
-            const [s, serr] = start(impl.cmd, impl.args, nil)
+            const s, serr = start(impl.cmd, impl.args, nil)
             if serr != nil { if round == 0 { print(kind, "·", impl.name, "· skipped (did not start)") }
                 continue
             }
@@ -204,7 +204,7 @@ if want("scaling") {
     const physical = []
     const seen = {}
     for cpu in 0..system.info.cores {
-        const [sib, serr] = fs.readText("/sys/devices/system/cpu/cpu" + str(cpu) + "/topology/thread_siblings_list")
+        const sib, serr = fs.readText("/sys/devices/system/cpu/cpu" + str(cpu) + "/topology/thread_siblings_list")
         const key = pick(serr == nil, (sib ?? "").trim(), str(cpu))
         if seen[key] == nil {
             seen[key] = true
@@ -235,7 +235,7 @@ if want("scaling") {
         for impl in impls { allRuns[impl.name] = [] }
         for round in 0..reps {
             for impl in impls {
-                const [s, serr] = start(impl.cmd, impl.args, nil)
+                const s, serr = start(impl.cmd, impl.args, nil)
                 if serr != nil { print("scaling ·", impl.name, "· did not start"); continue }
                 time.delay(300ms)
                 const r = process.run("taskset", ["-c", clientCpus, netbench, "load-tcp", "127.0.0.1:" + str(s.port), "256", "5"])?
@@ -312,7 +312,7 @@ if want("sleeps") { results.sleeps = timed("sleeps") }
 if want("pingpong") { results.pingpong = timed("pingpong") }
 
 const versions = fn(cmd, args) {
-    const [r, err] = process.run(cmd, args)
+    const r, err = process.run(cmd, args)
     if err != nil { return "?" }
     return (r.stdout + r.stderr).trim().split("\n")[0]
 }
@@ -339,7 +339,7 @@ fs.writeText(outFile, json.stringify(results) + "\n")?
 
 // the same as a page
 const cpu = fn() {
-    const [text, err] = fs.readText("/proc/cpuinfo")
+    const text, err = fs.readText("/proc/cpuinfo")
     if err != nil { return system.info.os + " " + system.info.arch }
     for line in text.split("\n") {
         if line.starts_with("model name") { return line.split(":")[1].trim() }

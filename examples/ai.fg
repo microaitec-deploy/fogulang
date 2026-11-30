@@ -6,7 +6,7 @@
 
 import ai from "fogu:ai"
 
-const [llm, err] = ai.client({ provider: Fogu.env.AI_PROVIDER ?? "anthropic", model: Fogu.env.AI_MODEL })
+const llm, err = ai.client({ provider: Fogu.env.AI_PROVIDER ?? "anthropic", model: Fogu.env.AI_MODEL })
 if err != nil {
     print("cannot create the client:", err.message)
     Fogu.exit(1)

@@ -40,6 +40,6 @@ const big = "a".repeat(300 * 1024)
     const r = http.post(base + "/form", nil, { formData: { title: "report", doc: { data: "hello" + "x".repeat(200 * 1024), filename: "big.txt" } } })?
     print(r.json()?)
     // past maxDiskBody: 413 (or the connection cut while the client still sends)
-    const [tooBig, cut] = http.post(base + "/echo", "b".repeat(11 * 1024 * 1024))
+    const tooBig, cut = http.post(base + "/echo", "b".repeat(11 * 1024 * 1024))
     print(cut != nil || tooBig.status == 413)
 }

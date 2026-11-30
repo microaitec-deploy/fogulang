@@ -114,7 +114,7 @@ export const CoreModulesSection: React.FC<Props> = ({ onRun }) => {
 
         <h3 className="text-lg font-semibold mt-6">Conventions</h3>
         <p>
-          <strong>Errors are values.</strong> Operational failures — a missing file, a refused connection, a server error, malformed input — come back as an <code>error</code> value: handle them with <code>?</code> (propagate) or <code>const [value, err] = f()</code>. Programming mistakes — a wrong argument type, an unknown option — stop the program with a message.
+          <strong>Errors are values.</strong> Operational failures — a missing file, a refused connection, a server error, malformed input — come back as an <code>error</code> value: handle them with <code>?</code> (propagate) or <code>const value, err = f()</code>. Programming mistakes — a wrong argument type, an unknown option — stop the program with a message.
           <strong> Options</strong> are passed as a last map argument: <code>f(x, {`{ timeout: 5s }`})</code>.
           <strong> Durations</strong> accept a duration literal (<code>500ms</code>, <code>2s</code>, <code>1h</code>) or an int number of milliseconds. Network operations wait cooperatively: other <code>fg</code> tasks keep running while one waits.
         </p>
@@ -124,7 +124,7 @@ export const CoreModulesSection: React.FC<Props> = ({ onRun }) => {
           onRun={onRun}
           code={`import json from "fogu:json"
 
-const [cfg, err] = json.parse("{ broken")      // an error value, not a crash
+const cfg, err = json.parse("{ broken")      // an error value, not a crash
 if err != nil {
     print("invalid config:", err.message)
 }
@@ -376,7 +376,7 @@ fs.append("data/a.txt", "\\nworld")?
 print(fs.readLines("data/a.txt")?, fs.stat("data/a.txt")?.size)
 fs.copy("data/a.txt", "data/logs/b.txt")?
 print(fs.list("data")?, fs.glob("data/**/*.txt"))
-const [_, err] = fs.readText("missing.txt")
+const _, err = fs.readText("missing.txt")
 print(err != nil)
 fs.removeAll("data")?
 print(fs.exists("data"))`}
@@ -462,7 +462,7 @@ a/c true false`}
           code={`import process from "fogu:process"
 const r = process.run("git", ["--version"])?
 print(r.ok, r.code, r.stdout.starts_with("git version"))
-const [_, err] = process.run("no-such-program-xyz")
+const _, err = process.run("no-such-program-xyz")
 print(err != nil)`}
         />
         <DocCodeBlock
@@ -658,7 +658,7 @@ print(crypto.hash("sha256", "abc"))
 print(crypto.hmac("sha256", "key", "The quick brown fox jumps over the lazy dog"))
 const box = crypto.encrypt("card 4242", "my secret")
 print(crypto.decrypt(box, "my secret")?)
-const [_, err] = crypto.decrypt(box, "wrong")
+const _, err = crypto.decrypt(box, "wrong")
 print(err)
 const h = crypto.hashPassword("hunter2")
 print(crypto.verifyPassword("hunter2", h), crypto.verifyPassword("hunter3", h))

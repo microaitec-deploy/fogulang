@@ -22,7 +22,7 @@ const a = import("./_dyn/a.fg")
 print(a.helper())
 
 // a module that cannot be loaded is an error value
-const [missing, err] = import("./_dyn_missing.fg")
+const missing, err = import("./_dyn_missing.fg")
 print(missing, err != nil, err.message.contains("_dyn_missing"))
 const bad = import("./_dyn_bad.fg")
 print(typeof(bad), bad.message.starts_with("import(\"./_dyn_bad.fg\")"))
@@ -32,7 +32,7 @@ fn load(path) {
     const m = import(path)?
     return m.version
 }
-const [v, e] = load("./_dyn_nope.fg")
+const v, e = load("./_dyn_nope.fg")
 print(v, e != nil)
 print(load("./_dyn_app.fg")?)
 

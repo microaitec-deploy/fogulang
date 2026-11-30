@@ -47,7 +47,7 @@ fn serve(seconds) {
     while seconds == 0 || time.monotonic() < end {
         let wait = 1s
         if seconds > 0 { wait = (end - time.monotonic()) * 1s }
-        const [conn, err] = server.accept(wait)
+        const conn, err = server.accept(wait)
         if err != nil || conn == nil { continue }
         accepted = accepted + 1
         const id = str(accepted)
@@ -55,9 +55,9 @@ fn serve(seconds) {
         wg.add(1)
         fg fn(c, id) {
             while true {
-                const [data, rerr] = c.read()
+                const data, rerr = c.read()
                 if rerr != nil || data == nil { break }
-                const [_, werr] = c.write(data)
+                const _, werr = c.write(data)
                 if werr != nil { break }
             }
             c.close()
@@ -81,7 +81,7 @@ print("ready")
 const results = chan(n)
 for i in 0..n {
     fg fn(i, w) {
-        const [r, err] = w.call("serve", seconds)
+        const r, err = w.call("serve", seconds)
         if err != nil { print("worker " + str(i) + " failed: " + str(err)) }
         results <- [i, r, err]
     }(i, workers[i])
@@ -93,7 +93,7 @@ if seconds == 0 {
     let total = 0
     const counts = []
     for k in 0..n {
-        const [i, r, err] = <-results
+        const i, r, err = <-results
         if err == nil { counts.push(r.accepted); total = total + r.accepted } else { counts.push(-1) }
     }
     for w in workers { w.close() }

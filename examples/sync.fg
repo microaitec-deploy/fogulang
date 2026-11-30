@@ -1,4 +1,4 @@
-// fogu:sync — Mutex, WaitGroup, Once and Atomic for fg tasks
+// fogu:sync — Mutex, WaitGroup, Once and Atomic for fg tasks, released with defer
 import sync from "fogu:sync"
 
 const mu = sync.Mutex()
@@ -10,12 +10,12 @@ const order = []
 for worker in 1..4 {
     done.add(1)
     fg fn() {
+        defer done.done()         // runs however the task ends (as Go's defer wg.Done())
         setup.do(() => print("setup runs once"))
         mu.lock()                 // waits (cooperatively) while another task holds it
         order.push(worker)
         mu.unlock()
         hits.add(1)
-        done.done()
     }()
 }
 

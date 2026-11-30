@@ -9,6 +9,8 @@ fogu .                       the project in this folder: its "start" script, or 
 fogu -e '<code>'             run code;  fogu -p '1+2*3' prints the result
 fogu --watch <file>          restart when *.fg / fogu.json change
 fogu check [paths] [opts]    syntax, names and types (files or folders; no args: every .fg here)
+fogu audit [-g] [--json]     the packages of fogu.lock: installed, unchanged since locked, their licenses
+fogu doc [paths] [-o file]   Markdown documentation of what the files export
 fogu build --compile [file]  standalone executable in dist/ (-o <folder>, --target <platform>|all)
 fogu build --lib [file]      the program as a shared library (.so / .dll / .dylib) plus its C header
 fogu test [paths] [-t text]  run the tests of *.test.fg files
@@ -159,6 +161,8 @@ fogu check                       every .fg file under the current folder
 fogu check main.fg lib/ examples one or more files and folders
 fogu check --json src            machine-readable diagnostics
 fogu check --strict              warnings also fail (same as --deny-warnings)
+fogu check --escape              also: the lists, maps and structs each function makes — 'scoped' when
+                                the value never leaves the function, else 'shared' and why
 fogu check -q                    only print the problems
 fogu check --watch src           check again whenever a .fg file changes
 fogu check --help

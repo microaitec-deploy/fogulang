@@ -298,7 +298,7 @@ db.run("INSERT INTO users (name, age) VALUES (?, ?)", ["Bob", 25])?
 print("inserted:", n)
 print(db.query("SELECT * FROM users WHERE age > ? ORDER BY name", [20])?)
 print(db.one("SELECT COUNT(*) AS n FROM users")?.n, db.driver)
-const [_, err] = db.query("SELECT * FROM nope")
+const _, err = db.query("SELECT * FROM nope")
 print(err != nil)`}
         />
         <DocCodeBlock

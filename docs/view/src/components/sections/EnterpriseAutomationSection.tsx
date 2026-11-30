@@ -798,7 +798,7 @@ ch.queueDeclare("invoice-processing", {
 ch.queueBind("invoice-processing", "events.topic", "billing.invoice.*")
 
 ch.consume("invoice-processing", fn(delivery) {
-    const [success, err] = processInvoice(delivery.body)
+    const success, err = processInvoice(delivery.body)
     if !success {
         log.error("Rejecting failed message to DLQ", { err: err })
         delivery.nack({ requeue: false }) // Moves message to Dead Letter Queue

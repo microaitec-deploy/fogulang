@@ -1,0 +1,323 @@
+(* The grammar of FoguScript, as the parser accepts it.
+   Generated from docs/grammar.md by docs/tools/gen_grammar.py: edit that file.
+   The rules that are not context-free are in its "Notes". *)
+
+(* ---- 1. Lexical structure ---- *)
+
+source        = [ BOM ] { whitespace | comment | token } ;
+BOM           = /* U+FEFF, a leading byte order mark: dropped */ ;
+
+whitespace    = /* any Unicode whitespace character, including line breaks */ ;
+comment       = line_comment | block_comment ;
+line_comment  = "//" { /* any char except LF, CR, U+2028, U+2029 */ } ;
+block_comment = "/*" { /* any char */ } "*/" ;
+               /* not nested; an unterminated block comment is an error */
+
+token         = keyword | IDENT | "_" | INT | FLOAT | DURATION
+              | STRING | TEMPLATE | operator | delimiter ;
+
+/* ---- identifiers and keywords ---- */
+
+IDENT         = ident_start { ident_char } ;
+               /* except the keywords, and except "_" alone */
+ident_start   = letter | "_" ;
+ident_char    = letter | unicode_digit | "_" ;
+letter        = /* Unicode alphabetic character */ ;
+unicode_digit = /* Unicode numeric character (char::is_alphanumeric) */ ;
+               /* "_" not followed by an ident_char is the token "_" (wildcard) */
+
+keyword       = "let" | "const" | "fn" | "return" | "if" | "else" | "while"
+              | "for" | "in" | "break" | "continue" | "true" | "false" | "nil"
+              | "import" | "export" | "from" | "as" | "struct" | "interface"
+              | "embed" | "match" | "case" | "default" | "fg" | "chan"
+              | "select" ;
+
+/* Contextual words (ordinary identifiers to the lexer):
+   "loop" (statement start, before "{"), "new" (before an identifier),
+   "any" (in a type). */
+
+/* ---- numbers ---- */
+
+INT           = dec_digits | hex_int | bin_int ;
+hex_int       = "0" ( "x" | "X" ) hex_part { hex_part } ;
+bin_int       = "0" ( "b" | "B" ) bin_part { bin_part } ;
+hex_part      = hex_digit | "_" ;   /* at least one real digit is required */
+bin_part      = "0" | "1" | "_" ;   /* at least one real digit is required */
+dec_digits    = digit { digit | "_" } ;
+FLOAT         = dec_digits "." digit { digit | "_" } [ exponent ]
+              | dec_digits exponent ;
+               /* "." starts a fraction only when a digit follows it */
+exponent      = ( "e" | "E" ) [ "+" | "-" ] digit { digit } ;
+DURATION      = ( dec_digits | FLOAT ) duration_unit ;
+duration_unit = "ns" | "us" | "µs" | "ms" | "s" | "m" | "h" | "d" ;
+               /* only when the whole run of ident_char after the number is
+                  exactly one unit; not available after hex_int / bin_int */
+digit         = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
+hex_digit     = digit | "a" | "b" | "c" | "d" | "e" | "f"
+              | "A" | "B" | "C" | "D" | "E" | "F" ;
+
+/* ---- strings ---- */
+
+STRING        = '"' { str_char | escape } '"'
+              | "'" { str_char | escape } "'" ;
+               /* both quote styles produce the same string token; there is no
+                  character literal; a raw line break inside is allowed */
+str_char      = /* any char except "\" and the closing quote */ ;
+escape        = "\" ( "n" | "t" | "r" | "0" | "\" | "'" | '"' | unicode ) ;
+unicode       = "u{" hex_digit { hex_digit } "}" ;   /* 1 to 6 digits: "\u{FEFF}", "\u{1F600}" */
+
+TEMPLATE      = "`" { tpl_char | tpl_escape | interpolation } "`" ;
+tpl_char      = /* any char except "`", "\", and "$" when followed by "{" */ ;
+tpl_escape    = "\" ( "n" | "t" | "r" | "0" | "\" | "`" | "$" | "'" | '"' | unicode ) ;
+interpolation = "${" expr "}" ;
+               /* the text up to the matching "}" (nested braces and quoted
+                  strings are skipped) is lexed on its own and must be exactly
+                  one non-empty expr */
+
+/* ---- operators and delimiters ---- */
+
+operator      = "+" | "-" | "*" | "/" | "%" | "**"
+              | "=" | "==" | "!" | "!=" | "<" | "<=" | ">" | ">=" | "<-"
+              | "&&" | "||" | "|" | "&" | "^" | "~" | "<<" | ">>"
+              | "->" | "=>" | "?" | "??" | "?."
+              | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^="
+              | "<<=" | ">>=" ;
+               /* longest match; "?." is not formed when another "." follows
+                  ("x?..y" is "?" then "..") */
+delimiter     = "(" | ")" | "{" | "}" | "[" | "]"
+              | "," | ";" | ":" | "." | ".." | "..." ;
+
+/* ---- statement termination ---- */
+
+/* There is no newline token. A statement ends where its production ends;
+   an optional ";" may follow. Line breaks matter only in the few places
+   listed in the Notes (they are detected by comparing token line numbers). */
+
+(* ---- 2. Program and modules ---- *)
+
+program       = { ";" } { statement { ";" } } EOF ;
+
+import_stmt   = "import" import_clause "from" STRING [ ";" ] ;
+               /* only when "import" is not followed by "(" */
+import_clause = import_names
+              | "*" "as" IDENT
+              | IDENT [ "," ( import_names | "*" "as" IDENT ) ] ;
+import_names  = "{" [ import_name { "," import_name } [ "," ] ] "}" ;
+import_name   = member_name [ "as" IDENT ] ;
+               /* "default" must be renamed: { default as name } */
+member_name   = IDENT | "default" ;
+
+export_stmt   = "export" export_item ;
+export_item   = fn_decl
+              | let_decl
+              | struct_decl
+              | interface_decl
+              | export_names [ "from" STRING ] [ ";" ]
+              | "*" [ "as" member_name ] "from" STRING [ ";" ]
+              | "default" ( fn_decl | struct_decl | expr [ ";" ] ) ;
+               /* "default fn" is a declaration only when a name follows "fn" */
+export_names  = "{" [ export_name { "," export_name } [ "," ] ] "}" ;
+export_name   = member_name [ "as" member_name ] ;
+               /* without "from", the left-hand name may not be "default" */
+
+dyn_import    = "import" "(" expr ")" ;      /* an expression, see section 6 */
+
+(* ---- 3. Declarations ---- *)
+
+let_decl      = ( "let" | "const" ) let_target "=" expr [ ";" ] ;
+               /* "let" is mutable, "const" is not; the initializer is required */
+let_target    = IDENT [ ":" type ]
+              | "[" let_name { "," let_name } "]"     /* no trailing comma */
+              | let_name "," let_name { "," let_name } ;
+               /* "const v, err = f()" is "const [v, err] = f()" (0.8.7) */
+let_name      = IDENT | "_" ;
+
+fn_decl       = "fn" IDENT fn_tail ;
+fn_tail       = [ type_params ] param_list [ ":" type ] block ;
+param_list    = "(" [ param { "," param } [ "," ] ] ")" ;
+param         = [ "..." ] IDENT [ ":" type ] [ "=" expr ] ;
+               /* "..." only on the last parameter and never with a default;
+                  parameter names must be distinct */
+type_params   = "<" type_param { "," type_param } ">" ;
+type_param    = IDENT [ ":" type ] ;          /* the bound is parsed and ignored */
+
+struct_decl   = "struct" IDENT [ type_params ] "{" { struct_member } "}" ;
+struct_member = "embed" IDENT                         /* no ";" allowed after it */
+              | "fn" IDENT fn_tail                    /* method */
+              | IDENT param_list [ ":" type ] block   /* method without "fn" */
+              | IDENT [ ":" type ] [ "=" expr ] [ ";" ] ;   /* field */
+               /* a method named "new" is the constructor; members are not
+                  separated by commas */
+
+interface_decl   = "interface" IDENT [ type_params ]
+                   "{" { interface_member [ ";" | "," ] } "}" ;
+interface_member = "embed" IDENT
+                 | [ "fn" ] IDENT ":" type                         /* field */
+                 | [ "fn" ] IDENT "(" [ iface_param { "," iface_param } [ "," ] ] ")"
+                   [ ":" type ] ;                                  /* method */
+iface_param      = [ "..." ] IDENT [ ":" type ] ;
+
+(* ---- 4. Types ---- *)
+
+type          = type_postfix { ( "|" | "||" ) type_postfix } ;     /* union */
+type_postfix  = type_atom { "?" } ;                                /* optional */
+type_atom     = "(" type { "," type } ")"    /* one item: grouping; more: tuple */
+              | "nil"
+              | "fn" [ "(" [ type { "," type } [ "," ] ] ")" [ ":" type ] ]
+              | "chan" [ type_args ]
+              | IDENT [ type_args ] ;
+type_args     = "<" type { "," type } ">" ;
+               /* a ">>" or ">>=" token closing two lists is split by the parser */
+
+/* Type names are plain identifiers: "int", "float", "str", "bool", "list",
+   "map", "error", sized names such as "u8", "i64", "f32", struct and
+   interface names are all the IDENT alternative. "any" and the type
+   parameters in scope are erased to "any". */
+
+(* ---- 5. Statements ---- *)
+
+statement     = let_decl
+              | fn_decl              /* "fn" followed by an identifier */
+              | struct_decl
+              | interface_decl
+              | import_stmt
+              | export_stmt
+              | if_stmt
+              | while_stmt
+              | loop_stmt
+              | for_stmt
+              | match_stmt
+              | select_stmt
+              | return_stmt
+              | defer_stmt
+              | "break" [ ";" ]
+              | "continue" [ ";" ]
+              | block                /* "{" at statement start is always a block */
+              | send_stmt
+              | expr_stmt ;
+
+block         = "{" { ";" } { statement { ";" } } "}" ;
+
+if_stmt       = "if" expr block [ "else" ( if_stmt | block ) ] ;
+while_stmt    = "while" expr block ;
+loop_stmt     = "loop" block ;                /* same as: while true block */
+for_stmt      = "for" loop_var [ "," loop_var ] "in" expr block ;
+loop_var      = IDENT | "_" ;                          /* "_": a value not used (0.8.5) */
+
+match_stmt    = "match" expr match_body ;     /* match_body: section 7 */
+
+return_stmt   = "return" [ expr { "," expr } ] [ ";" ] ;
+               /* no value when ";", "}", end of file or a line break follows
+                  "return"; several values form a tuple */
+
+defer_stmt    = "defer" ( postfix | block ) [ ";" ] ;
+               /* 0.8.7, as Go's: the postfix must end in a call; the function
+                  (or a method's receiver) and the arguments are evaluated at
+                  the defer, the call runs when the function returns (also by
+                  "?" or a runtime error), last deferred first. "defer { … }"
+                  defers a function without parameters. Only in a function. */
+
+send_stmt     = expr "<-" expr [ ";" ] ;      /* "<-" on the same line as the
+                                                 end of the left expression */
+expr_stmt     = expr [ ";" ] ;                /* includes assignments */
+
+select_stmt   = "select" "{" { select_case } "}" ;
+select_case   = "case" "<-" unary ":" case_body               /* receive, discard */
+              | "case" IDENT "=" "<-" unary ":" case_body     /* receive, bind */
+              | "case" expr "<-" expr ":" case_body           /* send */
+              | "default" ":" case_body ;
+case_body     = { statement } ;   /* up to the next "case", "default" or "}" */
+
+/* Assignment is an expression (section 6); as a statement it has the forms */
+assignment    = assign_target assign_op expr ;
+assign_target = IDENT | postfix "." field_name | postfix "[" expr "]" ;
+assign_op     = "=" | "+=" | "-=" | "*=" | "/=" | "%="
+              | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
+
+(* ---- 6. Expressions ---- *)
+
+expr          = assign_expr ;
+assign_expr   = ternary [ assign_op assign_expr ] ;
+               /* the left side must be an identifier, a "." access or an index */
+ternary       = range_expr [ "?" ternary ":" ternary ] ;
+               /* 0.8.7: the value of "if c { a } else { b }" */
+range_expr    = or_expr [ ".." or_expr ] ;
+or_expr       = and_expr { ( "||" | "??" ) and_expr } ;
+and_expr      = equality { "&&" equality } ;
+equality      = comparison { ( "==" | "!=" ) comparison } ;
+comparison    = term { ( "<" | "<=" | ">" | ">=" ) term } ;
+term          = factor { ( "+" | "-" | "|" | "^" ) factor } ;
+               /* "-" continues the term only on the same line as its left
+                  operand; "|" is not an operator inside a match pattern */
+factor        = power { ( "*" | "/" | "%" | "<<" | ">>" | "&" ) power } ;
+power         = unary [ "**" power ] ;
+unary         = ( "-" | "!" | "~" | "<-" ) unary | postfix ;
+
+postfix       = primary { call | index | member | opt_member | try } ;
+call          = "(" args ")" ;         /* "(" on the same line as the callee */
+index         = "[" expr "]" ;         /* "[" on the same line as the target */
+member        = "." field_name ;
+opt_member    = "?." field_name ;
+try           = "?" ;                  /* error propagation */
+args          = [ expr { "," expr } [ "," ] ] ;
+field_name    = IDENT | keyword ;
+
+primary       = INT | FLOAT | DURATION | STRING | TEMPLATE
+              | "true" | "false" | "nil"
+              | IDENT
+              | "(" expr ")"
+              | list_lit
+              | map_lit
+              | fn_lit
+              | arrow_fn
+              | new_expr
+              | chan_expr
+              | fg_expr
+              | match_expr
+              | if_expr
+              | dyn_import ;
+
+if_expr       = "if" expr branch "else" ( if_expr | branch ) ;
+branch        = "{" { ";" } { statement { ";" } } expr { ";" } "}" ;
+               /* an "if" in expression position (0.8.5): "else" required;
+                  truthiness as in an if statement. Since 0.8.7 a branch may
+                  have statements before its value, its last line (a "match"
+                  there is a value); they run in a scope of their own and no
+                  "return", "break", "continue" or "defer" may leave it */
+
+list_lit      = "[" [ expr { "," expr } [ "," ] ] "]" ;
+map_lit       = "{" [ map_entry { "," map_entry } [ "," ] ] "}" ;
+map_entry     = ( IDENT | STRING | keyword ) ":" expr
+              | "[" expr "]" ":" expr ;                /* a computed key (0.8.5) */
+
+fn_lit        = "fn" [ IDENT ] fn_tail ;              /* the name is ignored */
+arrow_fn      = param_list [ ":" type ] "=>" ( block | expr ) ;
+               /* a "{" after "=>" always opens a block */
+
+new_expr      = "new" IDENT { "." IDENT } [ type_args ] [ "(" args ")" ] ;
+               /* "new geo.Point()": a struct a module exports (0.8.4) */
+               /* "new" is special only when an identifier follows it;
+                  "(" must be on the same line */
+chan_expr     = "chan" [ "<" /* tokens up to the matching ">" */ ">" ]
+                [ "(" [ IDENT ":" ] [ expr ] ")" ] ;
+fg_expr       = "fg" postfix ;         /* the postfix must be a call */
+match_expr    = "match" expr match_body ;
+dyn_import    = "import" "(" expr ")" ;
+
+(* ---- 7. Patterns ---- *)
+
+match_body    = "{" { match_arm } "}" ;
+match_arm     = pattern ( "=>" | "->" ) expr [ ";" | "," ] ;
+               /* the arm body is an expression, never a block:
+                  "{" there starts a map literal */
+
+pattern       = pattern_atom { "|" pattern_atom } ;            /* alternatives */
+pattern_atom  = "_"                                            /* wildcard */
+              | IDENT "if" expr                                /* binding + guard */
+              | IDENT   /* binding; only when "=>", "->" or "|" follows */
+              | equality ;                                     /* value pattern */
+               /* a value pattern is any expression of the "equality" level
+                  (literals, negative numbers, names in larger expressions,
+                  calls ...), parsed with "|" disabled; the subject is compared
+                  with its value. There are no range, list, struct or enum
+                  patterns. */

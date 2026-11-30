@@ -20,7 +20,7 @@ fn readCommand(c) {
 }
 fn serveRedis(c) {
     while true {
-        const [cmd, err] = readCommand(c)
+        const cmd, err = readCommand(c)
         if cmd == nil || err != nil { return }
         const name = cmd[0].toString().upper()
         if name == "HELLO" {
@@ -48,7 +48,7 @@ fn serveRedis(c) {
 const redis = net.tcpListen("127.0.0.1:0")?
 fg fn() {
     while true {
-        const [c, err] = redis.accept()
+        const c, err = redis.accept()
         if err != nil { return }
         fg serveRedis(c)
     }
@@ -64,8 +64,8 @@ fn node(name) {
     })
     return io, io.listen(0)?
 }
-const [one, p1] = node("one")
-const [two, p2] = node("two")
+const one, p1 = node("one")
+const two, p2 = node("two")
 print("adapter", one.adapter, two.adapter)
 time.delay(200ms)
 
@@ -82,7 +82,7 @@ b.emit("say", "hi")
 print([<-got, <-got].sort())
 
 // no Redis there: an error value
-const [_, down] = socketio.server({ redis: "redis://127.0.0.1:1" })
+const _, down = socketio.server({ redis: "redis://127.0.0.1:1" })
 print(typeof(down), str(down).contains("redis"))
 a.close()
 b.close()

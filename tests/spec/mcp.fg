@@ -31,7 +31,7 @@ print(json.stringify(mcp.handle("[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"pin
 print(json.stringify(mcp.handle("{oops").error.code), json.stringify(mcp.handle({ foo: 1 }).error))
 
 // the client: a program that cannot start, a server that is not there
-const [_, e1] = ai.mcpClient({ command: "fogu-no-such-program-xyz" })
+const _, e1 = ai.mcpClient({ command: "fogu-no-such-program-xyz" })
 print(e1 != nil)
-const [_, e2] = ai.mcpClient({ url: "http://127.0.0.1:1/mcp", timeout: 2s })
+const _, e2 = ai.mcpClient({ url: "http://127.0.0.1:1/mcp", timeout: 2s })
 print(e2 != nil)

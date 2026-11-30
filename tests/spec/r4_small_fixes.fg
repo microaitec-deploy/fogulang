@@ -19,7 +19,7 @@ const back = fs.readBytes("small_fixes.tmp.bin")?
 print(typeof(back), back.toList(), back.equals(data))
 fs.writeBytes("small_fixes.tmp.bin", "hi")?
 print(fs.readBytes("small_fixes.tmp.bin")?.toList())
-const [_, missing] = fs.readBytes("no/such/file.bin")
+const _, missing = fs.readBytes("no/such/file.bin")
 print(typeof(missing))
 fs.remove("small_fixes.tmp.bin")?
 

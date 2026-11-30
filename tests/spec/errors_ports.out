@@ -1,0 +1,10 @@
+{} => ✗ not a number: 
+{"port": null} => ✗ not a number: 
+{"port": 0} => ✗ out of range: 0
+{"port": 1} => ✓ 1
+{"port": 65535} => ✓ 65535
+{"port": 65536} => ✗ out of range: 65536
+{"port": 8080.5} => ✗ not a number: 8080.5
+{"port": "8080"} => ✓ 8080
+{"port": -1} => ✗ out of range: -1
+{"port": true} => ✗ not a number: true

@@ -5,7 +5,7 @@
 import fogumq from "fogu:fogumq"
 
 const url = Fogu.env.FOGUMQ_URL ?? "fogu://token@localhost:7222"
-const [mq, err] = fogumq.connect(url)
+const mq, err = fogumq.connect(url)
 if err != nil {
     print("cannot connect:", err.message)
     Fogu.exit(1)

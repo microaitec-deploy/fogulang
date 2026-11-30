@@ -33,7 +33,7 @@ const t2 = db.begin()
 t1.set("c", 1)
 t2.set("c", 2)
 t1.commit()?
-const [_, err] = t2.commit()
+const _, err = t2.commit()
 print(err != nil, db.get("c"))
 
 // several tasks writing to the same store
@@ -49,7 +49,7 @@ print(db.count("k:"))
 db.deletePrefix("k:")?
 print(db.count("k:"))
 
-const [_, locked] = surrealkv.open("surrealkv.tmp.db")
+const _, locked = surrealkv.open("surrealkv.tmp.db")
 print(locked != nil)
 db.close()
 print(db.closed)
@@ -62,7 +62,7 @@ const key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 const enc = surrealkv.open("surrealkv-enc.tmp.db", { key: key })?
 enc.set("secret", "s3cr3t")?
 enc.close()
-const [_, nokey] = surrealkv.open("surrealkv-enc.tmp.db")
+const _, nokey = surrealkv.open("surrealkv-enc.tmp.db")
 print(nokey != nil)
 const enc2 = surrealkv.open("surrealkv-enc.tmp.db", { key: key })?
 print(enc2.get("secret"))

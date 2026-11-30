@@ -48,7 +48,7 @@ const svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='5'><rect
 const s = image.fromSvg(svg, { width: 20 })
 print(s.width, s.height, s.getPixel(2, 2), s.getPixel(18, 8))
 print(image.fromSvg(svg, { scale: 3 }).width)
-const [bad, be] = image.fromSvg("<svg")
+const bad, be = image.fromSvg("<svg")
 print(be)
 
 // ---------- encoding ----------
@@ -61,9 +61,9 @@ print(image.info("pic.tmp.jpg")?.format)
 const url = s.toDataUrl()
 print(url.slice(0, 22), image.decode(url)?.width)
 print(image.decode(s.encode("bmp"))?.height, image.decode(s.toBase64("webp"))?.width)
-const [o, oe] = image.open("missing.tmp.png")
+const o, oe = image.open("missing.tmp.png")
 print(oe.message.starts_with("image.open: missing.tmp.png: "))
-const [f, fe] = s.encode("xyz")
+const f, fe = s.encode("xyz")
 print(fe)
 
 // ---------- animated GIF ----------

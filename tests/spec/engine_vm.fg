@@ -91,8 +91,8 @@ fn both(a, b) {
     const y = parse(b)?
     return x + y, nil
 }
-const [v1, e1] = both("ab", "cde")
-const [v2, e2] = both("ab", "")
+const v1, e1 = both("ab", "cde")
+const v2, e2 = both("ab", "")
 print(v1, e1, v2, e2.message)
 
 // default and variadic parameters, annotations

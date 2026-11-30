@@ -34,11 +34,11 @@ app2.close()
 print(fs.readText("streams.tmp.txt")?.ends_with("last!"))
 
 // operational failures are error values
-const [_a, e1] = fs.createReadStream("streams-missing.tmp.txt")
-const [_b, e2] = fs.createReadStream(".")
+const _a, e1 = fs.createReadStream("streams-missing.tmp.txt")
+const _b, e2 = fs.createReadStream(".")
 const closed = fs.createWriteStream("streams-closed.tmp.txt")?
 closed.close()
-const [_c, e3] = closed.write("x")
+const _c, e3 = closed.write("x")
 print(e1 != nil, e2 != nil, e3 != nil)
 
 // ---------- web: a body written a piece at a time, a file returned as a readable ----------

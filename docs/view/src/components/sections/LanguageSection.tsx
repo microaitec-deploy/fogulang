@@ -297,7 +297,7 @@ fn compute(a, b): (int, error) {
     return x * 2, nil
 }
 
-const [r, err] = compute(1, 0)
+const r, err = compute(1, 0)
 if err != nil {
     print(err.message)              // division by zero
 }
@@ -315,7 +315,7 @@ print(wrapped.cause.message)        // division by zero`}
           code={`import json from "fogu:json"
 import net from "fogu:net"
 
-const [conn, err] = net.tcpConnect("127.0.0.1:9")
+const conn, err = net.tcpConnect("127.0.0.1:9")
 if err != nil { print("no connection:", err.message) }
 
 fn read_config(text) {
@@ -324,7 +324,7 @@ fn read_config(text) {
 }`}
         />
         <div className="mt-4 rounded-xl border-l-4 border-amber-500 bg-amber-50 dark:bg-amber-900/20 p-4 text-sm">
-          <strong>Note:</strong> <code>const [a, b] = f()</code> destructures lists. If a native function returns a list
+          <strong>Note:</strong> <code>const a, b = f()</code> destructures lists. If a native function returns a list
           (for example <code>json.parse("[1, 2]")</code> or <code>db.query(...)</code>), use <code>?</code> instead of destructuring.
         </div>
         <p>

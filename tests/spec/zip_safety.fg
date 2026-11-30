@@ -25,11 +25,11 @@ for name, b64 in archives { drop(name, b64) }
 
 // every one of them is refused, and nothing lands outside the target folder
 for name in ["dotdot.tmp.zip", "abs.tmp.zip", "linkout.tmp.zip", "linkabs.tmp.zip", "chain.tmp.zip"] {
-  const [_, err] = zip.unzip(name, "unz.tmp.d")
+  const _, err = zip.unzip(name, "unz.tmp.d")
   print(name, err)
 }
 for name in ["tarout.tmp.tar.gz", "tarabs.tmp.tar.gz"] {
-  const [_, err] = zip.untar(name, "unt.tmp.d")
+  const _, err = zip.untar(name, "unt.tmp.d")
   print(name, err)
 }
 print(fs.exists("escape.txt"), fs.exists("../escape.txt"), fs.exists("unz.tmp.d/link"), fs.exists("unt.tmp.d/link"))
