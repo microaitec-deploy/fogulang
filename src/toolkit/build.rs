@@ -1324,7 +1324,8 @@ fn copy_package(dir: &Path, prefix: &str, reached: &HashSet<PathBuf>, files: &mu
             } else if name.ends_with(".fg") || name == MANIFEST {
                 let rel = virtual_path(p.strip_prefix(base).map_err(|e| e.to_string())?);
                 let first = rel.split('/').next().unwrap_or("");
-                let unused = name != MANIFEST
+                // (the package's own fogu.json always goes; one of an example or a test does not)
+                let unused = (name != MANIFEST || rel.contains('/'))
                     && ((rel.contains('/') && PACKAGE_SKIP_DIRS.contains(&first)) || name.ends_with(".test.fg") || excluded(&rel, skip));
                 if unused && !reached.contains(&p.canonicalize().unwrap_or_else(|_| p.clone())) {
                     continue;
@@ -1357,10 +1358,18 @@ fn write_bundled(bundle: &Bundle, service: Option<&super::service::ServiceSpec>,
     if let Some((start, _)) = find_bundle(&bytes) {
         bytes.truncate(start);
     }
-    // the embedded files follow the JSON as they are: [offset, length] each
-    let mut blob: Vec<u8> = Vec::with_capacity(bundle.assets.values().map(Vec::len).sum());
+    // the embedded files follow the JSON as they are: [offset, length] each —
+    // or, for a runtime from before 0.8.7 (`--runtime`, a desktop host), inside
+    // the JSON as base64, the only layout it reads
+    let legacy = target != Some("wasm") && reads_only_base64(&bytes);
+    let mut blob: Vec<u8> = Vec::with_capacity(if legacy { 0 } else { bundle.assets.values().map(Vec::len).sum() });
     let mut index = serde_json::Map::new();
-    if target != Some("wasm") {
+    if legacy {
+        use base64::Engine as _;
+        for (rel, data) in &bundle.assets {
+            index.insert(rel.clone(), json!(base64::engine::general_purpose::STANDARD.encode(data)));
+        }
+    } else if target != Some("wasm") {
         for (rel, data) in &bundle.assets {
             index.insert(rel.clone(), json!([blob.len(), data.len()]));
             blob.extend_from_slice(data);
@@ -1522,13 +1531,40 @@ fn read_tail(exe: &Path) -> Option<Vec<u8>> {
     Some(payload)
 }
 
+/// A message only a runtime that reads raw embedded files has (0.8.7 on), and
+/// one every runtime that reads bundles has: how the writer tells them apart.
+const RAW_READER: &str = "corrupted bundle: empty";
+const ANY_READER: &str = "corrupted bundle: no entry";
+
+/// Is `runtime` a Fogu runtime from before 0.8.7? It reads a bundle as one JSON
+/// document, so bytes after the JSON are "trailing characters" to it.
+fn reads_only_base64(runtime: &[u8]) -> bool {
+    // one pass: both messages start with the same words
+    const PREFIX: &[u8] = b"corrupted bundle: ";
+    let (any, raw) = (&ANY_READER.as_bytes()[PREFIX.len()..], &RAW_READER.as_bytes()[PREFIX.len()..]);
+    let (mut has_any, mut has_raw) = (false, false);
+    let mut at = 0;
+    while let Some(i) = runtime[at..].iter().position(|&b| b == PREFIX[0]) {
+        let rest = &runtime[at + i..];
+        if rest.starts_with(PREFIX) {
+            has_any |= rest[PREFIX.len()..].starts_with(any);
+            has_raw |= rest[PREFIX.len()..].starts_with(raw);
+            if has_raw {
+                return false;
+            }
+        }
+        at += i + 1;
+    }
+    has_any
+}
+
 /// The JSON of a bundle and the bytes after it (the embedded files).
 fn split_payload(payload: &[u8]) -> Result<(Json, &[u8]), String> {
     let mut it = serde_json::Deserializer::from_slice(payload).into_iter::<Json>();
     let j = match it.next() {
         Some(Ok(j)) => j,
         Some(Err(e)) => return Err(format!("corrupted bundle: {}", e)),
-        None => return Err("corrupted bundle: empty".into()),
+        None => return Err(RAW_READER.into()),
     };
     Ok((j, &payload[it.byte_offset()..]))
 }
@@ -1552,7 +1588,7 @@ fn asset_bytes<'a>(data: &Json, blob: &'a [u8]) -> Option<std::borrow::Cow<'a, [
 #[cfg(not(target_family = "wasm"))]
 fn extract(payload: &[u8], memory: bool) -> Result<Embedded, String> {
     let (j, blob) = split_payload(payload)?;
-    let entry = j["entry"].as_str().ok_or("corrupted bundle: no entry")?.to_string();
+    let entry = j["entry"].as_str().ok_or(ANY_READER)?.to_string();
     let service = super::service::ServiceSpec::from_json(&j["service"], j["name"].as_str().unwrap_or("app"))
         .map_err(|e| format!("corrupted bundle: {}", e))?;
     let files = j["files"].as_object().ok_or("corrupted bundle: no files")?;
@@ -1637,6 +1673,44 @@ mod tests {
         assert!(excluded("x/y.fg", &p));
         assert!(!excluded("x/z/y.fg", &p));
         assert!(!excluded("main.fg", &p));
+    }
+
+    #[test]
+    fn an_old_runtime_gets_its_embedded_files_as_base64() {
+        // what tells the runtimes apart is in the binary as text
+        let old = b"\x7fELF..corrupted bundle: no entry..corrupted bundle: no files..".to_vec();
+        let new = b"\x7fELF..corrupted bundle: no entry..corrupted bundle: empty..".to_vec();
+        assert!(reads_only_base64(&old));
+        assert!(!reads_only_base64(&new));
+        assert!(!reads_only_base64(b"not a Fogu runtime: corrupted"));
+
+        let dir = std::env::temp_dir().join(format!("fogu-bundle-compat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bundle = Bundle {
+            name: "app".into(),
+            entry: "main.fg".into(),
+            files: Default::default(),
+            modules: Default::default(),
+            dynamic: false,
+            assets: Default::default(),
+            left_out: 0,
+            service: Json::Null,
+        };
+        bundle.files.insert("main.fg".into(), "print(1)".into());
+        bundle.assets.insert("ui/a.bin".into(), vec![0u8, 255, 10, 34]);
+        for (runtime, raw) in [(&old, false), (&new, true)] {
+            let exe = dir.join("runtime");
+            std::fs::write(&exe, runtime).unwrap();
+            let out = write_bundled(&bundle, None, &dir, &exe, None, "out").unwrap();
+            let bytes = std::fs::read(&out).unwrap();
+            let (start, len) = find_bundle(&bytes).unwrap();
+            let payload = &bytes[start..start + len];
+            // an old runtime parses the whole payload as one JSON document
+            assert_eq!(serde_json::from_slice::<Json>(payload).is_ok(), !raw);
+            let (j, blob) = split_payload(payload).unwrap();
+            assert_eq!(&*asset_bytes(&j["assets"]["ui/a.bin"], blob).unwrap(), &[0u8, 255, 10, 34]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

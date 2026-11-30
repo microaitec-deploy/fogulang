@@ -6,6 +6,16 @@ be incompatible changes (spec §75).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fogu build --compile --runtime <an older runtime>` made an executable that did not start** (`corrupted bundle:
+  trailing characters`): 0.8.7 writes the embedded files after the JSON of the bundle, which a runtime from before
+  0.8.7 does not read — every `fogu desktop build` with the prebuilt hosts of the desktop library 0.7.0 (the window
+  never opened). The bundle is now written the way the runtime it is appended to reads it: raw files for a 0.8.7
+  runtime, base64 inside the JSON for an older one.
+- `fogu build --compile` no longer bundles the `fogu.json` of a package's examples and tests
+  (`fogu_modules/desktop/examples/01-counter/fogu.json`…): only the package's own `fogu.json` always goes in.
+
 ### Changed
 
 - **A `const` is a constant: what it holds is not to be changed through it.** `fogu check` warns (W0007) about
