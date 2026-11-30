@@ -5,6 +5,9 @@ use super::token::{Spanned, Token, TplPart};
 
 /// Prepends the default-value prologue to the body.
 fn with_prologue(prologue: Vec<Stmt>, body: Block) -> Block {
+    // a body with `defer` runs inside a `Deferring` (after the prologue, which
+    // the resolver, the JIT and the VM read in place)
+    let body = if has_defer(&body) { Rc::new(vec![Stmt::Deferring(body)]) } else { body };
     if prologue.is_empty() {
         return body;
     }
@@ -131,6 +134,10 @@ impl Parser {
             .unwrap_or((1, 1))
     }
 
+    fn fail_at<T>(&self, (l, c): (u32, u32), msg: impl AsRef<str>) -> Result<T, String> {
+        Err(format!("line {}:{}: syntax error: {}", l, c, msg.as_ref()))
+    }
+
     fn fail<T>(&self, msg: impl AsRef<str>) -> Result<T, String> {
         let (l, c) = self.here();
         Err(format!(
@@ -227,6 +234,9 @@ impl Parser {
             Token::Interface => Ok(Stmt::Interface(self.parse_interface()?)),
             Token::Select => self.parse_select(),
             Token::Match => self.parse_match_stmt(),
+            // `defer` is contextual: `defer f()`, `defer wg.done()`, `defer { … }`;
+            // `defer(x)` and `defer = 1` keep it an ordinary name
+            Token::Ident(ref name) if name == "defer" && self.defer_ahead() => self.parse_defer(),
             _ => {
                 let expr = self.parse_expr()?;
                 // `<expr> <- <value>` — send to a channel. A `<-` at the start
@@ -241,6 +251,33 @@ impl Parser {
                 Ok(Stmt::Expr(expr))
             }
         }
+    }
+
+    /// Is the `defer` at the current token the statement (followed, on the
+    /// same line, by a name, `fn` or `{`)?
+    fn defer_ahead(&self) -> bool {
+        match (self.tokens.get(self.pos), self.tokens.get(self.pos + 1)) {
+            (Some(d), Some(n)) => n.line == d.line && matches!(n.tok, Token::Ident(_) | Token::Fn | Token::LBrace),
+            _ => false,
+        }
+    }
+
+    fn parse_defer(&mut self) -> Result<Stmt, String> {
+        let start = self.here();
+        self.advance();
+        if self.check(&Token::LBrace) {
+            // `defer { … }`: a function without parameters, called at the end
+            let body = self.expect_block_body()?;
+            self.note_fn(start, &body);
+            self.consume_semicolon();
+            return Ok(Stmt::Defer(Expr::Call { callee: Box::new(Expr::Fn { params: Vec::new(), body }), args: Vec::new() }));
+        }
+        let e = self.parse_expr()?;
+        if !matches!(e, Expr::Call { .. }) {
+            return self.fail_at(start, "'defer' needs a call: `defer f(x)`, `defer wg.done()` or `defer { … }`");
+        }
+        self.consume_semicolon();
+        Ok(Stmt::Defer(e))
     }
 
     // ---------- Types (annotations) ----------
@@ -596,6 +633,27 @@ impl Parser {
             self.consume_semicolon();
             return Ok(Stmt::LetList { names, mutable, init });
         }
+        // `const v, err = f()`: the same destructuring as `const [v, err] = f()`
+        if self.check(&Token::Underscore) || (matches!(self.peek(), Token::Ident(_)) && matches!(self.peek_n(1), Token::Comma)) {
+            let mut names = Vec::new();
+            loop {
+                if self.matches(&Token::Underscore) {
+                    names.push("_".to_string());
+                } else {
+                    names.push(self.expect_ident("a variable name")?);
+                }
+                if !self.matches(&Token::Comma) {
+                    break;
+                }
+            }
+            if names.len() < 2 {
+                return self.fail("expected ',' and another name after '_' (`const _, err = f()`)");
+            }
+            self.expect(Token::Eq, "expected '=' after the list of names")?;
+            let init = self.parse_expr()?;
+            self.consume_semicolon();
+            return Ok(Stmt::LetList { names, mutable, init });
+        }
         let name = self.expect_ident("a variable name")?;
         let ty = if self.matches(&Token::Colon) {
             Some(self.parse_type()?).filter(|t| *t != TypeExpr::Any)
@@ -653,20 +711,41 @@ impl Parser {
             return self.fail("an 'if' used as a value needs an 'else' branch");
         }
         let other = if self.check(&Token::If) { self.parse_if_expr()? } else { self.parse_branch_expr()? };
-        let truthy = Expr::Unary { op: UnaryOp::Not, right: Box::new(Expr::Unary { op: UnaryOp::Not, right: Box::new(cond) }) };
-        Ok(Expr::Match {
-            subject: Box::new(truthy),
-            arms: vec![MatchArm { pattern: Pattern::Literal(Expr::Bool(true)), body: then }, MatchArm { pattern: Pattern::Wildcard, body: other }],
-        })
+        Ok(conditional(cond, then, other))
     }
 
+    /// A branch of an `if` used as a value: `{ value }` or `{ stmts…; value }`
+    /// (the last line is the value, as in Rust).
     fn parse_branch_expr(&mut self) -> Result<Expr, String> {
-        self.expect(Token::LBrace, "expected '{' (an 'if' used as a value has one expression in each branch)")?;
+        self.expect(Token::LBrace, "expected '{' after the condition of an 'if' used as a value")?;
+        let mut body = Vec::new();
         self.skip_semicolons();
-        let e = self.parse_expr()?;
-        self.skip_semicolons();
-        self.expect(Token::RBrace, "expected '}': an 'if' used as a value has one expression in each branch")?;
-        Ok(e)
+        while !self.check(&Token::RBrace) && !self.check(&Token::Eof) {
+            body.push(Stmt::Line(self.line()));
+            body.push(self.parse_stmt()?);
+            self.skip_semicolons();
+        }
+        let close = self.here();
+        self.expect(Token::RBrace, "expected '}' at the end of a branch of an 'if' used as a value")?;
+        let value = match body.pop() {
+            Some(Stmt::Expr(e)) => e,
+            Some(Stmt::MatchStmt { subject, arms }) => Expr::Match { subject: Box::new(subject), arms },
+            _ => {
+                return self.fail_at(
+                    close,
+                    "the last line of a branch of an 'if' used as a value must be its value (`if c { a } else { b }`)",
+                )
+            }
+        };
+        // the `Stmt::Line` of the value
+        body.pop();
+        if let Some(what) = escapes(&body, false) {
+            return self.fail_at(close, format!("'{}' cannot leave an 'if' used as a value: write it as a statement (`if c {{ … }}`)", what));
+        }
+        if body.is_empty() {
+            return Ok(value);
+        }
+        Ok(Expr::Block { body: Rc::new(body), value: Box::new(value) })
     }
 
     fn parse_while(&mut self) -> Result<Stmt, String> {
@@ -1195,7 +1274,7 @@ impl Parser {
     }
 
     fn parse_assignment(&mut self) -> Result<Expr, String> {
-        let expr = self.parse_range()?;
+        let expr = self.parse_ternary()?;
         let op: Option<Option<BinaryOp>> = match self.peek() {
             Token::Eq => Some(None),
             Token::PlusEq => Some(Some(BinaryOp::Add)),
@@ -1226,6 +1305,48 @@ impl Parser {
             });
         }
         Ok(expr)
+    }
+
+    /// `cond ? a : b` (right-associative: `a ? b : c ? d : e`). The same value
+    /// as `if cond { a } else { b }`. A `?` that is not followed, on the same
+    /// line, by `expr : expr` is the propagation operator (see
+    /// [`Self::ternary_ahead`]).
+    fn parse_ternary(&mut self) -> Result<Expr, String> {
+        let cond = self.parse_range()?;
+        if !self.check(&Token::Question) {
+            return Ok(cond);
+        }
+        self.advance();
+        let then = self.parse_ternary()?;
+        self.expect(Token::Colon, "expected ':' in 'cond ? a : b'")?;
+        let other = self.parse_ternary()?;
+        Ok(conditional(cond, then, other))
+    }
+
+    /// At a `?` after an expression: does `expr : expr` follow on the same
+    /// line (a conditional, not `?` propagation)? Parsed ahead and undone.
+    fn ternary_ahead(&mut self) -> bool {
+        let (Some(q), Some(next)) = (self.tokens.get(self.pos), self.tokens.get(self.pos + 1)) else {
+            return false;
+        };
+        if next.line != q.line
+            || matches!(
+                next.tok,
+                Token::Colon | Token::Comma | Token::Semicolon | Token::RParen | Token::RBracket | Token::RBrace | Token::Eof
+                    | Token::Eq | Token::FatArrow | Token::Dot
+            )
+        {
+            return false;
+        }
+        let (pos, spans, params, no_pipe) = (self.pos, self.fn_spans.len(), self.type_params.len(), self.no_pipe);
+        self.pos += 1;
+        self.no_pipe = false;
+        let ok = self.parse_ternary().is_ok() && self.check(&Token::Colon);
+        self.pos = pos;
+        self.fn_spans.truncate(spans);
+        self.type_params.truncate(params);
+        self.no_pipe = no_pipe;
+        ok
     }
 
     fn parse_range(&mut self) -> Result<Expr, String> {
@@ -1485,6 +1606,9 @@ impl Parser {
                     field,
                 };
             } else if self.check(&Token::Question) {
+                if self.ternary_ahead() {
+                    break;
+                }
                 self.advance();
                 if optional {
                     expr = Expr::OptChain(Box::new(expr));
@@ -1790,5 +1914,61 @@ fn keyword_text(t: &Token) -> Option<&'static str> {
         Token::Chan => "chan",
         Token::Select => "select",
         _ => return None,
+    })
+}
+
+/// `if cond { a } else { b }` and `cond ? a : b`: `match !!(cond) { true => a,
+/// _ => b }`, which every engine already runs.
+fn conditional(cond: Expr, then: Expr, other: Expr) -> Expr {
+    let truthy = Expr::Unary { op: UnaryOp::Not, right: Box::new(Expr::Unary { op: UnaryOp::Not, right: Box::new(cond) }) };
+    Expr::Match {
+        subject: Box::new(truthy),
+        arms: vec![MatchArm { pattern: Pattern::Literal(Expr::Bool(true)), body: then }, MatchArm { pattern: Pattern::Wildcard, body: other }],
+    }
+}
+
+/// The first `return`, `break` or `continue` of `stmts` that would leave them
+/// (a `break` inside a loop of `stmts` stays in it; functions are not entered).
+fn escapes(stmts: &[Stmt], in_loop: bool) -> Option<&'static str> {
+    stmts.iter().find_map(|s| match s {
+        Stmt::Return(_) => Some("return"),
+        Stmt::Defer(_) => Some("defer"),
+        Stmt::Break if !in_loop => Some("break"),
+        Stmt::Continue if !in_loop => Some("continue"),
+        Stmt::Block(b) => escapes(b, in_loop),
+        Stmt::If { then_branch, else_branch, .. } => {
+            escapes(std::slice::from_ref(then_branch), in_loop).or_else(|| else_branch.as_ref().and_then(|e| escapes(std::slice::from_ref(e), in_loop)))
+        }
+        Stmt::While { body, .. } | Stmt::For { body, .. } => escapes(std::slice::from_ref(body), true),
+        Stmt::Select { cases, default } => cases
+            .iter()
+            .find_map(|c| match c {
+                SelectCase::Recv { body, .. } | SelectCase::Send { body, .. } => escapes(body, in_loop),
+                #[allow(unreachable_patterns)]
+                _ => None,
+            })
+            .or_else(|| default.as_ref().and_then(|d| escapes(d, in_loop))),
+        _ => None,
+    })
+}
+
+/// Whether `stmts` has a `defer` of their own function (nested functions
+/// are not entered: they have their own).
+fn has_defer(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Defer(_) => true,
+        Stmt::Block(b) => has_defer(b),
+        Stmt::If { then_branch, else_branch, .. } => {
+            has_defer(std::slice::from_ref(then_branch)) || else_branch.as_ref().is_some_and(|e| has_defer(std::slice::from_ref(e)))
+        }
+        Stmt::While { body, .. } | Stmt::For { body, .. } => has_defer(std::slice::from_ref(body)),
+        Stmt::Select { cases, default } => {
+            cases.iter().any(|c| match c {
+                SelectCase::Recv { body, .. } | SelectCase::Send { body, .. } => has_defer(body),
+                #[allow(unreachable_patterns)]
+                _ => false,
+            }) || default.as_ref().is_some_and(|d| has_defer(d))
+        }
+        _ => false,
     })
 }

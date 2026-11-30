@@ -218,11 +218,13 @@ fn spaced(prev: &Piece, cur: &Piece, prev2: Option<&Piece>) -> bool {
     if cur.kind == Kind::Op && matches!(t, "," | ";" | ")" | "]" | "." | "?." | "..") {
         return false;
     }
+    // `c ? a : b` is written with spaces, the postfix `?` and the `:` of maps,
+    // types and `case` without: what the author wrote before them is kept
     if cur.kind == Kind::Op && t == ":" {
-        return false;
+        return cur.space_before;
     }
     if cur.kind == Kind::Op && t == "?" && ends_value(prev) {
-        return false; // postfix `?`
+        return cur.space_before;
     }
     // what never has a space after
     if prev.kind == Kind::Op && matches!(p, "(" | "[" | "." | "?." | ".." | "...") {
@@ -565,6 +567,9 @@ mod tests {
         assert_eq!(f("const e = {}\nconst n = -1\nconst d = a - -b\n"), "const e = {}\nconst n = -1\nconst d = a - -b\n");
         assert_eq!(f("const r = f(x)?.y ?? 0\nfor i in 0..10 { g(i) }\n"), "const r = f(x)?.y ?? 0\nfor i in 0..10 { g(i) }\n");
         assert_eq!(f("const g = (a, b) => a+b\nconst h = fn(x) { return !x }\n"), "const g = (a, b) => a + b\nconst h = fn(x) { return !x }\n");
+        // the conditional keeps its spaces; the postfix `?` and `:` of maps stay tight
+        assert_eq!(f("const k = n > 10 ? \"big\" : f(x)?\n"), "const k = n > 10 ? \"big\" : f(x)?\n");
+        assert_eq!(f("const v, err = g()\ndefer wg.done()\n"), "const v, err = g()\ndefer wg.done()\n");
     }
 
     #[test]

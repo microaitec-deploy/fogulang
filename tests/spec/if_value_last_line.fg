@@ -1,0 +1,7 @@
+const x = 3
+const d = if x > 1 {
+    const a = 1
+} else {
+    2
+}
+print(d)

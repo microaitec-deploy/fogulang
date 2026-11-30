@@ -1,0 +1,9 @@
+for i in 0..3 {
+    const d = if i > 1 {
+        break
+        1
+    } else {
+        2
+    }
+    print(d)
+}

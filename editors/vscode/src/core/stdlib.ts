@@ -64,7 +64,7 @@ export function libModule(spec: string): ModuleInfo | undefined {
 }
 
 export const KEYWORDS = [
-  "let", "const", "fn", "return", "if", "else", "while", "for", "in", "loop", "break", "continue",
+  "let", "const", "fn", "return", "defer", "if", "else", "while", "for", "in", "loop", "break", "continue",
   "import", "export", "from", "as", "struct", "interface", "embed", "new", "this", "match", "case",
   "default", "fg", "chan", "select", "true", "false", "nil",
 ];

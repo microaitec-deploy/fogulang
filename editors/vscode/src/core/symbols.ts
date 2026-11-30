@@ -444,6 +444,15 @@ export function parseSymbols(text: string): ModuleSymbols {
       default: {
         // let / const: a name, or a destructuring pattern
         const pat = /^(\[[^\]]*\]|\{[^}]*\})\s*=/.exec(rest);
+        // `const v, err = f()`: the same as `const [v, err] = f()`
+        const list = pat ? null : new RegExp(`^((?:${IDENT}|_)\\s*(?:,\\s*(?:${IDENT}|_)\\s*)+)=(?!=)`).exec(rest);
+        if (list) {
+          for (const part of list[1].split(",")) {
+            const n = part.trim();
+            if (n && n !== "_") add({ name: n, kind: kw[1] as SymbolKind, signature: `${kw[1]} ${n}`, exported, line });
+          }
+          break;
+        }
         if (pat) {
           for (const part of pat[1].slice(1, -1).split(",")) {
             const n = new RegExp(`(${IDENT})\\s*$`).exec(part.replace(/=.*$/, ""));

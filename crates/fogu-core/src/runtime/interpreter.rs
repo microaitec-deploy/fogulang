@@ -118,6 +118,8 @@ pub mod vm;
 
 /// Sentinel used by `?` to unwind to the end of the function.
 const PROPAGATE: &str = "\u{0}propagate";
+/// The binding of a function's environment that holds its deferred calls.
+const DEFER_LIST: &str = "\u{0}defer";
 /// Sentinel of `?.` on `nil`: unwinds to the enclosing `OptChain`.
 const OPT_NIL: &str = "\u{0}optnil";
 
@@ -854,6 +856,10 @@ impl Interpreter {
             Stmt::Select { cases, default } => self.exec_select(cases, default.as_deref(), env),
 
             Stmt::SendStmt { chan, value } => self.exec_send(chan, value, env),
+
+            Stmt::Defer(call) => self.exec_defer(call, env),
+
+            Stmt::Deferring(body) => self.exec_deferring(body, env),
 
             Stmt::Import { .. } => Err("'import' is only allowed at the top of a module".into()),
 
@@ -1599,7 +1605,114 @@ impl Interpreter {
                 let v = self.eval(expr, env)?;
                 self.propagate(v)
             }
+            Expr::Block { body, value } => self.eval_block_expr(body, value, env),
         }
+    }
+
+    /// `defer call`: the function (or the receiver of a method) and the
+    /// arguments now, the call when the function returns (`exec_deferring`).
+    #[inline(never)]
+    fn exec_defer(&self, call: &Expr, env: Rc<RefCell<Environment>>) -> Result<Flow, String> {
+        let Expr::Call { callee, args } = call else {
+            return Err("'defer' needs a call".into());
+        };
+        let list = match env.borrow().get(DEFER_LIST) {
+            Some(Value::List(l)) => l,
+            _ => return Err("'defer' can only be used inside a function".into()),
+        };
+        let (target, method) = match &**callee {
+            Expr::Access { target, field } => (self.eval(target, env.clone())?, Value::str(field.as_str())),
+            other => (self.eval(other, env.clone())?, Value::Nil),
+        };
+        let mut vals = Vec::with_capacity(args.len());
+        for a in args {
+            vals.push(self.eval(a, env.clone())?);
+        }
+        list.borrow_mut().push(Value::tuple(vec![target, method, Value::List(Rc::new(RefCell::new(vals)))]));
+        Ok(Flow::Normal)
+    }
+
+    /// `recv.field(args)` with the arguments already evaluated: what
+    /// `call_method` does after evaluating them, for a deferred call. Kept apart
+    /// (and cold) so the hot `call_method` stays as it is.
+    #[inline(never)]
+    #[cold]
+    fn call_method_vals(&self, recv: Value, field: &str, arg_vals: Vec<Value>, env: Rc<RefCell<Environment>>) -> Result<Value, String> {
+        let is_builtin_recv = match &recv {
+            Value::List(_) | Value::Array(_) | Value::Str(_) | Value::Buffer(_) => true,
+            Value::Map(m) => !map_key_is_method(m, field),
+            _ => false,
+        };
+        self.check_private(&recv, field, &env)?;
+        if is_builtin_recv {
+            if let Some(r) = crate::native::collections::call_method(self, &recv, field, &arg_vals) {
+                return r;
+            }
+            if matches!(&recv, Value::Map(m) if m.borrow().contains_key(field)) {
+                let callee_val = self.eval_access(recv, field)?;
+                return self.call_value(callee_val, arg_vals, env);
+            }
+            return Err(format!("'{}' has no method '{}'", recv.type_name(), field));
+        }
+        let callee_val = self.eval_access(recv, field)?;
+        self.call_value(callee_val, arg_vals, env)
+    }
+
+    /// The body of a function with `defer`: runs it, then the deferred calls,
+    /// last first, however it ends (a value, `?`, a runtime error). The first
+    /// error wins: one of a deferred call is reported only when the body had none.
+    #[inline(never)]
+    fn exec_deferring(&self, body: &[Stmt], env: Rc<RefCell<Environment>>) -> Result<Flow, String> {
+        let list = Rc::new(RefCell::new(Vec::new()));
+        env.borrow_mut().define(DEFER_LIST, Value::List(Rc::clone(&list)), false);
+        let mut out = self.exec_block(body, env.clone());
+        // `?`: the pending (nil, error) must survive the deferred calls
+        let pending = if matches!(&out, Err(e) if e == PROPAGATE) { self.pending.borrow_mut().take() } else { None };
+        let line = self.cur_line.get();
+        loop {
+            let Some(item) = list.borrow_mut().pop() else { break };
+            let Value::Tuple(t) = item else { continue };
+            let args = match &t[2] {
+                Value::List(l) => std::mem::take(&mut *l.borrow_mut()),
+                _ => Vec::new(),
+            };
+            let r = match &t[1] {
+                Value::Str(m) => self.call_method_vals(t[0].clone(), m, args, env.clone()),
+                _ => self.call_value(t[0].clone(), args, env.clone()),
+            };
+            if let Err(e) = r {
+                if out.is_ok() {
+                    out = Err(e);
+                }
+            }
+        }
+        self.cur_line.set(line);
+        if pending.is_some() {
+            *self.pending.borrow_mut() = pending;
+        }
+        out
+    }
+
+    /// `{ stmts; value }`, a branch of an `if` used as a value: the statements
+    /// in a scope of their own, then the value in that scope.
+    #[inline(never)]
+    fn eval_block_expr(&self, body: &[Stmt], value: &Expr, env: Rc<RefCell<Environment>>) -> Result<Value, String> {
+        if !declares(body) {
+            for s in body {
+                if !matches!(self.exec(s, env.clone())?, Flow::Normal) {
+                    return Err("internal error: control flow left an 'if' used as a value".into());
+                }
+            }
+            return self.eval(value, env);
+        }
+        let block_env = Environment::with_parent(env);
+        let _end = ScopeEnd(&block_env);
+        for s in body {
+            if !matches!(self.exec(s, block_env.clone())?, Flow::Normal) {
+                return Err("internal error: control flow left an 'if' used as a value".into());
+            }
+        }
+        self.eval(value, block_env.clone())
     }
 
     #[inline(never)]

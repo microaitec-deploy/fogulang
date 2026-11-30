@@ -1,0 +1,53 @@
+fn half(x: int): (int, error) {
+    if x % 2 != 0 {
+        return 0, error("odd")
+    }
+    return x / 2, nil
+}
+
+fn quarter(x: int): (int, error) {
+    const h = half(x)?
+    const q = half(h)? 
+    return q, nil
+}
+
+fn pick(n) {
+    return n > 10 ? "big" : n > 5 ? "mid" : "small"
+}
+
+const v, err = half(8)
+print(v, err)
+let _, e2 = half(3)
+print(e2)
+const [a, b] = half(4)
+print(a, b)
+print(quarter(8))
+print(quarter(6))
+print(pick(20), pick(7), pick(1))
+let total = 0
+for i in 0..300 {
+    total += i % 3 == 0 ? i : -1
+}
+print(total)
+const x = 7
+const d = if x > 5 {
+    const t = x * 3
+    let s = 0
+    for k in 0..t {
+        if k == 4 { break }
+        s += k
+    }
+    s + t
+} else if x > 2 {
+    1
+} else {
+    0
+}
+print(d)
+const m = if x > 0 { const y = 2
+    match y { 2 => "two", _ => "other" } } else { "neg" }
+print(m)
+const name = nil
+print(name ? "has" : "none", (x > 3 ? 1 : 2) + 10)
+const big = x > 3 ? { k: 1 } : { k: 2 }
+print(big.k)

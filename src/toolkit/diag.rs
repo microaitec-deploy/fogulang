@@ -134,6 +134,7 @@ fn classify(msg: &str, kind: Option<&str>) -> (Option<&'static str>, Option<&'st
         ("non-exhaustive match", "E0203", Some("add a '_ => ...' arm for the remaining values")),
         ("is not callable", "E0204", None),
         ("stack overflow", "E0205", Some("the recursion is too deep; use a loop")),
+        ("'defer' outside a function", "E0002", Some("'defer' runs a call when its function returns: at the top level, call it where it should run")),
         ("outside a function", "E0206", Some("'?' returns the error to the caller; at the top level handle it with 'const [v, err] = ...'")),
         ("type mismatch", "E0207", Some("the value does not match the type annotation")),
         ("unknown type", "E0208", None),

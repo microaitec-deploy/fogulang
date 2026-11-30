@@ -164,7 +164,9 @@ export { area as default }
 let_decl      = ( "let" | "const" ) let_target "=" expr [ ";" ] ;
                /* "let" is mutable, "const" is not; the initializer is required */
 let_target    = IDENT [ ":" type ]
-              | "[" let_name { "," let_name } "]" ;   /* no trailing comma */
+              | "[" let_name { "," let_name } "]"     /* no trailing comma */
+              | let_name "," let_name { "," let_name } ;
+               /* "const v, err = f()" is "const [v, err] = f()" (0.8.7) */
 let_name      = IDENT | "_" ;
 
 fn_decl       = "fn" IDENT fn_tail ;
@@ -254,6 +256,7 @@ statement     = let_decl
               | match_stmt
               | select_stmt
               | return_stmt
+              | defer_stmt
               | "break" [ ";" ]
               | "continue" [ ";" ]
               | block                /* "{" at statement start is always a block */
@@ -273,6 +276,13 @@ match_stmt    = "match" expr match_body ;     /* match_body: section 7 */
 return_stmt   = "return" [ expr { "," expr } ] [ ";" ] ;
                /* no value when ";", "}", end of file or a line break follows
                   "return"; several values form a tuple */
+
+defer_stmt    = "defer" ( postfix | block ) [ ";" ] ;
+               /* 0.8.7, as Go's: the postfix must end in a call; the function
+                  (or a method's receiver) and the arguments are evaluated at
+                  the defer, the call runs when the function returns (also by
+                  "?" or a runtime error), last deferred first. "defer { … }"
+                  defers a function without parameters. Only in a function. */
 
 send_stmt     = expr "<-" expr [ ";" ] ;      /* "<-" on the same line as the
                                                  end of the left expression */
@@ -297,6 +307,8 @@ let total = 0
 for i, v in [1, 2, 3] { if v % 2 == 0 { continue } else { total += v + i } }
 while total > 100 { total >>= 1 }
 loop { break }
+fn tidy() { defer print("done"); print("work") }
+const v, err = [1, nil]
 let c = chan(1); c <- total
 select { case v = <-c: print(v) default: print("empty") }
 ```
@@ -309,22 +321,25 @@ function, and each function calls the next one for its operands.
 | Level | Parser function    | Operators                        | Associativity          |
 |-------|--------------------|----------------------------------|------------------------|
 | 1     | `parse_assignment` | `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` | right |
-| 2     | `parse_range`      | `..`                             | none (at most one)     |
-| 3     | `parse_or`         | `\|\|` `??`                      | left                   |
-| 4     | `parse_and`        | `&&`                             | left                   |
-| 5     | `parse_equality`   | `==` `!=`                        | left                   |
-| 6     | `parse_comparison` | `<` `<=` `>` `>=`                | left                   |
-| 7     | `parse_term`       | `+` `-` `\|` `^`                 | left                   |
-| 8     | `parse_factor`     | `*` `/` `%` `<<` `>>` `&`        | left                   |
-| 9     | `parse_power`      | `**`                             | right                  |
-| 10    | `parse_unary`      | prefix `-` `!` `~` `<-`          | right (prefix)         |
-| 11    | `parse_postfix`    | call `()` index `[]` `.` `?.` postfix `?` | left          |
-| 12    | `parse_primary`    | literals, names, grouping, ...   |                        |
+| 2     | `parse_ternary`    | `c ? a : b`                      | right                  |
+| 3     | `parse_range`      | `..`                             | none (at most one)     |
+| 4     | `parse_or`         | `\|\|` `??`                      | left                   |
+| 5     | `parse_and`        | `&&`                             | left                   |
+| 6     | `parse_equality`   | `==` `!=`                        | left                   |
+| 7     | `parse_comparison` | `<` `<=` `>` `>=`                | left                   |
+| 8     | `parse_term`       | `+` `-` `\|` `^`                 | left                   |
+| 9     | `parse_factor`     | `*` `/` `%` `<<` `>>` `&`        | left                   |
+| 10    | `parse_power`      | `**`                             | right                  |
+| 11    | `parse_unary`      | prefix `-` `!` `~` `<-`          | right (prefix)         |
+| 12    | `parse_postfix`    | call `()` index `[]` `.` `?.` postfix `?` | left          |
+| 13    | `parse_primary`    | literals, names, grouping, ...   |                        |
 
 ```ebnf
 expr          = assign_expr ;
-assign_expr   = range_expr [ assign_op assign_expr ] ;
+assign_expr   = ternary [ assign_op assign_expr ] ;
                /* the left side must be an identifier, a "." access or an index */
+ternary       = range_expr [ "?" ternary ":" ternary ] ;
+               /* 0.8.7: the value of "if c { a } else { b }" */
 range_expr    = or_expr [ ".." or_expr ] ;
 or_expr       = and_expr { ( "||" | "??" ) and_expr } ;
 and_expr      = equality { "&&" equality } ;
@@ -361,9 +376,13 @@ primary       = INT | FLOAT | DURATION | STRING | TEMPLATE
               | if_expr
               | dyn_import ;
 
-if_expr       = "if" expr "{" expr "}" "else" ( if_expr | "{" expr "}" ) ;
-               /* an "if" in expression position (0.8.5): one expression per
-                  branch, "else" required; truthiness as in an if statement */
+if_expr       = "if" expr branch "else" ( if_expr | branch ) ;
+branch        = "{" { ";" } { statement { ";" } } expr { ";" } "}" ;
+               /* an "if" in expression position (0.8.5): "else" required;
+                  truthiness as in an if statement. Since 0.8.7 a branch may
+                  have statements before its value, its last line (a "match"
+                  there is a value); they run in a scope of their own and no
+                  "return", "break", "continue" or "defer" may leave it */
 
 list_lit      = "[" [ expr { "," expr } [ "," ] ] "]" ;
 map_lit       = "{" [ map_entry { "," map_entry } [ "," ] ] "}" ;
@@ -392,6 +411,11 @@ let inc = (x, by = 1) => x + by
 let twice = fn (x) { return x * 2 }
 let v = m?.meta?.size ?? inc(twice(n))
 print(0..n, m.tags[0], m.if, v, fg twice(2), chan<int>(buffer: 4))
+let size = v > 10 ? "big" : "small"
+let sq = if v > 0 {
+    const t = v * v
+    t + 1
+} else { 0 }
 ```
 
 ## 7. Patterns
@@ -473,7 +497,9 @@ the function in `parser.rs` (or `lexer.rs`) that implements it.
    it is the dynamic `import(expr)` expression (`parse_stmt`,
    `parse_primary`).
 8. **Contextual words.** `loop` is a statement keyword only at statement
-   start directly before `{` (`parse_stmt`, `parse_loop`); `new` is an
+   start directly before `{` (`parse_stmt`, `parse_loop`); `defer` only at
+   statement start followed, on the same line, by an identifier, `fn` or `{`
+   (`defer_ahead`: `defer(x)` is a call of a function named `defer`); `new` is an
    operator only directly before an identifier (`parse_primary`); `any` is
    special only as a type name (`parse_type_atom`). Elsewhere they are
    ordinary identifiers.
@@ -528,13 +554,21 @@ the function in `parser.rs` (or `lexer.rs`) that implements it.
 21. **Template interpolation.** Each `${...}` is tokenized separately and must
     contain exactly one expression (`Lexer::read_template`,
     `Lexer::read_interpolation`, `parse_primary`).
+22. **`?`: conditional or propagation.** After an expression, `?` begins a
+    conditional when an expression and a `:` follow it on the same line
+    (`ternary_ahead` parses ahead and goes back); otherwise it is the postfix
+    error propagation `try`: `f()?` at the end of a line or before `,` `)`
+    `]` `}` `;` keeps its meaning, and `f()? ? a : b` propagates, then
+    chooses.
+23. **`defer` wraps the body.** A function whose body has a `defer` of its own
+    (not one of a nested function) gets its statements, after the prologue,
+    wrapped in one `Deferring` statement (`with_prologue`, `has_defer`): a
+    function without `defer` pays nothing.
 
 ### Not part of the grammar
 
 Checked against the binary and rejected: `enum`, type aliases (`type T = ...`),
-`defer`, C-style `for`, `let` without an initializer, the conditional operator
-`a ? b : c` (use `if a { b } else { c }`), statements inside the branches of an
-`if` used as a value, struct literals (`P { x: 1 }`; use `new P(...)`), slice syntax (`a[1:2]`;
+C-style `for`, `let` without an initializer, struct literals (`P { x: 1 }`; use `new P(...)`), slice syntax (`a[1:2]`;
 `a[0..2]` parses as an index by a range value), character literals (`'a'` is a
 string), size literals (`5kb`), float literals without a digit on both sides
 of the dot (`1.`, `.5`), range patterns in `match`, block bodies in `match`

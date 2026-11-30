@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+For the next Fogu release.
+
+- `defer` (contextual: `defer f()`, `defer wg.done()`, `defer { … }`, not `defer(x)`) is highlighted as a keyword, is
+  in the completion list and has snippets (`defer`, and `wg`: a `sync.WaitGroup` with `fg` tasks and
+  `defer wg.done()`).
+- The conditional `c ? a : b`: a `?` with spaces around it is highlighted as the conditional, the postfix `?` stays
+  error propagation; snippets `tern` and `ifv` (an `if` used as a value).
+- `const v, err = f()` declares each name (outline, completion, go to definition); the `err` snippet uses it.
+- The standard library and libraries data regenerated (`bun run gen`).
+
 ## 0.8.2
 
 For Fogu 0.8.2.

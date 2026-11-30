@@ -1,0 +1,6 @@
+fn failing() {
+    defer print("ran before the error")
+    const m = {}
+    m.nope()
+}
+failing()

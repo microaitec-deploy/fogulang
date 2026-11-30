@@ -175,6 +175,14 @@ pub enum Expr {
     Try {
         expr: Box<Expr>,
     },
+
+    /// A branch of an `if` used as a value with statements before its value:
+    /// `{ let t = f(x); t * 2 }`. The statements run in a scope of their own;
+    /// `return`, `break` and `continue` cannot leave it (the parser refuses them).
+    Block {
+        body: Block,
+        value: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -390,6 +398,13 @@ pub enum Stmt {
         chan: Expr,
         value: Expr,
     },
+    /// `defer f(args)` / `defer obj.m(args)` / `defer { … }` (an `Expr::Call`):
+    /// the function (or receiver) and the arguments are evaluated now, the
+    /// call runs when the function returns — last deferred, first run (Go).
+    Defer(Expr),
+    /// The body of a function that has a `defer` (wrapped by the parser, so a
+    /// function without one pays nothing): runs it, then its deferred calls.
+    Deferring(Block),
 }
 
 /// A variable name with its interned symbol, computed once by the parser: the

@@ -2007,6 +2007,12 @@ fn collect_names(out: &mut HashSet<String>, s: &Stmt) {
                 }
             }
             Expr::Try { expr } => ex(out, expr),
+            Expr::Block { body, value } => {
+                for s in body.iter() {
+                    collect_names(out, s);
+                }
+                ex(out, value);
+            }
             _ => {}
         }
     }
@@ -4312,6 +4318,7 @@ fn stmt_name(s: &Stmt) -> &'static str {
         Stmt::Select { .. } => "select",
         Stmt::MatchStmt { .. } => "match",
         Stmt::SendStmt { .. } => "send",
+        Stmt::Defer(_) | Stmt::Deferring(_) => "defer",
     }
 }
 
@@ -4341,6 +4348,7 @@ fn expr_name(e: &Expr) -> &'static str {
         Expr::Recv { .. } => "recv",
         Expr::Match { .. } => "match",
         Expr::Try { .. } => "?",
+        Expr::Block { .. } => "block expression",
         Expr::OptAccess { .. } | Expr::OptChain(_) => "?.",
         Expr::Template(_) => "template",
         Expr::Duration(_) => "duration",

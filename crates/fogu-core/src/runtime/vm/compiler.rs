@@ -411,6 +411,7 @@ impl Compiler {
             Stmt::Select { .. } => return bail("select"),
             Stmt::MatchStmt { .. } => return bail("match"),
             Stmt::SendStmt { .. } => return bail("channel send"),
+            Stmt::Defer(_) | Stmt::Deferring(_) => return bail("defer"),
         }
         Ok(())
     }
@@ -677,6 +678,7 @@ impl Compiler {
             Expr::Fg { .. } => bail("fg"),
             Expr::Chan { .. } | Expr::Recv { .. } => bail("channel"),
             Expr::Match { .. } => bail("match"),
+            Expr::Block { .. } => bail("block expression"),
         }
     }
 

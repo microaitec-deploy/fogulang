@@ -496,7 +496,7 @@
   },
   {
    "name": "desktop",
-   "version": "0.7.0",
+   "version": "0.7.1",
    "summary": "Desktop (and mobile) applications in Fogu: a Rust + Tauri window whose backend is a Fogu program, a plain or Vite (React, Vue, Svelte) UI with HMR, tray icons, window control, frameless windows, and a build command that makes the executable (or an Android/iOS package)",
    "modules": [
     {
@@ -680,7 +680,7 @@
       {
        "name": "log",
        "signature": "desktop.log(...values)",
-       "doc": "Writes a line to the host's log: stderr and `<local data dir>/fogu-desktop.log`. A release build on Windows has no console, so `print` output goes nowhere.",
+       "doc": "Writes a line to the host's log: stderr and `<local data dir>/<identifier>/fogu-desktop.log` (see [Logs](#logs-of-a-built-app)). A release build has no console, so `print` output goes nowhere: log with `desktop.log`.",
        "kind": "function"
       },
       {
@@ -1085,6 +1085,719 @@
       "name": "onCloseRequested",
       "signature": "w.onCloseRequested(fn(event))",
       "doc": "Return `false` to keep the window open; `nil` restores the default",
+      "kind": "function"
+     }
+    ],
+    "menu": [
+     {
+      "name": "on",
+      "signature": "menu.on(fn)",
+      "doc": "Menu bar clicks `{ menu, item, checked }`; set a menu from the page.",
+      "kind": "function"
+     },
+     {
+      "name": "set",
+      "signature": "menu.set(items, { window })",
+      "doc": "Menu bar clicks `{ menu, item, checked }`; set a menu from the page.",
+      "kind": "function"
+     }
+    ],
+    "window": [
+     {
+      "name": "addEventListener",
+      "signature": "window.addEventListener(\"fogu:ready\", …)",
+      "doc": "Fires once the host has delivered the queued events.",
+      "kind": "function"
+     },
+     {
+      "name": "label",
+      "signature": "window.label",
+      "doc": "This window: the same functions as a [Fogu window handle](#window-handles) (`setSize`, `toggleMaximize`, `state`, `on`, `onCloseRequested`…), all returning promises. `fogu.window.label` is its label.",
+      "kind": "property"
+     },
+     {
+      "name": "of",
+      "signature": "window.of(label)",
+      "doc": "Another window; a new window (as `desktop.createWindow`); the open windows.",
+      "kind": "function"
+     },
+     {
+      "name": "create",
+      "signature": "window.create(label, opts)",
+      "doc": "Another window; a new window (as `desktop.createWindow`); the open windows.",
+      "kind": "function"
+     },
+     {
+      "name": "list",
+      "signature": "window.list()",
+      "doc": "Another window; a new window (as `desktop.createWindow`); the open windows.",
+      "kind": "function"
+     },
+     {
+      "name": "set",
+      "signature": "window.set({ opacity })",
+      "doc": "`1` — The whole window's opacity, `0`–`1` (also `desktop.window({ opacity })`, `fogu.window.set({ opacity })`). Native per OS: a layered window on Windows, `NSWindow.alphaValue` on macOS, `gtk_widget_set_opacity` on Linux (needs a compositor).",
+      "kind": "function"
+     },
+     {
+      "name": "fogu",
+      "signature": "window.fogu",
+      "doc": "The page API (`window.fogu`), injected by the host into every page",
+      "kind": "property"
+     }
+    ],
+    "tray": [
+     {
+      "name": "on",
+      "signature": "tray.on(type, fn)",
+      "doc": "Tray events (`click`, `doubleClick`, `rightClick`, `menu`, `*`). `fogu.tray.set(opts)` / `remove(id)` change trays from the page (no functions in the menu: listen to `menu`).",
+      "kind": "function"
+     },
+     {
+      "name": "set",
+      "signature": "tray.set(opts)",
+      "doc": "Tray events (`click`, `doubleClick`, `rightClick`, `menu`, `*`). `fogu.tray.set(opts)` / `remove(id)` change trays from the page (no functions in the menu: listen to `menu`).",
+      "kind": "function"
+     }
+    ]
+   }
+  },
+  {
+   "name": "desktop.bak-0.7.0",
+   "version": "0.7.0",
+   "summary": "Desktop (and mobile) applications in Fogu: a Rust + Tauri window whose backend is a Fogu program, a plain or Vite (React, Vue, Svelte) UI with HMR, tray icons, window control, frameless windows, and a build command that makes the executable (or an Android/iOS package)",
+   "modules": [
+    {
+     "spec": "desktop.bak-0.7.0",
+     "alias": "desktop_bak_0_7_0",
+     "members": []
+    }
+   ],
+   "objects": {
+    "desktop": [
+     {
+      "name": "command",
+      "signature": "desktop.command(name, fn(payload))",
+      "doc": "Registers a command for `fogu.call(name, payload)`. The return value goes back as JSON. `return nil, error(\"msg\")` or a runtime error rejects the page's promise with `msg`. `fn()` without a parameter also works. `command(name, nil)` removes the command.\n\nAs `desktop.command`, `on`, `off`, `emit`.",
+      "kind": "function"
+     },
+     {
+      "name": "emit",
+      "signature": "desktop.emit(name, data?)",
+      "doc": "Sends an event to the page, received by `fogu.on(name, fn(data))` (it is also a Tauri event `name`). Events sent before the page is ready are queued. Returns `false` when there is no host.\n\nListens for events from `desktop.emit(name, data)`. `\"*\"` receives `(name, data)` for every event.",
+      "kind": "function"
+     },
+     {
+      "name": "on",
+      "signature": "desktop.on(name, fn(data))",
+      "doc": "Handles `fogu.emit(name, data)` from the page. Each call runs in an `fg` task.\n\nFires `desktop.on(name, fn)` in Fogu.",
+      "kind": "function"
+     },
+     {
+      "name": "off",
+      "signature": "desktop.off(name)",
+      "doc": "Handles `fogu.emit(name, data)` from the page. Each call runs in an `fg` task.",
+      "kind": "function"
+     },
+     {
+      "name": "window",
+      "signature": "desktop.window(opts)",
+      "doc": "Changes a window: `\"main\"`, or the one named by `window`. Options: `title width height x y minWidth minHeight maxWidth maxHeight resizable fullscreen maximized minimized alwaysOnTop center visible focus decorations shadow skipTaskbar closable minimizable maximizable contentProtected`; `minSize: nil` / `maxSize: nil` remove a limit; `action`: `minimize unminimize maximize unmaximize toggleMaximize toggleFullscreen center show hide focus close destroy startDragging reload`. App-wide: `closeToTray`, `minimizeToTray`.\n\n`desktop.window(opts)` for this window\n\n`1` — The whole window's opacity, `0`–`1` (also `desktop.window({ opacity })`, `fogu.window.set({ opacity })`). Native per OS: a layered window on Windows, `NSWindow.alphaValue` on macOS, `gtk_widget_set_opacity` on Linux (needs a compositor).",
+      "kind": "function"
+     },
+     {
+      "name": "windowState",
+      "signature": "desktop.windowState(label = \"main\")",
+      "doc": "Returns `{ label, title, width, height, x, y, maximized, minimized, fullscreen, visible, focused, decorated, resizable, alwaysOnTop, scaleFactor }` (logical pixels).",
+      "kind": "function"
+     },
+     {
+      "name": "app",
+      "signature": "desktop.app(opts?)",
+      "doc": "The app defined in code: `app.createBrowser(opts)` (a window), `app.run()`, and the functions of this table as `app.command`, `app.tray`, `app.menu`… See [The app in code](#the-app-in-code).\n\nWhat was given to `desktop.app`.",
+      "kind": "function"
+     },
+     {
+      "name": "getWindow",
+      "signature": "desktop.getWindow(label = \"main\")",
+      "doc": "A window handle, see [Window handles](#window-handles).",
+      "kind": "function"
+     },
+     {
+      "name": "mainWindow",
+      "signature": "desktop.mainWindow",
+      "doc": "A window handle, see [Window handles](#window-handles).",
+      "kind": "property"
+     },
+     {
+      "name": "createWindow",
+      "signature": "desktop.createWindow(label, opts?)",
+      "doc": "Opens another window on a page of the UI: `opts.url` is a route (`\"settings.html\"`, `\"/settings\"`, `\"#/about\"`) or an `http(s)` URL; the other options are those of `fogu.json` `desktop` (`title width height x y decorations transparent alwaysOnTop resizable…`). A window with that label that is already open comes to the front. Waits for the host.\n\nAnother window; a new window (as `desktop.createWindow`); the open windows.\n\n960×680, resizable, centered — The main window at start (also the options of `desktop.createWindow`)",
+      "kind": "function"
+     },
+     {
+      "name": "windows",
+      "signature": "desktop.windows()",
+      "doc": "The open windows, sorted.",
+      "kind": "function"
+     },
+     {
+      "name": "emitTo",
+      "signature": "desktop.emitTo(label, name, data?)",
+      "doc": "Like `emit`, for the page of one window only (`emit` goes to every window).",
+      "kind": "function"
+     },
+     {
+      "name": "onWindowEvent",
+      "signature": "desktop.onWindowEvent(type, fn(event))",
+      "doc": "Window events of every window, see [Window events](#window-events).",
+      "kind": "function"
+     },
+     {
+      "name": "onCloseRequested",
+      "signature": "desktop.onCloseRequested(fn(event))",
+      "doc": "Decides whether the main window closes: return `false` to keep it open (it may ask with a dialog first). `nil` restores the default.",
+      "kind": "function"
+     },
+     {
+      "name": "tray",
+      "signature": "desktop.tray(opts?)",
+      "doc": "Creates a tray icon, or changes the one with that `id`. See [Tray icons](#tray-icons).\n\nAs `desktop.tray` (with the app's `icon` and `title` as the default icon and tooltip), `desktop.menu`, `desktop.shortcut`, `desktop.notify`.",
+      "kind": "function"
+     },
+     {
+      "name": "removeTray",
+      "signature": "desktop.removeTray(id = \"main\")",
+      "doc": "Removes a tray icon.",
+      "kind": "function"
+     },
+     {
+      "name": "dialog",
+      "signature": "desktop.dialog",
+      "doc": "Native open dialog. Options: `{ title, directory, filters: { \"Images\": [\"png\", \"jpg\"] }, multiple, folder }`. Returns `nil` when cancelled.\n\nNative save dialog. Options: `{ title, directory, fileName, filters }`.\n\nMessage box with `{ title, kind: \"info\" | \"warning\" | \"error\" }`. `confirm` also takes `ok` and `cancel` labels and returns whether OK was pressed.",
+      "kind": "property"
+     },
+     {
+      "name": "menu",
+      "signature": "desktop.menu(items, opts?)",
+      "doc": "The app menu (the macOS menu bar; on Windows and Linux the menu bar of every window without its own), or a window's own menu with `{ window: \"main\" }`. See [Menus](#menus). `nil` removes it.\n\nAs `desktop.tray` (with the app's `icon` and `title` as the default icon and tooltip), `desktop.menu`, `desktop.shortcut`, `desktop.notify`.",
+      "kind": "function"
+     },
+     {
+      "name": "menuChecked",
+      "signature": "desktop.menuChecked(item, window?)",
+      "doc": "Whether a check item of a menu is checked.",
+      "kind": "function"
+     },
+     {
+      "name": "shortcut",
+      "signature": "desktop.shortcut(accel, fn(event), opts?)",
+      "doc": "A global shortcut (`\"CmdOrCtrl+Shift+K\"`), also while the app is in the background. See [Global shortcuts and notifications](#global-shortcuts-and-notifications).\n\nAs `desktop.tray` (with the app's `icon` and `title` as the default icon and tooltip), `desktop.menu`, `desktop.shortcut`, `desktop.notify`.",
+      "kind": "function"
+     },
+     {
+      "name": "removeShortcut",
+      "signature": "desktop.removeShortcut(accel?)",
+      "doc": "A global shortcut (`\"CmdOrCtrl+Shift+K\"`), also while the app is in the background. See [Global shortcuts and notifications](#global-shortcuts-and-notifications).",
+      "kind": "function"
+     },
+     {
+      "name": "notify",
+      "signature": "desktop.notify(title, body?)",
+      "doc": "A system notification.\n\nAs `desktop.tray` (with the app's `icon` and `title` as the default icon and tooltip), `desktop.menu`, `desktop.shortcut`, `desktop.notify`.",
+      "kind": "function"
+     },
+     {
+      "name": "worker",
+      "signature": "desktop.worker(file, { threads })",
+      "doc": "A module in a Fogu runtime of its own (its own thread) for CPU-bound work: `worker.call(fnName, ...args)` → value · error, `worker.stop()`. See [Workers](#workers).\n\nfound in the sources — Worker modules to bundle besides those named by a literal `desktop.worker(\"x.fg\")`",
+      "kind": "function"
+     },
+     {
+      "name": "keep",
+      "signature": "desktop.keep(key, value)",
+      "doc": "State that survives a hot reload of the Fogu code (`fogu desktop dev`). See [Hot reload](#hot-reload-and-kept-state).",
+      "kind": "function"
+     },
+     {
+      "name": "kept",
+      "signature": "desktop.kept(key, default?)",
+      "doc": "State that survives a hot reload of the Fogu code (`fogu desktop dev`). See [Hot reload](#hot-reload-and-kept-state).",
+      "kind": "function"
+     },
+     {
+      "name": "toWire",
+      "signature": "desktop.toWire(value)",
+      "doc": "How values cross the page boundary: buffers ↔ `{ \"$bytes\": base64 }` (done for you in commands and events).",
+      "kind": "function"
+     },
+     {
+      "name": "fromWire",
+      "signature": "desktop.fromWire(value)",
+      "doc": "How values cross the page boundary: buffers ↔ `{ \"$bytes\": base64 }` (done for you in commands and events).",
+      "kind": "function"
+     },
+     {
+      "name": "eval",
+      "signature": "desktop.eval(js, label = \"main\")",
+      "doc": "Runs JavaScript in the page of a window (`\"*\"`: every window).",
+      "kind": "function"
+     },
+     {
+      "name": "quit",
+      "signature": "desktop.quit(code = 0)",
+      "doc": "Closes the application.",
+      "kind": "function"
+     },
+     {
+      "name": "log",
+      "signature": "desktop.log(...values)",
+      "doc": "Writes a line to the host's log: stderr and `<local data dir>/fogu-desktop.log`. A release build on Windows has no console, so `print` output goes nowhere.",
+      "kind": "function"
+     },
+     {
+      "name": "dataDir",
+      "signature": "desktop.dataDir()",
+      "doc": "A per-user folder for the app's files (see [example 6](#6-saving-data-settings-and-the-window-size)). It always exists.",
+      "kind": "function"
+     },
+     {
+      "name": "embedded",
+      "signature": "desktop.embedded",
+      "doc": "`true` inside the executable, `false` under `fogu main.fg`.",
+      "kind": "property"
+     },
+     {
+      "name": "call",
+      "signature": "desktop.call(name, payload?)",
+      "doc": "Runs a command the way the page would (for tests, or running without a window).",
+      "kind": "function"
+     },
+     {
+      "name": "commandNames",
+      "signature": "desktop.commandNames()",
+      "doc": "The registered commands, sorted.",
+      "kind": "function"
+     },
+     {
+      "name": "capture",
+      "signature": "desktop.capture(fn(name, data))",
+      "doc": "For tests: receive the messages meant for the host (`nil` restores the host). See `tests/bridge.fg`.",
+      "kind": "function"
+     },
+     {
+      "name": "version",
+      "signature": "desktop.version",
+      "doc": "The library version.",
+      "kind": "property"
+     },
+     {
+      "name": "title",
+      "signature": "desktop.title",
+      "doc": "at build time — `name` (the executable's name), `version`, `entry`, `desktop.title` (the name shown by the OS: version information, `.app`, `.desktop` entry, installer), `desktop.identifier`, `desktop.ui` / `vite` / `outDir`, `desktop.features`, `desktop.workers`, `desktop.update`, `desktop.beforeBuild`, and the files in `icons/`",
+      "kind": "property"
+     },
+     {
+      "name": "identifier",
+      "signature": "desktop.identifier",
+      "doc": "at build time — `name` (the executable's name), `version`, `entry`, `desktop.title` (the name shown by the OS: version information, `.app`, `.desktop` entry, installer), `desktop.identifier`, `desktop.ui` / `vite` / `outDir`, `desktop.features`, `desktop.workers`, `desktop.update`, `desktop.beforeBuild`, and the files in `icons/`",
+      "kind": "property"
+     },
+     {
+      "name": "ui",
+      "signature": "desktop.ui",
+      "doc": "at build time — `name` (the executable's name), `version`, `entry`, `desktop.title` (the name shown by the OS: version information, `.app`, `.desktop` entry, installer), `desktop.identifier`, `desktop.ui` / `vite` / `outDir`, `desktop.features`, `desktop.workers`, `desktop.update`, `desktop.beforeBuild`, and the files in `icons/`",
+      "kind": "property"
+     },
+     {
+      "name": "features",
+      "signature": "desktop.features",
+      "doc": "at build time — `name` (the executable's name), `version`, `entry`, `desktop.title` (the name shown by the OS: version information, `.app`, `.desktop` entry, installer), `desktop.identifier`, `desktop.ui` / `vite` / `outDir`, `desktop.features`, `desktop.workers`, `desktop.update`, `desktop.beforeBuild`, and the files in `icons/`",
+      "kind": "property"
+     },
+     {
+      "name": "workers",
+      "signature": "desktop.workers",
+      "doc": "at build time — `name` (the executable's name), `version`, `entry`, `desktop.title` (the name shown by the OS: version information, `.app`, `.desktop` entry, installer), `desktop.identifier`, `desktop.ui` / `vite` / `outDir`, `desktop.features`, `desktop.workers`, `desktop.update`, `desktop.beforeBuild`, and the files in `icons/`",
+      "kind": "property"
+     },
+     {
+      "name": "update",
+      "signature": "desktop.update",
+      "doc": "at build time — `name` (the executable's name), `version`, `entry`, `desktop.title` (the name shown by the OS: version information, `.app`, `.desktop` entry, installer), `desktop.identifier`, `desktop.ui` / `vite` / `outDir`, `desktop.features`, `desktop.workers`, `desktop.update`, `desktop.beforeBuild`, and the files in `icons/`\n\nFetches `desktop.update.endpoint`; `nil` when the app is up to date, else `{ version, current, notes, date, url, sha256, signature, size }` for this platform. Waits for the network: call it from a command or a task.",
+      "kind": "property"
+     },
+     {
+      "name": "beforeBuild",
+      "signature": "desktop.beforeBuild",
+      "doc": "at build time — `name` (the executable's name), `version`, `entry`, `desktop.title` (the name shown by the OS: version information, `.app`, `.desktop` entry, installer), `desktop.identifier`, `desktop.ui` / `vite` / `outDir`, `desktop.features`, `desktop.workers`, `desktop.update`, `desktop.beforeBuild`, and the files in `icons/`",
+      "kind": "property"
+     }
+    ],
+    "app": [
+     {
+      "name": "createBrowser",
+      "signature": "app.createBrowser(opts)",
+      "doc": "The app defined in code: `app.createBrowser(opts)` (a window), `app.run()`, and the functions of this table as `app.command`, `app.tray`, `app.menu`… See [The app in code](#the-app-in-code).\n\nA window. The first one is the main window (label `\"main\"`); the others get `opts.label` (default `window-2`, `window-3`…) and open `opts.url`: a route of the UI (`\"about.html\"`, `\"/settings\"`, `\"#/help\"`) or an `http(s)` URL. The other options are the window keys of [`fogu.json`](#fogujson): `title width height x y minWidth minHeight maxWidth maxHeight resizable fullscreen maximized decorations transparent alwaysOnTop center visible skipTaskbar shadow closable minimizable maximizable contentProtected opacity`. It returns at once, also at the top level; the handle is a [window handle](#window-handles) plus `ready()`.",
+      "kind": "function"
+     },
+     {
+      "name": "run",
+      "signature": "app.run()",
+      "doc": "The app defined in code: `app.createBrowser(opts)` (a window), `app.run()`, and the functions of this table as `app.command`, `app.tray`, `app.menu`… See [The app in code](#the-app-in-code).\n\nThe definition is complete: shows the main window (unless it was created with `visible: false`) and **returns at once** — the host keeps the app alive and the top level of `main.fg` must still end. `false` without the host (`fogu main.fg`).",
+      "kind": "function"
+     },
+     {
+      "name": "command",
+      "signature": "app.command(name, fn)",
+      "doc": "The app defined in code: `app.createBrowser(opts)` (a window), `app.run()`, and the functions of this table as `app.command`, `app.tray`, `app.menu`… See [The app in code](#the-app-in-code).\n\nAs `desktop.command`, `on`, `off`, `emit`.",
+      "kind": "function"
+     },
+     {
+      "name": "tray",
+      "signature": "app.tray(opts)",
+      "doc": "The app defined in code: `app.createBrowser(opts)` (a window), `app.run()`, and the functions of this table as `app.command`, `app.tray`, `app.menu`… See [The app in code](#the-app-in-code).\n\nAs `desktop.tray` (with the app's `icon` and `title` as the default icon and tooltip), `desktop.menu`, `desktop.shortcut`, `desktop.notify`.",
+      "kind": "function"
+     },
+     {
+      "name": "menu",
+      "signature": "app.menu(items, opts?)",
+      "doc": "The app defined in code: `app.createBrowser(opts)` (a window), `app.run()`, and the functions of this table as `app.command`, `app.tray`, `app.menu`… See [The app in code](#the-app-in-code).\n\nAs `desktop.tray` (with the app's `icon` and `title` as the default icon and tooltip), `desktop.menu`, `desktop.shortcut`, `desktop.notify`.",
+      "kind": "function"
+     },
+     {
+      "name": "shortcut",
+      "signature": "app.shortcut(accel, fn)",
+      "doc": "As `desktop.tray` (with the app's `icon` and `title` as the default icon and tooltip), `desktop.menu`, `desktop.shortcut`, `desktop.notify`.",
+      "kind": "function"
+     },
+     {
+      "name": "notify",
+      "signature": "app.notify(…)",
+      "doc": "As `desktop.tray` (with the app's `icon` and `title` as the default icon and tooltip), `desktop.menu`, `desktop.shortcut`, `desktop.notify`.",
+      "kind": "function"
+     },
+     {
+      "name": "on",
+      "signature": "app.on(name, fn)",
+      "doc": "As `desktop.command`, `on`, `off`, `emit`.",
+      "kind": "function"
+     },
+     {
+      "name": "off",
+      "signature": "app.off(name)",
+      "doc": "As `desktop.command`, `on`, `off`, `emit`.",
+      "kind": "function"
+     },
+     {
+      "name": "emit",
+      "signature": "app.emit(name, data?)",
+      "doc": "As `desktop.command`, `on`, `off`, `emit`.",
+      "kind": "function"
+     },
+     {
+      "name": "getWindow",
+      "signature": "app.getWindow(label)",
+      "doc": "As the functions of `desktop`.",
+      "kind": "function"
+     },
+     {
+      "name": "windows",
+      "signature": "app.windows()",
+      "doc": "As the functions of `desktop`.",
+      "kind": "function"
+     },
+     {
+      "name": "dialog",
+      "signature": "app.dialog",
+      "doc": "As the functions of `desktop`.",
+      "kind": "property"
+     },
+     {
+      "name": "log",
+      "signature": "app.log(…)",
+      "doc": "As the functions of `desktop`.",
+      "kind": "function"
+     },
+     {
+      "name": "dataDir",
+      "signature": "app.dataDir()",
+      "doc": "As the functions of `desktop`.",
+      "kind": "function"
+     },
+     {
+      "name": "quit",
+      "signature": "app.quit(code?)",
+      "doc": "As the functions of `desktop`.",
+      "kind": "function"
+     },
+     {
+      "name": "name",
+      "signature": "app.name",
+      "doc": "What was given to `desktop.app`.",
+      "kind": "property"
+     },
+     {
+      "name": "title",
+      "signature": "app.title",
+      "doc": "What was given to `desktop.app`.",
+      "kind": "property"
+     },
+     {
+      "name": "identifier",
+      "signature": "app.identifier",
+      "doc": "What was given to `desktop.app`.",
+      "kind": "property"
+     },
+     {
+      "name": "version",
+      "signature": "app.version",
+      "doc": "What was given to `desktop.app`.",
+      "kind": "property"
+     }
+    ],
+    "opts": [
+     {
+      "name": "url",
+      "signature": "opts.url",
+      "doc": "Opens another window on a page of the UI: `opts.url` is a route (`\"settings.html\"`, `\"/settings\"`, `\"#/about\"`) or an `http(s)` URL; the other options are those of `fogu.json` `desktop` (`title width height x y decorations transparent alwaysOnTop resizable…`). A window with that label that is already open comes to the front. Waits for the host.\n\nA window. The first one is the main window (label `\"main\"`); the others get `opts.label` (default `window-2`, `window-3`…) and open `opts.url`: a route of the UI (`\"about.html\"`, `\"/settings\"`, `\"#/help\"`) or an `http(s)` URL. The other options are the window keys of [`fogu.json`](#fogujson): `title width height x y minWidth minHeight maxWidth maxHeight resizable fullscreen maximized decorations transparent alwaysOnTop center visible skipTaskbar shadow closable minimizable maximizable contentProtected opacity`. It returns at once, also at the top level; the handle is a [window handle](#window-handles) plus `ready()`.",
+      "kind": "property"
+     },
+     {
+      "name": "label",
+      "signature": "opts.label",
+      "doc": "A window. The first one is the main window (label `\"main\"`); the others get `opts.label` (default `window-2`, `window-3`…) and open `opts.url`: a route of the UI (`\"about.html\"`, `\"/settings\"`, `\"#/help\"`) or an `http(s)` URL. The other options are the window keys of [`fogu.json`](#fogujson): `title width height x y minWidth minHeight maxWidth maxHeight resizable fullscreen maximized decorations transparent alwaysOnTop center visible skipTaskbar shadow closable minimizable maximizable contentProtected opacity`. It returns at once, also at the top level; the handle is a [window handle](#window-handles) plus `ready()`.",
+      "kind": "property"
+     }
+    ],
+    "dialog": [
+     {
+      "name": "open",
+      "signature": "dialog.open(opts?)",
+      "doc": "Native open dialog. Options: `{ title, directory, filters: { \"Images\": [\"png\", \"jpg\"] }, multiple, folder }`. Returns `nil` when cancelled.",
+      "kind": "function"
+     },
+     {
+      "name": "save",
+      "signature": "dialog.save(opts?)",
+      "doc": "Native save dialog. Options: `{ title, directory, fileName, filters }`.",
+      "kind": "function"
+     },
+     {
+      "name": "message",
+      "signature": "dialog.message(text, opts?)",
+      "doc": "Message box with `{ title, kind: \"info\" | \"warning\" | \"error\" }`. `confirm` also takes `ok` and `cancel` labels and returns whether OK was pressed.",
+      "kind": "function"
+     },
+     {
+      "name": "confirm",
+      "signature": "dialog.confirm(text, opts?)",
+      "doc": "Message box with `{ title, kind: \"info\" | \"warning\" | \"error\" }`. `confirm` also takes `ok` and `cancel` labels and returns whether OK was pressed.",
+      "kind": "function"
+     }
+    ],
+    "worker": [
+     {
+      "name": "call",
+      "signature": "worker.call(fnName, ...args)",
+      "doc": "A module in a Fogu runtime of its own (its own thread) for CPU-bound work: `worker.call(fnName, ...args)` → value · error, `worker.stop()`. See [Workers](#workers).",
+      "kind": "function"
+     },
+     {
+      "name": "stop",
+      "signature": "worker.stop()",
+      "doc": "A module in a Fogu runtime of its own (its own thread) for CPU-bound work: `worker.call(fnName, ...args)` → value · error, `worker.stop()`. See [Workers](#workers).",
+      "kind": "function"
+     }
+    ],
+    "win": [
+     {
+      "name": "ready",
+      "signature": "win.ready()",
+      "doc": "Waits until the host has created the window (call it from a command, a handler or an `fg` task). What is set on the handle before that (`setSize`, `setTitle`, `hide`…) is applied when the window exists, so most programs never call it.",
+      "kind": "function"
+     },
+     {
+      "name": "on",
+      "signature": "win.on(\"close\" | \"closed\" | \"resize\" | \"move\" | \"focus\" | \"blur\" | …, fn(event))",
+      "doc": "The [window events](#window-events), also under these short names.",
+      "kind": "function"
+     }
+    ],
+    "w": [
+     {
+      "name": "label",
+      "signature": "w.label",
+      "doc": "The window's label (`\"main\"` for the first window)",
+      "kind": "property"
+     },
+     {
+      "name": "set",
+      "signature": "w.set(opts)",
+      "doc": "`desktop.window(opts)` for this window",
+      "kind": "function"
+     },
+     {
+      "name": "state",
+      "signature": "w.state()",
+      "doc": "The state (as `windowState`), `{ width, height }`, `{ x, y }`, the title",
+      "kind": "function"
+     },
+     {
+      "name": "size",
+      "signature": "w.size()",
+      "doc": "The state (as `windowState`), `{ width, height }`, `{ x, y }`, the title",
+      "kind": "function"
+     },
+     {
+      "name": "position",
+      "signature": "w.position()",
+      "doc": "The state (as `windowState`), `{ width, height }`, `{ x, y }`, the title",
+      "kind": "function"
+     },
+     {
+      "name": "title",
+      "signature": "w.title()",
+      "doc": "The state (as `windowState`), `{ width, height }`, `{ x, y }`, the title",
+      "kind": "function"
+     },
+     {
+      "name": "isMaximized",
+      "signature": "w.isMaximized()",
+      "doc": "bool · error",
+      "kind": "function"
+     },
+     {
+      "name": "setSize",
+      "signature": "w.setSize(w, h)",
+      "doc": "Logical pixels",
+      "kind": "function"
+     },
+     {
+      "name": "setMinSize",
+      "signature": "w.setMinSize(w, h)",
+      "doc": "Size limits; without arguments the limit is removed",
+      "kind": "function"
+     },
+     {
+      "name": "setMaxSize",
+      "signature": "w.setMaxSize(w, h)",
+      "doc": "Size limits; without arguments the limit is removed",
+      "kind": "function"
+     },
+     {
+      "name": "setTitle",
+      "signature": "w.setTitle(t)",
+      "doc": "`b` defaults to `true`",
+      "kind": "function"
+     },
+     {
+      "name": "minimize",
+      "signature": "w.minimize()",
+      "kind": "function"
+     },
+     {
+      "name": "show",
+      "signature": "w.show()",
+      "doc": "`show` also unminimizes and focuses",
+      "kind": "function"
+     },
+     {
+      "name": "close",
+      "signature": "w.close()",
+      "doc": "`close` asks first (`onCloseRequested`, close-to-tray); `destroy` does not",
+      "kind": "function"
+     },
+     {
+      "name": "destroy",
+      "signature": "w.destroy()",
+      "doc": "`close` asks first (`onCloseRequested`, close-to-tray); `destroy` does not",
+      "kind": "function"
+     },
+     {
+      "name": "startDragging",
+      "signature": "w.startDragging()",
+      "doc": "Move the window with the mouse (from a mousedown); reload the page",
+      "kind": "function"
+     },
+     {
+      "name": "reload",
+      "signature": "w.reload()",
+      "doc": "Move the window with the mouse (from a mousedown); reload the page",
+      "kind": "function"
+     },
+     {
+      "name": "eval",
+      "signature": "w.eval(js)",
+      "doc": "JavaScript / an event for this window's page",
+      "kind": "function"
+     },
+     {
+      "name": "emit",
+      "signature": "w.emit(name, data?)",
+      "doc": "JavaScript / an event for this window's page",
+      "kind": "function"
+     },
+     {
+      "name": "on",
+      "signature": "w.on(type, fn(event))",
+      "doc": "This window's events, see below. Short names: `close` = `closeRequested`, `closed` = `destroyed`, `resize` = `resized`, `move` = `moved`",
+      "kind": "function"
+     },
+     {
+      "name": "off",
+      "signature": "w.off(type)",
+      "doc": "This window's events, see below. Short names: `close` = `closeRequested`, `closed` = `destroyed`, `resize` = `resized`, `move` = `moved`",
+      "kind": "function"
+     },
+     {
+      "name": "onCloseRequested",
+      "signature": "w.onCloseRequested(fn(event))",
+      "doc": "Return `false` to keep the window open; `nil` restores the default",
+      "kind": "function"
+     }
+    ],
+    "update": [
+     {
+      "name": "check",
+      "signature": "update.check()",
+      "doc": "Fetches `desktop.update.endpoint`; `nil` when the app is up to date, else `{ version, current, notes, date, url, sha256, signature, size }` for this platform. Waits for the network: call it from a command or a task.",
+      "kind": "function"
+     },
+     {
+      "name": "endpoint",
+      "signature": "update.endpoint",
+      "doc": "Fetches `desktop.update.endpoint`; `nil` when the app is up to date, else `{ version, current, notes, date, url, sha256, signature, size }` for this platform. Waits for the network: call it from a command or a task.",
+      "kind": "property"
+     },
+     {
+      "name": "install",
+      "signature": "update.install(update?, { restart })",
+      "doc": "Downloads the update (`check()`'s answer, or checks now), verifies the SHA-256 and the signature, replaces the executable and restarts (`restart: false` leaves the restart to you). `false` when there is nothing to install.",
+      "kind": "function"
+     },
+     {
+      "name": "compareVersions",
+      "signature": "update.compareVersions(a, b)",
+      "doc": "`1` when `a` is newer, `-1` older, `0` equal (`\"1.2.10\"` > `\"1.2.9\"`; a pre-release is older than its release).",
+      "kind": "function"
+     },
+     {
+      "name": "platform",
+      "signature": "update.platform()",
+      "doc": "The key of this platform in `latest.json`: `windows-x86_64`, `linux-x86_64`, `macos-aarch64`…",
+      "kind": "function"
+     },
+     {
+      "name": "keypair",
+      "signature": "update.keypair()",
+      "doc": "The build side (what `fogu desktop keygen` and `build` use): an Ed25519 key pair; a `latest.json` entry `{ url, sha256, signature, size }` for an executable.",
+      "kind": "function"
+     },
+     {
+      "name": "sign",
+      "signature": "update.sign(file, privateKey, url)",
+      "doc": "The build side (what `fogu desktop keygen` and `build` use): an Ed25519 key pair; a `latest.json` entry `{ url, sha256, signature, size }` for an executable.",
       "kind": "function"
      }
     ],

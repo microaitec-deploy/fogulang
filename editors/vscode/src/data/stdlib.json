@@ -902,6 +902,20 @@
      "kind": "function"
     },
     {
+     "name": "readBytes",
+     "signature": "fs.readBytes(path)",
+     "returns": "buffer · nil · error",
+     "doc": "Binary files (an `.ico`, an image…): the whole file as a `buffer`; `writeBytes` takes a buffer, a str or a list of byte ints and creates or replaces.",
+     "kind": "function"
+    },
+    {
+     "name": "writeBytes",
+     "signature": "fs.writeBytes(path, data)",
+     "returns": "buffer · nil · error",
+     "doc": "Binary files (an `.ico`, an image…): the whole file as a `buffer`; `writeBytes` takes a buffer, a str or a list of byte ints and creates or replaces.",
+     "kind": "function"
+    },
+    {
      "name": "append",
      "signature": "fs.append(path, text)",
      "returns": "nil · error",
@@ -1114,9 +1128,9 @@
    "members": [
     {
      "name": "run",
-     "signature": "process.run(cmd, args?, { cwd, env, input })",
+     "signature": "process.run(cmd, args?, { cwd, env, input, timeout, hidden })",
      "returns": "map · error",
-     "doc": "`{ ok, code, stdout, stderr }`. `input` is a str or a buffer; a missing `cwd` folder or a program that cannot start → error value; an unknown option stops the program.",
+     "doc": "`{ ok, code, stdout, stderr, timedOut }`. `input` is a str or a buffer; `timeout` kills the program when it runs longer (`timedOut: true`); a missing `cwd` folder or a program that cannot start → error value; an unknown option stops the program. On Windows a name without an extension is looked up with `PATHEXT` (`npm` → `npm.cmd`, run through cmd.exe with escaped arguments), and the program starts without a console window when this program has none (a GUI, the desktop host) or with `hidden: true`.",
      "kind": "function"
     },
     {
@@ -2444,6 +2458,13 @@
      "kind": "function"
     },
     {
+     "name": "client",
+     "signature": "http.client({ baseUrl, cookies = true, headers, bearer, basicAuth, timeout, ca, insecure, cert, key, redirects })",
+     "returns": "HttpClient",
+     "doc": "A session: `get post put patch delete head request` as in `http`, paths relative to `baseUrl`, the options as defaults (`headers`, `query`, `cookies` merge key by key), one connection pool, and a cookie jar — the cookies servers set are kept per domain and path (with `Max-Age`, `Expires`, `Secure`) and sent back where they apply, also across the redirects it follows; credentials are not sent to another host. `c.cookies` (a map), `c.cookie(name)`, `c.setCookie(name, value, { url })`, `c.clearCookies()`; `cookies: false` keeps none, a map starts with those.",
+     "kind": "function"
+    },
+    {
      "name": "download",
      "signature": "http.download(url, path, opts?)",
      "returns": "int · error",
@@ -2459,30 +2480,44 @@
     },
     {
      "name": "serve",
-     "signature": "http.serve(port | \"ip:port\", fn(req), { tls: { cert, key }, quiet, reusePort, maxBody, maxHeaderBytes, headerTimeout, readTimeout, handlerTimeout }?)",
+     "signature": "http.serve(port | \"ip:port\", fn(req), { tls: { cert, key }, quiet, reusePort, maxBody, maxHeaderBytes, headerTimeout, readTimeout, handlerTimeout, bodyToDisk, maxDiskBody, bodyDir }?)",
      "returns": "nil",
-     "doc": "`tls` serves HTTPS (see [fogu:tls](#fogutls)). `reusePort: true` lets several servers share the port: one per `sync.Worker` serves on several cores (the kernel spreads the connections). On Linux a plain HTTP server runs on the interpreter's own thread, one `fg` task per connection. The handler returns a response (`http.text/json/html`), a str (text), any other value (JSON), nil (404) or an `error` (logged; the client gets a 500). Limits (defaults): `maxBody` (10 MB, 413), `maxHeaderBytes` (64 KB for the request line and headers, 431), `headerTimeout` (30s to send the headers; also closes idle keep-alive connections), `readTimeout` (60s for the body, 408), `handlerTimeout` (60s for the program's answer, 504; `0` = none). The request path is made canonical once, before static files, middlewares and routes see it: decoded once (`+` stays `+`), repeated slashes collapsed, `.`/`..` resolved; an encoded `/` or `\\`, a raw `\\`, a control character or a `..` above the root is a 400. A Rust panic in a handler answers that request with a 500 and the server goes on. Several servers may run in one program. Requests are answered as soon as they arrive while the program is alive — waiting in `Fogu.signal.wait()`, `time.delay`, on a channel… — and each handler runs in its own task, so one that waits does not hold the others. The address is an int port (on 127.0.0.1) or `\"0.0.0.0:8080\"`, `\"[::1]:8080\"`, `\":8080\"`. `maxBody` (10 MB, 413 beyond it) and `maxHeaderBytes` are a number of bytes or a size written out: `\"512kb\"`, `\"10mb\"`, `\"1gb\"`.",
+     "doc": "`bodyToDisk: \"1mb\"`: a request body bigger than that is written to a temporary file as it arrives (memory stays at that size; a 200 MB upload kept the server at 26 MB), up to `maxDiskBody` (2 GB by default, 413 beyond it), in `bodyDir` (the system's temporary folder). Read it with `req.stream()`, `req.save(path)` or `req.form({ toDisk })`; `req.body` still works but reads the file into memory. The file goes with the request unless saved. `tls` serves HTTPS (see [fogu:tls](#fogutls)). `reusePort: true` lets several servers share the port: one per `sync.Worker` serves on several cores (the kernel spreads the connections). On Linux a plain HTTP server runs on the interpreter's own thread, one `fg` task per connection. The handler returns a response (`http.text/json/html/bytes`), a str (text), a buffer (bytes, `application/octet-stream`), any other value (JSON), nil (404) or an `error` (logged; the client gets a 500). Limits (defaults): `maxBody` (10 MB, 413), `maxHeaderBytes` (64 KB for the request line and headers, 431), `headerTimeout` (30s to send the headers; also closes idle keep-alive connections), `readTimeout` (60s for the body, 408), `handlerTimeout` (60s for the program's answer, 504; `0` = none). The request path is made canonical once, before static files, middlewares and routes see it: decoded once (`+` stays `+`), repeated slashes collapsed, `.`/`..` resolved; an encoded `/` or `\\`, a raw `\\`, a control character or a `..` above the root is a 400. A Rust panic in a handler answers that request with a 500 and the server goes on. Several servers may run in one program. Requests are answered as soon as they arrive while the program is alive — waiting in `Fogu.signal.wait()`, `time.delay`, on a channel… — and each handler runs in its own task, so one that waits does not hold the others. The address is an int port (on 127.0.0.1) or `\"0.0.0.0:8080\"`, `\"[::1]:8080\"`, `\":8080\"`. `maxBody` (10 MB, 413 beyond it) and `maxHeaderBytes` are a number of bytes or a size written out: `\"512kb\"`, `\"10mb\"`, `\"1gb\"`.",
+     "kind": "function"
+    },
+    {
+     "name": "cookie",
+     "signature": "http.cookie(name, value, opts)",
+     "returns": "map · str",
+     "doc": "The request's cookies (values decoded); `signedCookies` keeps only those signed with `secret` (see `web.setCookie`). `http.cookie` makes a `Set-Cookie` line; several go out as a list: `headers: { \"set-cookie\": [a, b] }`.",
      "kind": "function"
     },
     {
      "name": "text",
      "signature": "http.text(body, opts?)",
      "returns": "Response",
-     "doc": "`opts: { status, headers }`.",
+     "doc": "`opts: { status, headers }`; `bytes` also takes `type` (the content type, `application/octet-stream` by default) and sends the bytes as they are.",
      "kind": "function"
     },
     {
      "name": "json",
      "signature": "http.json(value, opts?)",
      "returns": "Response",
-     "doc": "`opts: { status, headers }`.",
+     "doc": "`opts: { status, headers }`; `bytes` also takes `type` (the content type, `application/octet-stream` by default) and sends the bytes as they are.",
      "kind": "function"
     },
     {
      "name": "html",
      "signature": "http.html(body, opts?)",
      "returns": "Response",
-     "doc": "`opts: { status, headers }`.",
+     "doc": "`opts: { status, headers }`; `bytes` also takes `type` (the content type, `application/octet-stream` by default) and sends the bytes as they are.",
+     "kind": "function"
+    },
+    {
+     "name": "bytes",
+     "signature": "http.bytes(buffer, opts?)",
+     "returns": "Response",
+     "doc": "`opts: { status, headers }`; `bytes` also takes `type` (the content type, `application/octet-stream` by default) and sends the bytes as they are.",
      "kind": "function"
     }
    ]
@@ -2500,21 +2535,59 @@
      "kind": "function"
     },
     {
+     "name": "setCookie",
+     "signature": "web.setCookie(ctx, name, value, { path = \"/\", domain, maxAge, expires, secure, httpOnly = true, sameSite = \"Lax\", partitioned, secret })",
+     "returns": "nil · map · str",
+     "doc": "Cookies on the answer (several cookies, several `Set-Cookie` lines) and from the request. `secret` signs the value (HMAC-SHA256 over the name and the value): `web.cookies(ctx, { secret })` returns only the cookies whose signature holds, unsigned — a session id the client cannot forge. `sameSite: \"None\"` sets `Secure`, as browsers require. Values are percent-encoded.",
+     "kind": "function"
+    },
+    {
+     "name": "clearCookie",
+     "signature": "web.clearCookie(ctx, name, opts)",
+     "returns": "nil · map · str",
+     "doc": "Cookies on the answer (several cookies, several `Set-Cookie` lines) and from the request. `secret` signs the value (HMAC-SHA256 over the name and the value): `web.cookies(ctx, { secret })` returns only the cookies whose signature holds, unsigned — a session id the client cannot forge. `sameSite: \"None\"` sets `Secure`, as browsers require. Values are percent-encoded.",
+     "kind": "function"
+    },
+    {
+     "name": "cookies",
+     "signature": "web.cookies(ctx, { secret })",
+     "returns": "nil · map · str",
+     "doc": "Cookies on the answer (several cookies, several `Set-Cookie` lines) and from the request. `secret` signs the value (HMAC-SHA256 over the name and the value): `web.cookies(ctx, { secret })` returns only the cookies whose signature holds, unsigned — a session id the client cannot forge. `sameSite: \"None\"` sets `Secure`, as browsers require. Values are percent-encoded.",
+     "kind": "function"
+    },
+    {
+     "name": "cookie",
+     "signature": "web.cookie(name, value, opts)",
+     "returns": "nil · map · str",
+     "doc": "Cookies on the answer (several cookies, several `Set-Cookie` lines) and from the request. `secret` signs the value (HMAC-SHA256 over the name and the value): `web.cookies(ctx, { secret })` returns only the cookies whose signature holds, unsigned — a session id the client cannot forge. `sameSite: \"None\"` sets `Secure`, as browsers require. Values are percent-encoded.",
+     "kind": "function"
+    },
+    {
      "name": "json",
      "signature": "web.json(body, { status, headers })",
      "returns": "Response",
+     "doc": "A handler may also return a buffer (sent as `application/octet-stream`). With `bodyToDisk` on `app.listen`, a body that went to disk is empty in `ctx.body`: read it with `ctx.req.stream()`, `ctx.req.save(path)` or `ctx.req.form({ toDisk })`.",
      "kind": "function"
     },
     {
      "name": "text",
      "signature": "web.text(body, { status, headers })",
      "returns": "Response",
+     "doc": "A handler may also return a buffer (sent as `application/octet-stream`). With `bodyToDisk` on `app.listen`, a body that went to disk is empty in `ctx.body`: read it with `ctx.req.stream()`, `ctx.req.save(path)` or `ctx.req.form({ toDisk })`.",
      "kind": "function"
     },
     {
      "name": "html",
      "signature": "web.html(body, { status, headers })",
      "returns": "Response",
+     "doc": "A handler may also return a buffer (sent as `application/octet-stream`). With `bodyToDisk` on `app.listen`, a body that went to disk is empty in `ctx.body`: read it with `ctx.req.stream()`, `ctx.req.save(path)` or `ctx.req.form({ toDisk })`.",
+     "kind": "function"
+    },
+    {
+     "name": "bytes",
+     "signature": "web.bytes(buffer, { status, headers, type })",
+     "returns": "Response",
+     "doc": "A handler may also return a buffer (sent as `application/octet-stream`). With `bodyToDisk` on `app.listen`, a body that went to disk is empty in `ctx.body`: read it with `ctx.req.stream()`, `ctx.req.save(path)` or `ctx.req.form({ toDisk })`.",
      "kind": "function"
     },
     {
@@ -2751,8 +2824,9 @@
    "members": [
     {
      "name": "server",
-     "signature": "socketio.server({ path = \"/socket.io\", pingInterval, pingTimeout, ackTimeout, maxPayload })",
-     "returns": "SocketIoServer",
+     "signature": "socketio.server({ path = \"/socket.io\", pingInterval, pingTimeout, ackTimeout, maxPayload, recovery, redis, redisPrefix })",
+     "returns": "SocketIoServer · error",
+     "doc": "`redis: \"redis://host:6379\"`: the Redis adapter — several servers (processes, machines) share rooms and broadcasts: `io.to(room).emit` on one reaches the sockets of every server (`redisPrefix` names the channels, default `\"socket.io\"`; Redis 6 or later, RESP3). It speaks socketioxide's protocol, not the one of the JavaScript `@socket.io/redis-adapter`: do not mix with Node servers. A Redis that cannot be reached is an error value. `io.adapter`: `\"local\"` or `\"redis\"`.",
      "kind": "function"
     },
     {
@@ -2831,9 +2905,9 @@
     },
     {
      "name": "scan",
-     "signature": "security.scan(host, ports = \"common\", { timeout = 500ms, concurrency = 200, banner })",
+     "signature": "security.scan(host, ports = \"common\", { timeout = 500ms, concurrency = 200, banner = false })",
      "returns": "list · error",
-     "doc": "Ports: an int, a list, a range or `\"22,80,8000-8100\"`. → `[{ port, service, banner }]`.",
+     "doc": "TCP connect scan. Ports: an int, a list, a range (`1..1025`, end excluded), `\"22,80,8000-8100\"` (ends included) or `\"common\"` (about 50 well-known ports). `timeout`: per connection attempt (a duration or int ms); `concurrency`: attempts at a time (1–2000). A name with IPv4 and IPv6 addresses is scanned on IPv4. → only the open ports, ascending: `[{ port, service, banner }]` — `service` is the well-known name or nil, `banner` nil unless `banner: true` and the server sent something within 400 ms (first 256 bytes, trimmed). A name that does not resolve is an error value; closed or filtered ports are just left out.",
      "kind": "function"
     },
     {
@@ -2976,16 +3050,16 @@
    "members": [
     {
      "name": "connect",
-     "signature": "websocket.connect(url, { headers, protocols, timeout })",
+     "signature": "websocket.connect(url, { headers, protocols, timeout, ca })",
      "returns": "WebSocket · error",
-     "doc": "A rejected handshake (401, 404…) is an error value.",
+     "doc": "A rejected handshake (401, 404…) is an error value. `ca`: a certificate (PEM text or file) to trust for `wss://`, besides the system's (a self-signed server).",
      "kind": "function"
     },
     {
      "name": "listen",
-     "signature": "websocket.listen(port, { host })",
+     "signature": "websocket.listen(port, { host, tls: { cert, key } })",
      "returns": "Server · error",
-     "doc": "`port 0` picks a free port; `server.accept(timeout?)` → WebSocket, fields `port url`.",
+     "doc": "`port 0` picks a free port; `server.accept(timeout?)` → WebSocket, fields `port url`. `tls` serves `wss://` (PEM text or files; `tls.selfSigned([\"localhost\"])` for development).",
      "kind": "function"
     },
     {
@@ -3558,7 +3632,7 @@
      "name": "connect",
      "signature": "ssh.connect(\"user@host:port\" | { host, user, port, key, password, strictHostKey, knownHosts, timeout, options, jump })",
      "returns": "Ssh · error",
-     "doc": "Checks the connection; `strictHostKey` defaults to `accept-new`; `jump` (another connection or `\"user@host\"`) goes through a bastion with that connection's key and settings.",
+     "doc": "Checks the connection; `strictHostKey` defaults to `accept-new`; `jump` (another connection or `\"user@host\"`) goes through a bastion with that connection's key and settings. `options`: extra `-o` settings (`{ ServerAliveInterval: 15 }`); values with spaces — a `knownHosts` in `Application Support` — are quoted for ssh. On Windows, in a program without a console (the desktop host), ssh starts without a console window.",
      "kind": "function"
     }
    ]
@@ -3570,9 +3644,9 @@
    "members": [
     {
      "name": "run",
-     "signature": "shell.run(command, { cwd, env, input, native = true })",
+     "signature": "shell.run(command, { cwd, env, input, native = true, hidden })",
      "returns": "{ ok, code, stdout, stderr }",
-     "doc": "A non-zero exit is not an error; `native: false` uses system programs only.",
+     "doc": "A non-zero exit is not an error; `native: false` uses system programs only. On Windows a program name is looked up with `PATHEXT` (`npm` → `npm.cmd`; a `.cmd`/`.bat` runs through cmd.exe with its arguments escaped) and starts without a console window when this program has no console (a GUI) or with `hidden: true`.",
      "kind": "function"
     },
     {
@@ -3626,12 +3700,14 @@
      "name": "which",
      "signature": "shell.which(program)",
      "returns": "str · list",
+     "doc": "`which`: the full path or nil; on Windows with the `PATHEXT` extension (`C:/Program Files/nodejs/npm.cmd`).",
      "kind": "function"
     },
     {
      "name": "builtins",
      "signature": "shell.builtins",
      "returns": "str · list",
+     "doc": "`which`: the full path or nil; on Windows with the `PATHEXT` extension (`C:/Program Files/nodejs/npm.cmd`).",
      "kind": "property"
     }
    ]

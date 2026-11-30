@@ -23,6 +23,13 @@ const shapes = join(dir, "shapes.fg");
 const mainFile = join(dir, "main.fg");
 const main = readFileSync(mainFile, "utf8");
 
+describe("symbols: const v, err = … (0.8.7)", () => {
+  test("each name is declared; _ is not", () => {
+    const mod = parseSymbols("const v, err = load()\nlet _, e2 = f()\nconst [a, b] = g()\n");
+    expect(mod.symbols.map((s) => s.name)).toEqual(["v", "err", "e2", "a", "b"]);
+  });
+});
+
 describe("symbols: declarations of a file", () => {
   const mod = parseSymbols(readFileSync(shapes, "utf8"));
   const sym = (n: string) => mod.symbols.find((s) => s.name === n)!;

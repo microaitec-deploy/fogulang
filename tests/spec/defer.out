@@ -1,0 +1,20 @@
+first
+second
+third
+x is 2
+x was 1
+cleanup 4
+[8, nil]
+cleanup -1
+[0, error: negative]
+deferred block 6
+[3, nil]
+deferred block 3
+[nil, error: odd]
+loop done
+loop defer 2
+loop defer 1
+loop defer 0
+total 15
+closure end
+closure value

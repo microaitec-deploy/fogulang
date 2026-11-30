@@ -88,6 +88,10 @@ Legend: `[x]` done · `[~]` partial · `[ ]` to do. `§` refers to the section o
 - [x] Errors as values; no `try/catch`
 - [x] `error(msg, cause)` with `.message`, `.cause` and `.trace`
 - [x] `?` propagation operator
+- [x] `defer` as Go's: call evaluated at the defer, run at the function's return (also `?` and runtime errors), last first; `defer { … }`; contextual word (unreleased, `defer.fg`, `defer_error.fg`, `defer_top_level.fg`)
+- [x] Conditional operator `c ? a : b`, disambiguated from the postfix `?` (unreleased, `conditional_expr.fg`)
+- [x] Statements in the branches of an `if` used as a value; the last line is the value (unreleased, `conditional_expr.fg`, `if_value_break.fg`, `if_value_last_line.fg`)
+- [x] `const v, err = f()` without brackets (unreleased, `conditional_expr.fg`)
 - [x] `?` only in functions whose declared return type includes `error` (checked before running) — `error_try_no_error.fg`; at the top level it terminates with E0206
 - [x] Operational errors of native functions (IO, network, SQL, JSON, HTTP) are `error` values; programming errors still stop the program — `native_errors.fg`
 - [x] `panic(msg)`
@@ -187,7 +191,7 @@ Fundamental API (§44):
 - [x] `fogu test` with `*.test.fg` files and `fogu:test` (`test`, `skip`, `expect(v).toBe/…`, `.not`), `-t` filter (§63) — `tests/cli.rs`
 - [x] `fogu fmt` (§61) — token-based, verified against the lexer; `tests/cli.rs`
 - [x] `fogu build --compile` — standalone executable in `dist/` with the program, its modules and its packages (§64)
-- [x] `fogu build --compile --target <platform>|all` — cross-platform executables from `fogu-<target>` runtimes (`docker/Dockerfile` builds linux-x64/arm64/armv7 and windows-x64; macOS with the Apple SDK)
+- [x] `fogu build --compile --target <platform>|all` — cross-platform executables from `fogu-<target>` runtimes (the runtimes of every platform come with each GitHub release, `.github/workflows/release.yml`)
 - [x] `fogu build --compile --service` — the executable installs/controls itself as a Windows service (`install uninstall start stop status`, SCM stop → `SIGTERM`/`service-stop`, log file) or a systemd unit (`toolkit/service.rs`)
 - [ ] `fogu build --target wasm` with the Core/Host layers (§65)
 - [ ] `fogu publish`, `fogu audit`, `fogu doc`

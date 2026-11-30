@@ -667,3 +667,24 @@ default (`pool: 8` for PostgreSQL/MySQL servers: with more than one connection, 
 session `SET` could land on another one). Unknown members of native objects still give a bound
 method until called (making the access fail needs every native type's `methods()` to be complete).
 
+## Unreleased — defer, the conditional operator, statements in an `if` value
+
+- **`defer`** (`Stmt::Defer`, `Stmt::Deferring`). The parser wraps the statements of a body that has a
+  `defer` of its own in one `Deferring` (after the prologue, which the resolver, the JIT and the VM read
+  in place), so a function without `defer` runs exactly as before. `exec_deferring` keeps the deferred
+  calls in a list bound in the function's environment (`DEFER_LIST`, a name no program can write), so
+  `fg` tasks interleaving on one thread never mix their defers; the list is empty again when the
+  function ends, so a `defer { … }` closure that captures the scope leaves no cycle. On `?` the pending
+  `(nil, error)` is saved around the deferred calls. The JIT and the VM refuse functions with `defer`
+  (they run on the tree-walker).
+- **`c ? a : b`**: `parse_ternary` between assignment and range; at a `?` after an expression,
+  `ternary_ahead` parses `expr :` ahead on the same line and goes back (restoring `fn_spans`,
+  `type_params`, `no_pipe`), so the postfix `?` keeps every meaning it had. Lowered to the same `match`
+  as an `if` used as a value.
+- **Statements in an `if` value**: `Expr::Block { body, value }` (interpreter: `eval_block_expr`, a scope
+  of its own only when the body declares something; resolver: a scope; VM and JIT: bail). `escapes`
+  refuses a `return`, `break`, `continue` or `defer` that would leave the branch.
+- **`const v, err = f()`**: one more form of `parse_let`, the same `Stmt::LetList`.
+
+Known limits: functions with `defer` are not compiled by the JIT or the VM; Go's `recover` and named
+results changed by a deferred call do not exist.

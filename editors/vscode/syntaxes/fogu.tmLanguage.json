@@ -333,6 +333,10 @@
           "match": "\\b(?:return|break|continue)\\b"
         },
         {
+          "name": "keyword.control.defer.fogu",
+          "match": "\\bdefer\\b(?=[ \\t]+(?:[A-Za-z_{]))"
+        },
+        {
           "name": "keyword.control.conditional.fogu",
           "match": "\\b(?:if|else|match|case|default|select)\\b"
         },
@@ -483,6 +487,10 @@
         {
           "name": "keyword.operator.arithmetic.fogu",
           "match": "\\*\\*|[+\\-*/%]"
+        },
+        {
+          "name": "keyword.operator.ternary.fogu",
+          "match": "(?<=\\s)\\?(?=\\s)"
         },
         {
           "name": "keyword.operator.error-propagation.fogu",
@@ -666,6 +674,18 @@
               "include": "#type"
             }
           ]
+        },
+        {
+          "comment": "const v, err = … (0.8.7)",
+          "match": "\\b(let|const)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\s*,\\s*[A-Za-z_][A-Za-z0-9_]*)+)\\s*(?==(?!=))",
+          "captures": {
+            "1": {
+              "name": "storage.type.fogu"
+            },
+            "2": {
+              "name": "variable.other.declaration.fogu"
+            }
+          }
         },
         {
           "match": "\\b(let|const)\\s+([A-Za-z_][A-Za-z0-9_]*)",

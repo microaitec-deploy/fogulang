@@ -181,6 +181,8 @@ const grammar = {
       patterns: [
         { name: "keyword.control.loop.fogu", match: r`\bloop\b(?=\s*\{)` },
         { name: "keyword.control.flow.fogu", match: r`\b(?:return|break|continue)\b` },
+        // contextual (0.8.7): `defer f()`, `defer wg.done()`, `defer { … }`, not `defer(x)`
+        { name: "keyword.control.defer.fogu", match: r`\bdefer\b(?=[ \t]+(?:[A-Za-z_{]))` },
         { name: "keyword.control.conditional.fogu", match: r`\b(?:if|else|match|case|default|select)\b` },
         { name: "keyword.control.loop.fogu", match: r`\b(?:while|for|in)\b` },
         { name: "keyword.control.concurrency.fogu", match: r`\bfg\b` },
@@ -242,6 +244,8 @@ const grammar = {
         { name: "keyword.operator.logical.fogu", match: r`&&|\|\||!` },
         { name: "keyword.operator.assignment.fogu", match: "=" },
         { name: "keyword.operator.arithmetic.fogu", match: r`\*\*|[+\-*/%]` },
+        // `c ? a : b` (0.8.7): a `?` with a space on both sides; else error propagation
+        { name: "keyword.operator.ternary.fogu", match: r`(?<=\s)\?(?=\s)` },
         { name: "keyword.operator.error-propagation.fogu", match: r`\?` },
         { name: "keyword.operator.alternative.fogu", match: r`\|` },
       ],
@@ -324,6 +328,14 @@ const grammar = {
           },
           end: r`(?==|;|$)`,
           patterns: [{ include: "#type" }],
+        },
+        {
+          comment: "const v, err = … (0.8.7)",
+          match: r`\b(let|const)\s+(` + ID + r`(?:\s*,\s*` + ID + r`)+)\s*(?==(?!=))`,
+          captures: {
+            1: { name: "storage.type.fogu" },
+            2: { name: "variable.other.declaration.fogu" },
+          },
         },
         {
           match: r`\b(let|const)\s+(` + ID + r`)`,

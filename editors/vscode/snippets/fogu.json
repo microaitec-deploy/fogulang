@@ -82,6 +82,46 @@
     ],
     "description": "if / else"
   },
+  "If value": {
+    "prefix": "ifv",
+    "body": [
+      "const ${1:name} = if ${2:condition} {",
+      "\t${3:value}",
+      "} else {",
+      "\t${0:other}",
+      "}"
+    ],
+    "description": "if used as a value (the last line of a branch is its value)"
+  },
+  "Conditional": {
+    "prefix": "tern",
+    "body": [
+      "${1:condition} ? ${2:a} : ${0:b}"
+    ],
+    "description": "c ? a : b (the same as if c { a } else { b })"
+  },
+  "Defer": {
+    "prefix": "defer",
+    "body": [
+      "defer ${0:f.close()}"
+    ],
+    "description": "defer a call to the end of the function (as Go)"
+  },
+  "Wait group": {
+    "prefix": "wg",
+    "body": [
+      "const wg = sync.WaitGroup()",
+      "for ${1:item} in ${2:items} {",
+      "\twg.add(1)",
+      "\tfg fn(${1:item}) {",
+      "\t\tdefer wg.done()",
+      "\t\t$0",
+      "\t}(${1:item})",
+      "}",
+      "wg.wait()"
+    ],
+    "description": "sync.WaitGroup with fg tasks and defer wg.done()"
+  },
   "Match": {
     "prefix": "match",
     "body": [
@@ -172,12 +212,12 @@
   "Handle error": {
     "prefix": "err",
     "body": [
-      "const [${1:value}, err] = ${2:call()}",
+      "const ${1:value}, err = ${2:call()}",
       "if err != nil {",
       "\t${0:print(\"failed:\", err.message)}",
       "}"
     ],
-    "description": "const [v, err] = … with an error check"
+    "description": "const v, err = … with an error check"
   },
   "Return error": {
     "prefix": "reterr",

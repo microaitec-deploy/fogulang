@@ -641,6 +641,8 @@ fn walk_stmt(s: &Stmt, out: &mut HashSet<String>) {
             walk_expr(chan, out);
             walk_expr(value, out);
         }
+        Stmt::Defer(e) => walk_expr(e, out),
+        Stmt::Deferring(b) => walk_stmts(b, out),
     }
 }
 
@@ -714,6 +716,10 @@ fn walk_expr(e: &Expr, out: &mut HashSet<String>) {
             walk_arms(arms, out);
         }
         Expr::Try { expr } => walk_expr(expr, out),
+        Expr::Block { body, value } => {
+            walk_stmts(body, out);
+            walk_expr(value, out);
+        }
     }
 }
 
@@ -1011,6 +1017,9 @@ impl Resolver<'_> {
             Some(Stmt::ReturnType(t)) => Some(t.clone()),
             _ => None,
         };
+        // a body with `defer`: its statements are those of the function
+        let flat = unwrap_deferring(body);
+        let body: &[Stmt] = &flat;
         // The body runs in the same environment as the parameters.
         self.push(body, declared, true);
         self.returns.push((name.to_string(), ret));
@@ -1318,6 +1327,14 @@ impl Resolver<'_> {
                 self.expr(chan)?;
                 self.expr(value)?;
             }
+            Stmt::Defer(e) => {
+                if self.returns.is_empty() {
+                    return Err(format!("line {}: syntax error: 'defer' outside a function", self.line));
+                }
+                self.expr(e)?;
+            }
+            // `function` reads the body through it (`unwrap_deferring`)
+            Stmt::Deferring(b) => self.stmts(b),
         }
         Ok(())
     }
@@ -1558,6 +1575,13 @@ impl Resolver<'_> {
                 }
                 self.expr(expr)?;
                 Ty::Any
+            }
+            Expr::Block { body, value } => {
+                self.push(body, HashSet::new(), false);
+                self.stmts(body);
+                let r = self.expr_ty(value);
+                self.pop();
+                r?
             }
         })
     }
@@ -1804,5 +1828,18 @@ mod tests {
         let r = run("print(a)\nprint(b)\nconst c = d\nprint(c)");
         assert_eq!(r.errors.len(), 3, "{:?}", r.errors);
         assert!(r.errors[2].contains("'d' is not defined"));
+    }
+}
+
+/// A function body whose user statements the parser wrapped in a
+/// `Stmt::Deferring` (it has `defer`), with them in place.
+fn unwrap_deferring(body: &[Stmt]) -> std::borrow::Cow<'_, [Stmt]> {
+    match body.last() {
+        Some(Stmt::Deferring(inner)) => {
+            let mut v = body[..body.len() - 1].to_vec();
+            v.extend(inner.iter().cloned());
+            std::borrow::Cow::Owned(v)
+        }
+        _ => std::borrow::Cow::Borrowed(body),
     }
 }

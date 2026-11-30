@@ -1,0 +1,67 @@
+import sync from "fogu:sync"
+import time from "fogu:time"
+
+fn order() {
+    defer print("third")
+    defer print("second")
+    print("first")
+}
+order()
+
+fn args() {
+    let x = 1
+    defer print("x was", x)
+    x = 2
+    print("x is", x)
+}
+args()
+
+fn early(n: int): (int, error) {
+    defer print("cleanup", n)
+    if n < 0 {
+        return 0, error("negative")
+    }
+    return n * 2, nil
+}
+print(early(4))
+print(early(-1))
+
+fn half(x: int): (int, error) {
+    if x % 2 != 0 { return 0, error("odd") }
+    return x / 2, nil
+}
+fn viaTry(x: int): (int, error) {
+    defer { print("deferred block", x) }
+    const h = half(x)?
+    return h, nil
+}
+print(viaTry(6))
+print(viaTry(3))
+
+fn loops() {
+    for i in 0..3 {
+        defer print("loop defer", i)
+    }
+    print("loop done")
+}
+loops()
+
+const wg = sync.WaitGroup()
+let total = 0
+fn worker(id: int) {
+    defer wg.done()
+    time.sleep(5ms)
+    total += id
+}
+for i in 1..6 {
+    wg.add(1)
+    fg worker(i)
+}
+wg.wait()
+print("total", total)
+
+const f = () => {
+    defer print("closure end")
+    return "closure value"
+}
+print(f())

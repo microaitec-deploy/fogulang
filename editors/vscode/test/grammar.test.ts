@@ -136,6 +136,15 @@ describe("grammar", () => {
     expect(has(find(ts, "match"), "keyword.control")).toBe(true);
   });
 
+  test("defer, the conditional and const v, err (0.8.7)", async () => {
+    const ts = await toks("fn f() {\n    defer wg.done()\n    const v, err = g()?\n    return v > 1 ? v : err\n}\nconst d = defer(3)");
+    expect(has(find(ts, "defer"), "keyword.control.defer")).toBe(true);
+    expect(has(find(ts, "defer", 1), "keyword.control")).toBe(false);
+    expect(has(find(ts, "v, err"), "variable.other.declaration")).toBe(true);
+    expect(has(find(ts, "?"), "keyword.operator.error-propagation")).toBe(true);
+    expect(has(find(ts, "?", 1), "keyword.operator.ternary")).toBe(true);
+  });
+
   test("loop is only a keyword before a block", async () => {
     const ts = await toks("const loop2 = loop(x)");
     expect(has(find(ts, "loop"), "keyword.control")).toBe(false);

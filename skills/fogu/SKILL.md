@@ -86,8 +86,12 @@ fn total(...xs) { return xs.reduce((a, b) => a + b, 0) }    // variadic
   namespace, `api.get(id)`). Read such a key with `m["has"]` or `m.has` (no call).
   Strings: `split upper lower trim replace starts_with ends_with repeat lines chars slice`.
   `slice` keeps out-of-range bounds within the value (no error). Computed keys:
-  `{ [k]: v }`. A conditional value: `if c { a } else { b }` (one expression per branch,
-  `else` required; there is no `a ? b : c`). `for k, _ in m` skips a value.
+  `{ [k]: v }`. A conditional value: `c ? a : b`, or `if c { a } else { b }` (`else`
+  required; a branch may have statements before its last line, the value, but no
+  `return`/`break`/`continue`). `for k, _ in m` skips a value.
+- `defer f(x)` / `defer obj.close()` / `defer { … }` runs the call when the function
+  returns (end, `return`, `?`, runtime error), last first, as in Go; the arguments are
+  evaluated at the `defer`. Only inside a function. `defer wg.done()` with `sync.WaitGroup`.
   `error(msg, { status: 404 })` carries data (`e.data`); `f()?.x` on a `value, error`
   function propagates the error.
 - Binary data is a `buffer` (mutable bytes), made with `bytes(...)`; network, zip,
@@ -136,14 +140,14 @@ fn loadConfig(path) {
     return text, nil
 }
 
-const [cfg, err] = loadConfig("app.json")
+const cfg, err = loadConfig("app.json")    // same as const [cfg, err] = …
 if err != nil {
     print("failed:", err.message)        // err.message, err.cause, err.trace
 }
 ```
 
 - `return a, b` returns a **tuple** (prints like a list, `typeof` is `"tuple"`).
-  `const [v, err] = f()` splits a tuple; an `error` gives `nil, err`; **any other
+  `const v, err = f()` (or `const [v, err] = f()`) splits a tuple; an `error` gives `nil, err`; **any other
   value is one result** — a list returned by `db.query` or `json.parse` gives
   `[theList, nil]`, never its items. Only a list written in the declaration itself
   is split: `const [a, b] = [1, 2]`. To take items of a list, index it (`xs[0]`).

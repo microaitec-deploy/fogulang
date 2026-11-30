@@ -300,6 +300,180 @@ while true { time.delay(100ms) }</script>
       compatibility and real use. They are how it gets there.</p>
     </section>
 
+    <section id="architecture" data-group="Getting started" data-title="Runtime architecture" class="scroll-mt-20 mt-16">
+      <h2 class="text-3xl font-bold tracking-tight">Runtime architecture</h2>
+      <p>What happens between a <code>.fg</code> file and a running program. The Fogu Runtime is written in Rust: a front end
+      that reads and checks the program, three engines that run it with one meaning, and a runtime core — values, tasks
+      and I/O — that each OS thread has for itself. The design notes behind each part are in
+      <code>docs/architecture/</code>.</p>
+
+      <figure class="not-prose mt-6">
+        <svg viewBox="0 0 960 700" role="img" aria-labelledby="arch-title arch-desc" class="w-full h-auto text-slate-800 dark:text-slate-200" font-family="ui-sans-serif, system-ui, sans-serif">
+          <title id="arch-title">The Fogu Runtime</title>
+          <desc id="arch-desc">Source files go through the lexer, the parser and the resolver; the tree-walking interpreter, the bytecode VM and the Cranelift JIT run the program on a runtime core of values, a task scheduler and an I/O reactor, one per OS thread; the standard library, a shared tokio runtime and sync.Worker threads sit below; the toolkit wraps it all.</desc>
+          <defs>
+            <marker id="arch-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="#f97316"/>
+            </marker>
+          </defs>
+          <g font-size="11.5" fill="currentColor">
+            <!-- front end -->
+            <text x="20" y="14" font-size="11" font-weight="700" fill="#f97316" letter-spacing="1">FRONT END</text>
+            <g stroke="currentColor" stroke-opacity="0.45" fill="#f97316" fill-opacity="0.08">
+              <rect x="20" y="24" width="170" height="64" rx="10"/>
+              <rect x="225" y="24" width="170" height="64" rx="10"/>
+              <rect x="430" y="24" width="240" height="64" rx="10"/>
+              <rect x="705" y="24" width="235" height="64" rx="10"/>
+            </g>
+            <text x="105" y="50" text-anchor="middle" font-size="14" font-weight="700">Source</text>
+            <text x="105" y="70" text-anchor="middle" opacity="0.75">.fg files, packages</text>
+            <text x="310" y="50" text-anchor="middle" font-size="14" font-weight="700">Lexer</text>
+            <text x="310" y="70" text-anchor="middle" opacity="0.75">tokens with line:column</text>
+            <text x="550" y="50" text-anchor="middle" font-size="14" font-weight="700">Parser</text>
+            <text x="550" y="70" text-anchor="middle" opacity="0.75">AST + desugarings (defaults, defer…)</text>
+            <text x="822" y="50" text-anchor="middle" font-size="14" font-weight="700">Resolver</text>
+            <text x="822" y="70" text-anchor="middle" opacity="0.75">names, types, ?, warnings</text>
+            <g stroke="#f97316" stroke-width="2" fill="none" marker-end="url(#arch-arrow)">
+              <line x1="190" y1="56" x2="222" y2="56"/>
+              <line x1="395" y1="56" x2="427" y2="56"/>
+              <line x1="670" y1="56" x2="702" y2="56"/>
+            </g>
+            <!-- bus to the engines -->
+            <g stroke="#f97316" stroke-width="2" fill="none">
+              <line x1="822" y1="88" x2="822" y2="112"/>
+              <line x1="165" y1="112" x2="822" y2="112"/>
+              <line x1="165" y1="112" x2="165" y2="137" marker-end="url(#arch-arrow)"/>
+              <line x1="480" y1="112" x2="480" y2="137" marker-end="url(#arch-arrow)"/>
+              <line x1="795" y1="112" x2="795" y2="137" marker-end="url(#arch-arrow)"/>
+            </g>
+            <!-- engines -->
+            <text x="20" y="132" font-size="11" font-weight="700" fill="#f97316" letter-spacing="1">ENGINES</text>
+            <g stroke="currentColor" stroke-opacity="0.45" fill="currentColor" fill-opacity="0.04">
+              <rect x="20" y="140" width="290" height="104" rx="10"/>
+              <rect x="335" y="140" width="290" height="104" rx="10"/>
+              <rect x="650" y="140" width="290" height="104" rx="10"/>
+            </g>
+            <text x="165" y="166" text-anchor="middle" font-size="14" font-weight="700">Tree-walking interpreter</text>
+            <text x="165" y="186" text-anchor="middle" opacity="0.75">the semantic reference: every</text>
+            <text x="165" y="202" text-anchor="middle" opacity="0.75">construct, every error message;</text>
+            <text x="165" y="218" text-anchor="middle" opacity="0.75">the others must print the same</text>
+            <text x="480" y="166" text-anchor="middle" font-size="14" font-weight="700">Bytecode VM</text>
+            <text x="480" y="186" text-anchor="middle" opacity="0.75">--engine=vm, per function: what it</text>
+            <text x="480" y="202" text-anchor="middle" opacity="0.75">does not compile runs on the</text>
+            <text x="480" y="218" text-anchor="middle" opacity="0.75">tree-walker; inline caches</text>
+            <text x="795" y="166" text-anchor="middle" font-size="14" font-weight="700">Cranelift JIT</text>
+            <text x="795" y="186" text-anchor="middle" opacity="0.75">hot functions and loops to machine</text>
+            <text x="795" y="202" text-anchor="middle" opacity="0.75">code; speculates on list, map and</text>
+            <text x="795" y="218" text-anchor="middle" opacity="0.75">text types, deopts back when wrong</text>
+            <g stroke="#f97316" stroke-width="1.5" stroke-dasharray="4 3" fill="none" marker-end="url(#arch-arrow)" marker-start="url(#arch-arrow)">
+              <line x1="313" y1="192" x2="332" y2="192"/>
+            </g>
+            <!-- runtime core -->
+            <g stroke="#f97316" stroke-width="2" fill="none" marker-end="url(#arch-arrow)">
+              <line x1="165" y1="244" x2="165" y2="279"/>
+              <line x1="480" y1="244" x2="480" y2="279"/>
+              <line x1="795" y1="244" x2="795" y2="279"/>
+            </g>
+            <rect x="20" y="282" width="920" height="186" rx="14" fill="#f97316" fill-opacity="0.05" stroke="#f97316" stroke-opacity="0.7" stroke-dasharray="6 4"/>
+            <text x="36" y="304" font-size="11" font-weight="700" fill="#f97316" letter-spacing="1">RUNTIME CORE — ONE PER OS THREAD (THE MAIN THREAD, EACH sync.Worker)</text>
+            <g stroke="currentColor" stroke-opacity="0.45" fill="currentColor" fill-opacity="0.04">
+              <rect x="36" y="316" width="284" height="138" rx="10"/>
+              <rect x="338" y="316" width="284" height="138" rx="10"/>
+              <rect x="640" y="316" width="284" height="138" rx="10"/>
+            </g>
+            <text x="178" y="342" text-anchor="middle" font-size="14" font-weight="700">Values and memory</text>
+            <text x="178" y="364" text-anchor="middle" opacity="0.75">reference counted, freed at once;</text>
+            <text x="178" y="380" text-anchor="middle" opacity="0.75">no garbage collector, no pauses</text>
+            <text x="178" y="400" text-anchor="middle" opacity="0.75">16-byte strings (15 inline), sized</text>
+            <text x="178" y="416" text-anchor="middle" opacity="0.75">lists of raw numbers, one layout</text>
+            <text x="178" y="432" text-anchor="middle" opacity="0.75">per struct type + one vector each</text>
+            <text x="480" y="342" text-anchor="middle" font-size="14" font-weight="700">Task scheduler</text>
+            <text x="480" y="364" text-anchor="middle" opacity="0.75">fg tasks: cooperative, each on a</text>
+            <text x="480" y="380" text-anchor="middle" opacity="0.75">pooled stack; run until they wait</text>
+            <text x="480" y="400" text-anchor="middle" opacity="0.75">channels, select, timeout,</text>
+            <text x="480" y="416" text-anchor="middle" opacity="0.75">deadlock detection, sleeps on a</text>
+            <text x="480" y="432" text-anchor="middle" opacity="0.75">condvar when every task waits</text>
+            <text x="782" y="342" text-anchor="middle" font-size="14" font-weight="700">I/O reactor</text>
+            <text x="782" y="364" text-anchor="middle" opacity="0.75">epoll per thread (Linux): sockets</text>
+            <text x="782" y="380" text-anchor="middle" opacity="0.75">with direct non-blocking calls</text>
+            <text x="782" y="400" text-anchor="middle" opacity="0.75">plain HTTP served in place: a</text>
+            <text x="782" y="416" text-anchor="middle" opacity="0.75">connection between requests</text>
+            <text x="782" y="432" text-anchor="middle" opacity="0.75">holds no task</text>
+            <!-- below -->
+            <g stroke="#f97316" stroke-width="2" fill="none" marker-end="url(#arch-arrow)">
+              <line x1="165" y1="468" x2="165" y2="497"/>
+              <line x1="480" y1="468" x2="480" y2="497"/>
+              <line x1="795" y1="468" x2="795" y2="497"/>
+            </g>
+            <g stroke="currentColor" stroke-opacity="0.45" fill="currentColor" fill-opacity="0.04">
+              <rect x="20" y="500" width="290" height="104" rx="10"/>
+              <rect x="335" y="500" width="290" height="104" rx="10"/>
+              <rect x="650" y="500" width="290" height="104" rx="10"/>
+            </g>
+            <text x="165" y="526" text-anchor="middle" font-size="14" font-weight="700">Standard library</text>
+            <text x="165" y="546" text-anchor="middle" opacity="0.75">fogu-std behind the Host trait;</text>
+            <text x="165" y="562" text-anchor="middle" opacity="0.75">areas: network, database, messaging,</text>
+            <text x="165" y="578" text-anchor="middle" opacity="0.75">ops, ai, media, rpc, hardware</text>
+            <text x="480" y="526" text-anchor="middle" font-size="14" font-weight="700">One shared tokio runtime</text>
+            <text x="480" y="546" text-anchor="middle" opacity="0.75">+ a blocking pool, for SQL, TLS,</text>
+            <text x="480" y="562" text-anchor="middle" opacity="0.75">clients and servers; results come</text>
+            <text x="480" y="578" text-anchor="middle" opacity="0.75">back to the task that waits</text>
+            <text x="795" y="526" text-anchor="middle" font-size="14" font-weight="700">sync.Worker</text>
+            <text x="795" y="546" text-anchor="middle" opacity="0.75">another OS thread with its own</text>
+            <text x="795" y="562" text-anchor="middle" opacity="0.75">interpreter, heap, scheduler and</text>
+            <text x="795" y="578" text-anchor="middle" opacity="0.75">reactor; values cross as JSON</text>
+            <!-- toolkit -->
+            <rect x="20" y="626" width="920" height="60" rx="10" fill="#f97316" fill-opacity="0.08" stroke="currentColor" stroke-opacity="0.45"/>
+            <text x="480" y="650" text-anchor="middle" font-size="14" font-weight="700">Toolkit — the fogu command</text>
+            <text x="480" y="670" text-anchor="middle" opacity="0.75">run · REPL · check · fmt · test · packages (git, fogu.lock with sha256) · build --compile (a runtime + the program's bundle) · build --lib</text>
+          </g>
+        </svg>
+        <figcaption class="mt-2 text-sm text-slate-500 dark:text-slate-400">The Fogu Runtime from the source file to the OS thread. The dashed arrow: the VM leaves to the interpreter what it does not compile. All three engines print the same; the JIT also returns to the interpreter in the middle of a loop when a guess is wrong.</figcaption>
+      </figure>
+
+      <h3 class="mt-8 text-xl font-semibold">Front end</h3>
+      <p>The <strong>lexer</strong> turns the text into tokens, each with its line and column, so every error points at its
+      place. The <strong>parser</strong> builds the syntax tree and writes some forms in terms of others: a default
+      parameter becomes <code>p = p ?? value</code> at the start of the body, <code>c ? a : b</code> and an <code>if</code> used as
+      a value become a <code>match</code>, and a function with <code>defer</code> gets its body wrapped so that a function without
+      one pays nothing. The <strong>resolver</strong> checks the program before it runs: undefined names, assignments to
+      <code>const</code>, <code>?</code> in a function that cannot return an error, <code>break</code> outside a loop, type
+      annotations against what it can infer; <code>fogu check</code> reports all of it at once.</p>
+
+      <h3 class="mt-8 text-xl font-semibold">Three engines, one meaning</h3>
+      <p>The <strong>tree-walking interpreter</strong> is the reference: it runs every construct, and its output and error
+      messages define what a program does. The <strong>Cranelift JIT</strong> compiles hot functions and loops to machine
+      code — numbers, booleans, and lists, maps and texts on which it speculates a type, going back to the interpreter in
+      the middle of a loop when the guess is wrong. The <strong>bytecode VM</strong> (<code>--engine=vm</code>) compiles function
+      by function and leaves to the interpreter what it does not support. Every test of <code>tests/spec</code> runs on all
+      three and must print the same.</p>
+
+      <h3 class="mt-8 text-xl font-semibold">Memory without a garbage collector</h3>
+      <p>Values are reference counted: a value is freed the moment its last reference goes, with no collector, no pauses
+      and no memory held for later. Strings are 16 bytes (up to 15 bytes inline, copy-on-write beyond), a
+      <code>list&lt;u8&gt;</code> … <code>list&lt;f64&gt;</code> stores the numbers themselves, and a struct instance is one vector
+      sharing its type's layout. The one rule this asks of a program: a value that refers to itself is not freed. The
+      common case — a closure kept in the scope it captures — is detected and freed; the rest is documented in
+      <code>docs/architecture/closure-cycles.md</code>.</p>
+
+      <h3 class="mt-8 text-xl font-semibold">Concurrency and parallelism</h3>
+      <p><code>fg</code> starts a light task on the thread that runs it; tasks switch only where they wait (a channel, a
+      timer, a socket), so a thread's values are never shared and need no locks. A thread that has nothing to run sleeps
+      until a timer, a socket or another thread wakes it. Parallelism comes from <code>sync.Worker</code>: an OS thread
+      of the same process with a runtime core of its own; workers exchange JSON values, never shared state.</p>
+
+      <h3 class="mt-8 text-xl font-semibold">I/O</h3>
+      <p>On Linux each thread has its own <code>epoll</code> reactor: sockets use non-blocking system calls and a waiting task
+      is parked until its socket is ready, without waking any other thread. A plain HTTP server is served in place by a
+      few worker tasks per thread. Libraries built on async Rust (SQL drivers, TLS, HTTP clients) share one tokio runtime;
+      their results come back to the task that waits for them.</p>
+
+      <h3 class="mt-8 text-xl font-semibold">Shipping a program</h3>
+      <p><code>fogu build --compile</code> appends the program's bundle — its sources, its packages and the files it embeds,
+      as they are — to a Fogu runtime for the target platform, giving one executable that needs nothing installed. A
+      program that imports no optional area of the standard library gets the smaller core runtime.</p>
+    </section>
+
     <section id="install" data-group="Getting started" data-title="Installation" class="scroll-mt-20 mt-16">
       <h2 class="text-2xl font-bold">Installation</h2>
       
@@ -707,7 +881,7 @@ print(uint32(2166136261 * 16777619) ^ 255)         // with a sized conversion: 8
           <tbody class="[&>tr]:border-b [&>tr]:border-slate-100 dark:[&>tr]:border-slate-800/60">
             <tr><td class="py-2 pr-4" colspan="3"><strong>Declarations</strong></td></tr>
             <tr><td class="py-2 pr-4"><code>let</code></td><td class="py-2 pr-4">a variable that can be assigned again</td><td><a class="underline" href="#variables">Variables</a></td></tr>
-            <tr><td class="py-2 pr-4"><code>const</code></td><td class="py-2 pr-4">a name bound once (<code>const [v, err] = f()</code> unpacks a list)</td><td><a class="underline" href="#variables">Variables</a></td></tr>
+            <tr><td class="py-2 pr-4"><code>const</code></td><td class="py-2 pr-4">a name bound once (<code>const v, err = f()</code> unpacks a tuple or a list)</td><td><a class="underline" href="#variables">Variables</a></td></tr>
             <tr><td class="py-2 pr-4"><code>fn</code></td><td class="py-2 pr-4">a function: named, anonymous, or a method of a struct</td><td><a class="underline" href="#functions">Functions</a></td></tr>
             <tr><td class="py-2 pr-4"><code>struct</code></td><td class="py-2 pr-4">a type with fields and methods</td><td><a class="underline" href="#structs">Structs</a></td></tr>
             <tr><td class="py-2 pr-4"><code>interface</code></td><td class="py-2 pr-4">a set of methods a value must have (structural)</td><td><a class="underline" href="#structs">Structs</a></td></tr>
@@ -770,7 +944,11 @@ error[E0002]: expected a variable name, found Match
       <h2 class="text-2xl font-bold">Control flow</h2>
       <p>No parentheses around conditions. <code>match</code> is an expression, with literal patterns, <code>|</code>
       alternatives, bindings with guards and the <code>_</code> wildcard. A <code>match</code> must be
-      <strong>exhaustive</strong>: without a <code>_</code> (or plain name) arm it is rejected before the program runs.</p>
+      <strong>exhaustive</strong>: without a <code>_</code> (or plain name) arm it is rejected before the program runs.
+      <code>if</code> is a value too (<code>else</code> required): a branch may have statements before its last line, which is
+      its value; they cannot <code>return</code>, <code>break</code> or <code>continue</code> out of it. <code>c ? a : b</code> is the
+      same as <code>if c { a } else { b }</code>; a <code>?</code> without <code>: …</code> after it, on its line, is the error
+      propagation of <a class="underline" href="#errors">Errors</a>.</p>
       <script type="text/x-fogu">const age = 20
 if age >= 18 { print("adult") } else if age > 12 { print("teen") } else { print("child") }
 
@@ -788,9 +966,17 @@ for key, value in { b: 2, a: 1 } { print(key, value) }   // alphabetical order
 for index, item in ["x", "y"] { print(index, item) }
 for key, _ in { b: 2, a: 1 } { print(key) }              // _ : a value not used
 
-// if as a value: one expression per branch, else required
+// if as a value: else required; the last line of a branch is its value
 const kind = if age >= 18 { "adult" } else if age > 12 { "teen" } else { "child" }
 print(kind)
+const price = if age >= 65 {
+    const base = 10
+    base / 2                          // statements first, then the value
+} else { 10 }
+print(price)                          // 10
+
+// the conditional operator: the same as if c { a } else { b }
+print(age >= 18 ? "adult" : "minor")  // adult
 
 fn classify(n) {
     return match n {
@@ -845,6 +1031,44 @@ next()
 print(next())                                  // 2</script>
       <p>Missing arguments are <code>nil</code> (or their default value); passing too many is an error, except for
       variadic functions.</p>
+      <h3 class="text-lg font-semibold mt-8" id="functions-defer"><code>defer</code></h3>
+      <p>As in Go, <code>defer f(args)</code> runs a call when the function returns — at its end, at a <code>return</code>,
+      when <code>?</code> propagates an error or when a runtime error stops it — last deferred, first run. The function (or a
+      method's receiver) and the arguments are evaluated at the <code>defer</code>, not at the end. <code>defer { … }</code>
+      defers a block. Use it to release what a function took: a lock, a file, a <code>sync.WaitGroup</code> slot. A
+      <code>defer</code> belongs to its function (one in a loop runs when the function returns, not at each turn); outside a
+      function it is an error. <code>defer</code> is a contextual word: <code>defer(x)</code> still calls a function named
+      <code>defer</code>.</p>
+      <script type="text/x-fogu">import sync from "fogu:sync"
+
+fn work(n: int): (int, error) {
+    defer print("cleanup", n)                // runs however work ends
+    if n < 0 { return 0, error("negative") }
+    print("working", n)
+    return n * 2, nil
+}
+print(work(3))                               // working 3, cleanup 3, [6, nil]
+print(work(-1))                              // cleanup -1, [0, error: negative]
+
+const wg = sync.WaitGroup()
+let total = 0
+fn worker(id: int) {
+    defer wg.done()                          // as Go's defer wg.Done()
+    total += id
+}
+for i in 1..4 {
+    wg.add(1)
+    fg worker(i)
+}
+wg.wait()
+print("total", total)                        // total 6
+
+fn locked(m, f) {
+    m.lock()
+    defer m.unlock()
+    return f()
+}
+print(locked(sync.Mutex(), () => "inside"))  // inside</script>
     </section>
 
     <section id="collections" data-group="Language" data-title="Lists and maps" class="scroll-mt-20 mt-16">
@@ -922,7 +1146,7 @@ fn compute(a, b): (int, error) {
     return x * 2, nil
 }
 
-const [r, err] = compute(1, 0)
+const r, err = compute(1, 0)        // also: const [r, err] = compute(1, 0)
 if err != nil {
     print(err.message)              // division by zero
 }
@@ -1344,7 +1568,9 @@ export { area as default }</script>
       <script type="text/x-fogu" data-lang="ebnf" data-title="EBNF">let_decl      = ( "let" | "const" ) let_target "=" expr [ ";" ] ;
                /* "let" is mutable, "const" is not; the initializer is required */
 let_target    = IDENT [ ":" type ]
-              | "[" let_name { "," let_name } "]" ;   /* no trailing comma */
+              | "[" let_name { "," let_name } "]"     /* no trailing comma */
+              | let_name "," let_name { "," let_name } ;
+               /* "const v, err = f()" is "const [v, err] = f()" (0.8.7) */
 let_name      = IDENT | "_" ;
 
 fn_decl       = "fn" IDENT fn_tail ;
@@ -1418,6 +1644,7 @@ print(a, b, c, f(1, 2), pair())</script>
               | match_stmt
               | select_stmt
               | return_stmt
+              | defer_stmt
               | "break" [ ";" ]
               | "continue" [ ";" ]
               | block                /* "{" at statement start is always a block */
@@ -1437,6 +1664,13 @@ match_stmt    = "match" expr match_body ;     /* match_body: section 7 */
 return_stmt   = "return" [ expr { "," expr } ] [ ";" ] ;
                /* no value when ";", "}", end of file or a line break follows
                   "return"; several values form a tuple */
+
+defer_stmt    = "defer" ( postfix | block ) [ ";" ] ;
+               /* 0.8.7, as Go's: the postfix must end in a call; the function
+                  (or a method's receiver) and the arguments are evaluated at
+                  the defer, the call runs when the function returns (also by
+                  "?" or a runtime error), last deferred first. "defer { … }"
+                  defers a function without parameters. Only in a function. */
 
 send_stmt     = expr "<-" expr [ ";" ] ;      /* "<-" on the same line as the
                                                  end of the left expression */
@@ -1458,6 +1692,8 @@ assign_op     = "=" | "+=" | "-=" | "*=" | "/=" | "%="
 for i, v in [1, 2, 3] { if v % 2 == 0 { continue } else { total += v + i } }
 while total > 100 { total >>= 1 }
 loop { break }
+fn tidy() { defer print("done"); print("work") }
+const v, err = [1, nil]
 let c = chan(1); c <- total
 select { case v = <-c: print(v) default: print("empty") }</script>
       <h3 id="grammar-6-expressions" class="text-lg font-semibold mt-8">6. Expressions</h3>
@@ -1467,23 +1703,26 @@ select { case v = <-c: print(v) default: print("empty") }</script>
           <thead><tr class="text-left border-b border-slate-200 dark:border-slate-800"><th class="py-2 pr-4">Level</th><th class="py-2 pr-4">Parser function</th><th class="py-2 pr-4">Operators</th><th class="py-2 pr-4">Associativity</th></tr></thead>
           <tbody class="[&>tr]:border-b [&>tr]:border-slate-100 dark:[&>tr]:border-slate-800/60">
             <tr><td class="py-2 pr-4">1</td><td class="py-2 pr-4"><code>parse_assignment</code></td><td class="py-2 pr-4"><code>=</code> <code>+=</code> <code>-=</code> <code>*=</code> <code>/=</code> <code>%=</code> <code>&amp;=</code> <code>|=</code> <code>^=</code> <code>&lt;&lt;=</code> <code>&gt;&gt;=</code></td><td class="py-2 pr-4">right</td></tr>
-            <tr><td class="py-2 pr-4">2</td><td class="py-2 pr-4"><code>parse_range</code></td><td class="py-2 pr-4"><code>..</code></td><td class="py-2 pr-4">none (at most one)</td></tr>
-            <tr><td class="py-2 pr-4">3</td><td class="py-2 pr-4"><code>parse_or</code></td><td class="py-2 pr-4"><code>||</code> <code>??</code></td><td class="py-2 pr-4">left</td></tr>
-            <tr><td class="py-2 pr-4">4</td><td class="py-2 pr-4"><code>parse_and</code></td><td class="py-2 pr-4"><code>&amp;&amp;</code></td><td class="py-2 pr-4">left</td></tr>
-            <tr><td class="py-2 pr-4">5</td><td class="py-2 pr-4"><code>parse_equality</code></td><td class="py-2 pr-4"><code>==</code> <code>!=</code></td><td class="py-2 pr-4">left</td></tr>
-            <tr><td class="py-2 pr-4">6</td><td class="py-2 pr-4"><code>parse_comparison</code></td><td class="py-2 pr-4"><code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code></td><td class="py-2 pr-4">left</td></tr>
-            <tr><td class="py-2 pr-4">7</td><td class="py-2 pr-4"><code>parse_term</code></td><td class="py-2 pr-4"><code>+</code> <code>-</code> <code>|</code> <code>^</code></td><td class="py-2 pr-4">left</td></tr>
-            <tr><td class="py-2 pr-4">8</td><td class="py-2 pr-4"><code>parse_factor</code></td><td class="py-2 pr-4"><code>*</code> <code>/</code> <code>%</code> <code>&lt;&lt;</code> <code>&gt;&gt;</code> <code>&amp;</code></td><td class="py-2 pr-4">left</td></tr>
-            <tr><td class="py-2 pr-4">9</td><td class="py-2 pr-4"><code>parse_power</code></td><td class="py-2 pr-4"><code>**</code></td><td class="py-2 pr-4">right</td></tr>
-            <tr><td class="py-2 pr-4">10</td><td class="py-2 pr-4"><code>parse_unary</code></td><td class="py-2 pr-4">prefix <code>-</code> <code>!</code> <code>~</code> <code>&lt;-</code></td><td class="py-2 pr-4">right (prefix)</td></tr>
-            <tr><td class="py-2 pr-4">11</td><td class="py-2 pr-4"><code>parse_postfix</code></td><td class="py-2 pr-4">call <code>()</code> index <code>[]</code> <code>.</code> <code>?.</code> postfix <code>?</code></td><td class="py-2 pr-4">left</td></tr>
-            <tr><td class="py-2 pr-4">12</td><td class="py-2 pr-4"><code>parse_primary</code></td><td class="py-2 pr-4">literals, names, grouping, ...</td><td class="py-2 pr-4"></td></tr>
+            <tr><td class="py-2 pr-4">2</td><td class="py-2 pr-4"><code>parse_ternary</code></td><td class="py-2 pr-4"><code>c ? a : b</code></td><td class="py-2 pr-4">right</td></tr>
+            <tr><td class="py-2 pr-4">3</td><td class="py-2 pr-4"><code>parse_range</code></td><td class="py-2 pr-4"><code>..</code></td><td class="py-2 pr-4">none (at most one)</td></tr>
+            <tr><td class="py-2 pr-4">4</td><td class="py-2 pr-4"><code>parse_or</code></td><td class="py-2 pr-4"><code>||</code> <code>??</code></td><td class="py-2 pr-4">left</td></tr>
+            <tr><td class="py-2 pr-4">5</td><td class="py-2 pr-4"><code>parse_and</code></td><td class="py-2 pr-4"><code>&amp;&amp;</code></td><td class="py-2 pr-4">left</td></tr>
+            <tr><td class="py-2 pr-4">6</td><td class="py-2 pr-4"><code>parse_equality</code></td><td class="py-2 pr-4"><code>==</code> <code>!=</code></td><td class="py-2 pr-4">left</td></tr>
+            <tr><td class="py-2 pr-4">7</td><td class="py-2 pr-4"><code>parse_comparison</code></td><td class="py-2 pr-4"><code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code></td><td class="py-2 pr-4">left</td></tr>
+            <tr><td class="py-2 pr-4">8</td><td class="py-2 pr-4"><code>parse_term</code></td><td class="py-2 pr-4"><code>+</code> <code>-</code> <code>|</code> <code>^</code></td><td class="py-2 pr-4">left</td></tr>
+            <tr><td class="py-2 pr-4">9</td><td class="py-2 pr-4"><code>parse_factor</code></td><td class="py-2 pr-4"><code>*</code> <code>/</code> <code>%</code> <code>&lt;&lt;</code> <code>&gt;&gt;</code> <code>&amp;</code></td><td class="py-2 pr-4">left</td></tr>
+            <tr><td class="py-2 pr-4">10</td><td class="py-2 pr-4"><code>parse_power</code></td><td class="py-2 pr-4"><code>**</code></td><td class="py-2 pr-4">right</td></tr>
+            <tr><td class="py-2 pr-4">11</td><td class="py-2 pr-4"><code>parse_unary</code></td><td class="py-2 pr-4">prefix <code>-</code> <code>!</code> <code>~</code> <code>&lt;-</code></td><td class="py-2 pr-4">right (prefix)</td></tr>
+            <tr><td class="py-2 pr-4">12</td><td class="py-2 pr-4"><code>parse_postfix</code></td><td class="py-2 pr-4">call <code>()</code> index <code>[]</code> <code>.</code> <code>?.</code> postfix <code>?</code></td><td class="py-2 pr-4">left</td></tr>
+            <tr><td class="py-2 pr-4">13</td><td class="py-2 pr-4"><code>parse_primary</code></td><td class="py-2 pr-4">literals, names, grouping, ...</td><td class="py-2 pr-4"></td></tr>
           </tbody>
         </table>
       </div>
       <script type="text/x-fogu" data-lang="ebnf" data-title="EBNF">expr          = assign_expr ;
-assign_expr   = range_expr [ assign_op assign_expr ] ;
+assign_expr   = ternary [ assign_op assign_expr ] ;
                /* the left side must be an identifier, a "." access or an index */
+ternary       = range_expr [ "?" ternary ":" ternary ] ;
+               /* 0.8.7: the value of "if c { a } else { b }" */
 range_expr    = or_expr [ ".." or_expr ] ;
 or_expr       = and_expr { ( "||" | "??" ) and_expr } ;
 and_expr      = equality { "&&" equality } ;
@@ -1520,9 +1759,13 @@ primary       = INT | FLOAT | DURATION | STRING | TEMPLATE
               | if_expr
               | dyn_import ;
 
-if_expr       = "if" expr "{" expr "}" "else" ( if_expr | "{" expr "}" ) ;
-               /* an "if" in expression position (0.8.5): one expression per
-                  branch, "else" required; truthiness as in an if statement */
+if_expr       = "if" expr branch "else" ( if_expr | branch ) ;
+branch        = "{" { ";" } { statement { ";" } } expr { ";" } "}" ;
+               /* an "if" in expression position (0.8.5): "else" required;
+                  truthiness as in an if statement. Since 0.8.7 a branch may
+                  have statements before its value, its last line (a "match"
+                  there is a value); they run in a scope of their own and no
+                  "return", "break", "continue" or "defer" may leave it */
 
 list_lit      = "[" [ expr { "," expr } [ "," ] ] "]" ;
 map_lit       = "{" [ map_entry { "," map_entry } [ "," ] ] "}" ;
@@ -1547,7 +1790,12 @@ let n = -2 ** 2 + (1 | 2 & 3) << 1
 let inc = (x, by = 1) => x + by
 let twice = fn (x) { return x * 2 }
 let v = m?.meta?.size ?? inc(twice(n))
-print(0..n, m.tags[0], m.if, v, fg twice(2), chan<int>(buffer: 4))</script>
+print(0..n, m.tags[0], m.if, v, fg twice(2), chan<int>(buffer: 4))
+let size = v > 10 ? "big" : "small"
+let sq = if v > 0 {
+    const t = v * v
+    t + 1
+} else { 0 }</script>
       <h3 id="grammar-7-patterns" class="text-lg font-semibold mt-8">7. Patterns</h3>
       <p class="mt-3"><code>match</code> is both a statement (at statement start) and an expression. Both use the same body.</p>
       <script type="text/x-fogu" data-lang="ebnf" data-title="EBNF">match_body    = "{" { match_arm } "}" ;
@@ -1584,7 +1832,7 @@ match kind(5) { "small" => print("s") _ => print("?") }</script>
         <li><strong>Arrow function detection</strong> (<code>arrow_ahead</code>). A <code>(</code> starts an arrow function only if the next token is <code>)</code>, an identifier or <code>...</code>, and the matching <code>)</code> is followed by <code>=&gt;</code>, or by <code>:</code> and then only type-like tokens (identifiers, <code>nil</code>, <code>fn</code>, <code>chan</code>, <code>&lt;</code>, <code>&gt;</code>, <code>&gt;&gt;</code>, <code>|</code>, <code>?</code>, <code>(</code>, <code>)</code>, <code>,</code>) up to <code>=&gt;</code>. Otherwise <code>(</code> is a parenthesised expression. A bare <code>x =&gt; x</code> without parentheses is not accepted.</li>
         <li>**<code>fn</code> at statement start** is a declaration when an identifier follows, otherwise an anonymous function expression (<code>parse_stmt</code>). In expression position <code>fn name(...) {...}</code> is accepted and the name is dropped (<code>parse_primary</code>).</li>
         <li>**<code>import</code> at statement start** is a declaration unless <code>(</code> follows; then it is the dynamic <code>import(expr)</code> expression (<code>parse_stmt</code>, <code>parse_primary</code>).</li>
-        <li><strong>Contextual words.</strong> <code>loop</code> is a statement keyword only at statement start directly before <code>{</code> (<code>parse_stmt</code>, <code>parse_loop</code>); <code>new</code> is an operator only directly before an identifier (<code>parse_primary</code>); <code>any</code> is special only as a type name (<code>parse_type_atom</code>). Elsewhere they are ordinary identifiers.</li>
+        <li><strong>Contextual words.</strong> <code>loop</code> is a statement keyword only at statement start directly before <code>{</code> (<code>parse_stmt</code>, <code>parse_loop</code>); <code>defer</code> only at statement start followed, on the same line, by an identifier, <code>fn</code> or <code>{</code> (<code>defer_ahead</code>: <code>defer(x)</code> is a call of a function named <code>defer</code>); <code>new</code> is an operator only directly before an identifier (<code>parse_primary</code>); <code>any</code> is special only as a type name (<code>parse_type_atom</code>). Elsewhere they are ordinary identifiers.</li>
         <li><strong>Assignment targets.</strong> The left side of <code>=</code> and of the compound operators is parsed as a <code>range_expr</code> and must turn out to be an identifier, a <code>.</code> access or an index; <code>?.</code> chains and everything else are rejected (<code>parse_assignment</code>).</li>
         <li>**<code>fg</code> needs a call.** The operand of <code>fg</code> is parsed as a postfix expression and must be a call (<code>parse_primary</code>).</li>
         <li><strong>Optional chaining scope.</strong> A <code>?.</code> makes the whole postfix chain it belongs to optional: the chain is wrapped once at its end, or just before a postfix <code>?</code> (<code>parse_postfix</code>).</li>
@@ -1598,9 +1846,11 @@ match kind(5) { "small" => print("s") _ => print("?") }</script>
         <li><strong>Duration suffix.</strong> A number is a duration only if the complete word that follows it is a unit; otherwise the number ends and an identifier begins (<code>5kb</code> is <code>5</code> followed by the name <code>kb</code>) (<code>Lexer::duration_unit</code>).</li>
         <li><strong>Exports.</strong> The same name may not be exported twice in a module (<code>note_export</code>); <code>import { default }</code> must rename it and <code>export { default }</code> is only valid with <code>from</code> (<code>parse_name_list_at</code>, <code>parse_export</code>).</li>
         <li><strong>Template interpolation.</strong> Each <code>${...}</code> is tokenized separately and must contain exactly one expression (<code>Lexer::read_template</code>, <code>Lexer::read_interpolation</code>, <code>parse_primary</code>).</li>
+        <li>**<code>?</code>: conditional or propagation.** After an expression, <code>?</code> begins a conditional when an expression and a <code>:</code> follow it on the same line (<code>ternary_ahead</code> parses ahead and goes back); otherwise it is the postfix error propagation <code>try</code>: <code>f()?</code> at the end of a line or before <code>,</code> <code>)</code> <code>]</code> <code>}</code> <code>;</code> keeps its meaning, and <code>f()? ? a : b</code> propagates, then chooses.</li>
+        <li>**<code>defer</code> wraps the body.** A function whose body has a <code>defer</code> of its own (not one of a nested function) gets its statements, after the prologue, wrapped in one <code>Deferring</code> statement (<code>with_prologue</code>, <code>has_defer</code>): a function without <code>defer</code> pays nothing.</li>
       </ol>
       <h4 id="grammar-not-part-of-the-grammar" class="font-semibold mt-6">Not part of the grammar</h4>
-      <p class="mt-3">Checked against the binary and rejected: <code>enum</code>, type aliases (<code>type T = ...</code>), <code>defer</code>, C-style <code>for</code>, <code>let</code> without an initializer, the conditional operator <code>a ? b : c</code> (use <code>if a { b } else { c }</code>), statements inside the branches of an <code>if</code> used as a value, struct literals (<code>P { x: 1 }</code>; use <code>new P(...)</code>), slice syntax (<code>a[1:2]</code>; <code>a[0..2]</code> parses as an index by a range value), character literals (<code>'a'</code> is a string), size literals (<code>5kb</code>), float literals without a digit on both sides of the dot (<code>1.</code>, <code>.5</code>), range patterns in <code>match</code>, block bodies in <code>match</code> arms, commas between struct members, a trailing comma in <code>let [a, b,]</code>, chained ranges (<code>a..b..c</code>), and arrow functions without parentheses.</p>
+      <p class="mt-3">Checked against the binary and rejected: <code>enum</code>, type aliases (<code>type T = ...</code>), C-style <code>for</code>, <code>let</code> without an initializer, struct literals (<code>P { x: 1 }</code>; use <code>new P(...)</code>), slice syntax (<code>a[1:2]</code>; <code>a[0..2]</code> parses as an index by a range value), character literals (<code>'a'</code> is a string), size literals (<code>5kb</code>), float literals without a digit on both sides of the dot (<code>1.</code>, <code>.5</code>), range patterns in <code>match</code>, block bodies in <code>match</code> arms, commas between struct members, a trailing comma in <code>let [a, b,]</code>, chained ranges (<code>a..b..c</code>), and arrow functions without parentheses.</p>
     </section>
     <!-- GRAMMAR: END -->
 
