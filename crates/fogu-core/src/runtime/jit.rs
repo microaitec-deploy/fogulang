@@ -1405,6 +1405,29 @@ pub fn helper_table() -> Vec<(&'static str, usize, Vec<ir::Type>, Option<ir::Typ
         .collect()
 }
 
+/// The table of bodies [`inline_into`] reads and fills.
+#[doc(hidden)]
+pub type Bodies = HashMap<u32, ir::Function>;
+
+/// [`Inner::inline_calls`] for a code generator outside this module
+/// (`crates/fogu-fir`), with its own table of bodies: the direct calls of
+/// `ctx` to functions whose body is in `bodies` are replaced by that body, one
+/// level deep, while the budget lasts; a function (`me`) small enough is added
+/// to the table first — so it is inlined into itself and into its callers.
+#[doc(hidden)]
+pub fn inline_into(ctx: &mut Context, bodies: &mut Bodies, me: Option<u32>) -> Result<(), String> {
+    if let Some(id) = me {
+        if ctx.func.dfg.num_insts() <= INLINE_MAX_INSTS {
+            bodies.insert(id, ctx.func.clone());
+        }
+    }
+    if bodies.is_empty() {
+        return Ok(());
+    }
+    let mut inl = Inliner { bodies, budget: INLINE_BUDGET };
+    ctx.inline(&mut inl).map(|_| ()).map_err(|e| format!("{:?}", e))
+}
+
 /// The inlining of [`Inner::inline_calls`] for one function that calls itself:
 /// its own body (when small enough) copied into its call sites, one level
 /// deep, within the same budget. For a code generator outside this module

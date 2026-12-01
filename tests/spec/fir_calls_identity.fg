@@ -1,0 +1,46 @@
+// a compiled call calls the function the name holds. A function declared with
+// `fn` cannot be given another value (E0102, E0103); a name that may change is
+// never resolved when a unit is compiled
+fn step(x) { return x + 1 }
+fn run(n) {
+    let s = 0
+    for i in 0..n { s = s + step(i) }
+    return s
+}
+print(run(300), run(300))
+
+// a name that may change (`let`) is called through the interpreter, each time
+// with what it holds then
+let pick = fn(x) { return x + 100 }
+fn through(n) {
+    let s = 0
+    for i in 0..n {
+        s = s + pick(i)
+        if i == 150 { pick = fn(x) { return 0 - x } }
+    }
+    return s
+}
+print(through(300))
+
+// the same function under two names; a function given as an argument
+const alias = step
+fn apply(f, n) {
+    let s = 0
+    for i in 0..n { s = s + f(i) }
+    return s
+}
+fn both(n) {
+    let s = 0
+    for i in 0..n { s = s + step(i) + alias(i) }
+    return s
+}
+print(both(300), apply(step, 300), apply(fn(x) { return x - 1 }, 300))
+
+// a local function with the name of a global one hides it
+fn shadow(n) {
+    fn step(x) { return x + 7 }
+    let s = 0
+    for i in 0..n { s = s + step(i) }
+    return s
+}
+print(shadow(300), run(10))

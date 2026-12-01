@@ -233,6 +233,9 @@ opcodes!(Num {
     FF32 = "f.f32",
     // a native with a typed entry (`side`): called directly, an effect
     CallTyped = "call.typed",
+    // another function of the program, compiled for the types of these
+    // arguments (`side`): an effect, and its error is this unit's
+    CallFn = "call.fn",
     // a float function of `math`, by name: one float, two floats
     FCall1 = "f.call1",
     FCall2 = "f.call2",
@@ -368,7 +371,7 @@ impl Kind {
                 Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot | Num::INot | Num::FSqrt | Num::FAbs | Num::FFloor | Num::FCeil | Num::FTrunc | Num::FRound | Num::FToI | Num::BToI | Num::IAbs | Num::FToISat | Num::FF32 | Num::ListLen | Num::SFromI | Num::SFromF | Num::SFromB | Num::SLen | Num::MapLen => Fixed(1),
                 Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV | Num::VList | Num::VMap | Num::FRandom => Wide(Lead::None),
                 Num::FCall1 | Num::IRange | Num::IConv => NameValue,
-                Num::FCall2 | Num::CallTyped => Wide(Lead::Name),
+                Num::FCall2 | Num::CallTyped | Num::CallFn => Wide(Lead::Name),
                 Num::CallSelf => Wide(Lead::None),
                 Num::CallNative => Wide(Lead::Name),
                 _ => Fixed(2),
@@ -524,6 +527,9 @@ pub enum Side {
     Annot { ty: fogu_core::runtime::ast::TypeExpr, site: u8, name: String },
     /// a native with a typed entry, called directly (`runtime::value::TypedNative`)
     Typed { entry: usize, params: Vec<Ty>, ret: Ty, fallible: bool },
+    /// another function of the program, compiled for these argument types:
+    /// `spec` names its code to the code generator
+    Fn { spec: u32, params: Vec<Ty>, ret: Ty },
 }
 
 /// The frame state of one op: the value, at that op, of each variable the

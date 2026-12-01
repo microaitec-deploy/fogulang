@@ -780,3 +780,47 @@ fn sized_conversions_and_typed_natives() {
     assert!(!text.contains("@int64"), "{}", text);
     assert!(matches!(u.side_of(u.names.iter().position(|n| &**n == "clock").unwrap() as u32), Some(Side::Typed { entry: 0x1000, .. })));
 }
+
+// ---------- calls between functions (§16.11) ----------
+
+/// A call of another function is a fact (which function) and a question to the
+/// requester (its code for these argument types, the type of its result).
+#[test]
+fn a_call_asks_the_requester_for_the_callee() {
+    use fogu_fir::num::Known;
+    let src = "let k = 0\nwhile k < 9 {\n    k = k + f(k, 2) + g(1.5)\n}\n";
+    let g = passes::optimize(&runtime_while(src, &["k"]), true).unwrap();
+    let facts = Facts { params: vec![Ty::Int], self_stable: false, ranges: vec![None], elems: vec![None], packed: Vec::new(), natives: vec![("f".to_string(), Known::Fn(0)), ("g".to_string(), Known::Fn(1))] };
+    // the requester cannot compile them: the unit is not taken
+    let e = num::specialize(&g, 0, &facts, true).unwrap_err().construct;
+    assert!(e.contains("whose type is not known") || e.contains("cannot call"), "{}", e);
+    // it can: each call names the code compiled for its argument types
+    let mut asked: Vec<(u32, Vec<Ty>)> = Vec::new();
+    let u = num::specialize_with(&g, 0, &facts, true, &mut |f, tys| {
+        if !asked.contains(&(f, tys.to_vec())) {
+            asked.push((f, tys.to_vec()));
+        }
+        Some((40 + f, Ty::Int))
+    })
+    .unwrap();
+    assert_eq!(asked, [(0, vec![Ty::Int, Ty::Int]), (1, vec![Ty::Float])]);
+    let n = Group { units: vec![u.clone()] };
+    let text = print::group(&n);
+    assert!(text.contains("call.fn @f(int, int)(") && text.contains("call.fn @g(float)("), "{}", text);
+    let call = op_at(&u, Kind::Num(Num::CallFn));
+    assert!(matches!(u.side_of(u.wide(&u.ops[call as usize])[0]), Some(Side::Fn { spec: 40, .. })));
+    // a call may fail: in a loop it stops with the loop's variables
+    assert!(u.stops(call));
+    assert_eq!(broken(&n, |_| {}), "accepted");
+    // called with other types than its code was compiled for
+    assert_eq!(
+        broken(&n, |d| {
+            for (_, s) in &mut d.side {
+                if let Side::Fn { params, .. } = s {
+                    params[0] = Ty::Bool;
+                }
+            }
+        }),
+        "call.signature"
+    );
+}

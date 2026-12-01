@@ -736,6 +736,7 @@ has a name, used in `VerifyError` and in the negative tests (§12).
 | Objects (§16.5) | `object.identity` | in `fir.num`, a list or a map is a parameter of the unit: no op makes one, no block receives one, the unit hands none back |
 | Texts (§16.6) | `text.expression` | in `fir.num`, a text is the result of an op of texts (`s.const`, `s.cat`, `s.from.*`, `snap.get.s`): never a parameter or a block argument |
 | | `text.reference` | `s.len` reads an element of the snapshot (`snap.get.s`) |
+| Calls (§16.11) | `call.signature` | a `call.fn` names a function the unit describes (`Unit::side`), with the arguments of the types its code was compiled for and its result's type |
 | Literals (§16.7) | `value.linear` | in `fir.num`, the list or map a literal makes (`v.list`, `v.map`) is taken exactly once, in the block that makes it, by an op that stores it (`list.push.v`, `map.set.v`, an enclosing literal) |
 
 ### 9.2 Pass check
@@ -1593,7 +1594,53 @@ covers errno and an error raised inside a callback.
 With this, stage 3 is done: what is left to the old JIT is calls between functions
 (stage 4) and runs with a deadline (stage 5) — see `tests/fir_parity.txt`.
 
-### 16.11 The stages of the migration
+### 16.11 Calls between functions (stage 4)
+
+Until here a unit was alone. A call makes units depend on each other, and has its own
+contracts:
+
+| Contract | What holds | How |
+| --- | --- | --- |
+| which function | the function the name held when the unit was compiled, and still holds | a name is resolved only through a binding that cannot change (a `fn`, a `const`: the runtime refuses to give it another value); a name that may change (`let f = fn …`), a local function, a function received as an argument are **not** resolved, and the unit is not taken. If the runtime ever redefines a global binding (the REPL, `fogu:vm`), its count of redefinitions changes and everything FIR compiled on that thread is forgotten (`runtime.rs`, `Session::epoch`), as the JIT forgets its own code |
+| arguments | the same values, in order, of their own types | the callee is compiled **for the types of the arguments** (an int stays an int: `twice(3)` and `twice(1.5)` are two codes); nothing is converted at the call |
+| result | the value and its type | the type is what the conversion of the callee infers — not guessed and retried |
+| errors | the callee's message and line; the line of the call when it failed before its first statement (a parameter's annotation) | the callee stores its error; the caller checks after the call and leaves with it |
+| state | the caller's variables and objects as they were at the call | in a loop the call is an op that may stop: it carries a frame state |
+| effects | what the callee did, it did once | a call is a visible effect: no restart after it. A call without a frame state (in a loop's condition) could only restart: such a loop is declined |
+
+**In the IR.** `fir.core` says what the program says: `call %f(args)`, `%f = global.get @f`.
+That `@f` is a function of the program is a fact (`Known::Fn`); what its code is for given
+argument types is **asked of the requester while the unit is converted**
+(`num::Resolve`: function and argument types in, the name of its code and the type of its
+result out). In `fir.num` the call is `call.fn @f(int, float)(args)`, and the name stands
+for that code in `Unit::side` (`Side::Fn`), which the verifier checks the call against
+(`call.signature`).
+
+**In the runtime** (`runtime.rs`). One *session* per interpreter thread holds the code
+generator and the functions compiled so far, by body and argument types. A function is
+compiled once — whether the runtime asked for it (it became hot) or a unit that calls it
+did — and its callers call that code directly; a body small enough is put where it is
+called, by the JIT's own rule and budget (`jit::inline_into`). A function that cannot be
+compiled makes its caller not compiled either: that is decided when the caller is
+compiled, before anything runs — compiled code never enters the interpreter in the middle
+of a call (the JIT does not either; it would be a new capability, not part of this
+migration).
+
+| Phase | What | State |
+| --- | --- | --- |
+| 1 | calls without recursion between functions FIR compiles, from functions and from loops; chains of calls | done |
+| 2 | a function that calls itself (`call.self`, since step 1 of the prototype), called from another unit | done |
+| 3 | functions that call each other in a cycle | to do: such a cycle is declined (`a cycle of calls between functions`) and the JIT compiles it |
+
+| Program | What it pins |
+| --- | --- |
+| `fir_calls.fg` | arguments in order, of each type; results of each type; one function with ints, floats and a text; a chain of calls with natives inside and a function that calls itself; a callee that prints and then divides by zero after 250 pushes of its caller; an error two calls deep, at its line; a parameter's annotation that fails, at the line of the call; a callee that makes a text and one that takes any number of arguments (the caller is not compiled); two functions that call each other |
+| `fir_calls_identity.fg` | a `fn` name; a name that may change, given another function midway; one function under two names; a function given as an argument; a local function that hides a global one |
+
+The forgetting on a redefinition is not exercised by a program of the suite: a script
+cannot redefine a `fn` (E0102, E0103).
+
+### 16.12 The stages of the migration
 
 The work for 0.8.8 is done when one understanding of the language feeds the engines: FIR
 takes everything the JIT compiles, and the part of `jit.rs` that walks the AST is removed.
@@ -1604,7 +1651,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | 1. loops | `while`, `for a..b` over number slots | done (§16.3) |
 | 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5); texts and maps: done (§16.6); list and map literals as values: done (§16.7); sized lists: done (§16.8). Not needed for parity: `xs[i] = v` and lists of texts read by index (the JIT compiles neither) | done |
 | 3. more of the language | bit operators, `match`, `??`, `math`, `int` / `float`, sized conversions, annotations, typed natives (§16.10) | done |
-| 4. calls | between different compiled functions; mutual recursion | to do |
+| 4. calls | between different compiled functions: done (§16.11). To do: mutual recursion | in progress |
 | 5. deadlines | the checks of a run with a time limit (`fogu:vm`) | to do |
 | 6. consolidation | FIR the default; the AST front of `jit.rs` removed; everything validated again | to do |
 
@@ -1613,7 +1660,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 must be compiled with FIR too (by FIR or, until then, by the JIT behind it); the comparison
 is a test, not an impression: §16.9.
 
-### 16.12 What it does not do yet
+### 16.13 What it does not do yet
 
 
 - **The rest of the JIT's subset** (§15.4) is still compiled by the JIT from the AST. So the

@@ -1,0 +1,121 @@
+// calls between functions in compiled code: a unit calls the code of another
+import math from "fogu:math"
+
+// arguments in order, each of its type; a result of each type
+fn mix(a, b, c) { return a * 100 + b * 10 + c }
+fn half(x) { return x / 2.0 }
+fn odd(n) { return n % 2 == 1 }
+fn calls(n) {
+    let s = 0
+    let f = 0.0
+    let k = 0
+    for i in 0..n {
+        s = s + mix(i, i + 1, i + 2) - mix(3, 2, 1)
+        f = f + half(i) + half(i * 1.5)
+        if odd(i) { k = k + 1 }
+    }
+    print("calls", s, f, k)
+}
+calls(500)
+
+// one function, several argument types: each has its own code
+fn twice(x) { return x + x }
+fn types(n) {
+    let a = 0
+    let b = 0.0
+    for i in 0..n {
+        a = a + twice(i)
+        b = b + twice(i * 0.5)
+    }
+    print("types", a, b, twice(21), twice(1.25), twice("ab"))
+}
+types(400)
+
+// a chain of calls, natives inside, a function that calls itself
+fn sq(x) { return x * x }
+fn dist(x, y) { return math.sqrt(sq(x) + sq(y)) }
+fn norm(x, y) { return math.floor(dist(x, y) * 10.0) }
+fn fib(n) {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+fn chain(n) {
+    let t = 0
+    for i in 0..n {
+        t = t + norm(i, i + 1) + fib(i % 15)
+    }
+    return t
+}
+print("chain", chain(600))
+
+// what the called function does, it does once; the caller's variables and
+// lists are what they were when it failed
+fn noisy(i) {
+    if i % 100 == 0 { print("noisy", i) }
+    return 1000 / (250 - i)
+}
+fn effects(n) {
+    let out = []
+    let sum = 0
+    let last = -1
+    defer { print("effects", out.len(), sum, last) }
+    for i in 0..n {
+        out.push(i)
+        last = i
+        sum = sum + noisy(i)
+    }
+}
+fg fn() { effects(400) }()
+Fogu.sleep(20ms)
+
+// an error inside a function called by a function: its line; an annotation
+// of a parameter that fails: the line of the call
+fn inner(d) {
+    let q = 100 / d
+    return q
+}
+fn outer(i) { return inner(30 - i) + 1 }
+fn deep(n) {
+    let s = 0
+    defer { print("deep", s) }
+    for i in 0..n { s = s + outer(i) }
+}
+fg fn() { deep(100) }()
+Fogu.sleep(20ms)
+fn small(x: uint8) { return x + 1 }
+fn narrow(n) {
+    let s = 0
+    defer { print("narrow", s) }
+    for i in 0..n {
+        s = s + small(i * 3)
+    }
+}
+fg fn() { narrow(200) }()
+Fogu.sleep(20ms)
+
+// a function that compiled code cannot call (it makes a text, it takes any
+// number of arguments): the caller is not compiled, and gives the same
+fn label(i) { return "n" + str(i) }
+fn many(...xs) { return xs.len() }
+fn others(n) {
+    let chars = 0
+    let count = 0
+    for i in 0..n {
+        chars = chars + label(i).len()
+        count = count + many(i, i, i)
+    }
+    print("others", chars, count)
+}
+others(300)
+
+// two functions that call each other
+fn even_p(n) { if n == 0 { return true }
+    return odd_p(n - 1) }
+fn odd_p(n) { if n == 0 { return false }
+    return even_p(n - 1) }
+fn mutual(n) {
+    let k = 0
+    for i in 0..n { if even_p(i % 40) { k = k + 1 } }
+    return k
+}
+print("mutual", mutual(400))

@@ -219,6 +219,10 @@ pub struct Native {
     /// where compiled code reads the stack limit, and where it writes the line of an error
     limit_addr: i64,
     line_off: i32,
+    /// the bodies small enough to be put where they are called (the runtime's own rule and table)
+    bodies: fogu_core::runtime::jit::Bodies,
+    /// the functions compiled so far that others may call: body, parameters, result
+    specs: Vec<(FuncId, Vec<Ty>, Ty)>,
 }
 
 /// How much stack a call from Rust lets compiled code use.
@@ -284,7 +288,7 @@ impl Native {
         }
         let limit = std::rc::Rc::new(std::sync::atomic::AtomicI64::new(0));
         let limit_addr = std::rc::Rc::as_ptr(&limit) as i64;
-        Ok(Native { module, helpers, count: 0, limit, limit_addr, line_off: 8 })
+        Ok(Native { module, helpers, count: 0, limit, limit_addr, line_off: 8, bodies: Default::default(), specs: Vec::new() })
     }
 
     /// A loop for the runtime's JIT: one function `(ctx, slots*) -> i64` that
@@ -330,8 +334,10 @@ impl Native {
         {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
             let rt = RtLoop { out_index: out_index.to_vec(), counter, resume_off, deopt_off, header, slots: None, deopt: None, stop: HashMap::new() };
-            Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: id, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: Some(rt), ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
+            Gen { u, b, module: &mut self.module, helpers: &self.helpers, specs: &self.specs, me: id, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: Some(rt), ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
         }
+        // the small functions the loop calls are put where they are called
+        fogu_core::runtime::jit::inline_into(&mut ctx, &mut self.bodies, None)?;
         fogu_core::runtime::jit::order_branches(&mut ctx.func);
         self.module.define_function(id, &mut ctx).map_err(|e| format!("{:?}", e))?;
         self.module.clear_context(&mut ctx);
@@ -340,6 +346,32 @@ impl Native {
     }
 
     pub fn compile(&mut self, u: &Unit) -> Result<Code, String> {
+        let body = self.body(u)?;
+        let params: Vec<Ty> = u.params.iter().map(|p| u.values[*p as usize].ty).collect();
+        let addr = self.thunk(body, &params, &u.results, u.kind == UnitKind::Loop)?;
+        Ok(Code { addr, params, results: u.results.clone(), limit: self.limit.clone() })
+    }
+
+    /// A function other units call: its body, and the name its callers use for it
+    /// (`Side::Fn::spec`). Nothing is finalized until an entry is asked for.
+    pub fn add_callee(&mut self, u: &Unit) -> Result<u32, String> {
+        if u.kind != UnitKind::Function {
+            return Err("only a function is called".into());
+        }
+        let body = self.body(u)?;
+        let params: Vec<Ty> = u.params.iter().map(|p| u.values[*p as usize].ty).collect();
+        self.specs.push((body, params, u.results[0]));
+        Ok(self.specs.len() as u32 - 1)
+    }
+
+    /// The entry `(ctx, args*, out*)` of a function compiled with [`Native::add_callee`].
+    pub fn entry(&mut self, spec: u32) -> Result<usize, String> {
+        let (body, params, ret) = self.specs.get(spec as usize).cloned().ok_or("no such function")?;
+        self.thunk(body, &params, &[ret], false)
+    }
+
+    /// The body of a unit: `(ctx, [out,] params…) -> [result]`, defined in the module.
+    fn body(&mut self, u: &Unit) -> Result<FuncId, String> {
         if u.dialect != Dialect::Num {
             return Err("only fir.num units are compiled".into());
         }
@@ -365,15 +397,22 @@ impl Native {
         let mut fbc = FunctionBuilderContext::new();
         {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-            Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: None, ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
+            Gen { u, b, module: &mut self.module, helpers: &self.helpers, specs: &self.specs, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: None, ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
         }
-        // a function that calls itself gets its own body at its call sites (the runtime's own rule)
-        fogu_core::runtime::jit::inline_self(&mut ctx, body.as_u32())?;
+        // a small function is put where it is called — in itself, and in its callers (the runtime's own rule)
+        fogu_core::runtime::jit::inline_into(&mut ctx, &mut self.bodies, Some(body.as_u32()))?;
         // a branch that can leave a loop leaves through its first target (the runtime's own pass)
         fogu_core::runtime::jit::order_branches(&mut ctx.func);
         self.module.define_function(body, &mut ctx).map_err(|e| format!("{:?}", e))?;
         self.module.clear_context(&mut ctx);
+        Ok(body)
+    }
 
+    /// The entry `(ctx, args*, out*)`: loads the arguments, calls the body, stores the result.
+    fn thunk(&mut self, body: FuncId, params: &[Ty], results: &[Ty], is_loop: bool) -> Result<usize, String> {
+        self.count += 1;
+        let mut ctx = self.module.make_context();
+        let mut fbc = FunctionBuilderContext::new();
         // the entry: (ctx, args*, out*) — loads the arguments, calls the body, stores the result
         let mut tsig = self.module.make_signature();
         for _ in 0..3 {
@@ -407,7 +446,7 @@ impl Native {
             let inst = b.ins().call(fr, &args);
             if !is_loop {
                 let r = b.inst_results(inst)[0];
-                let r = if u.results[0] == Ty::Bool { b.ins().uextend(types::I64, r) } else { r };
+                let r = if results[0] == Ty::Bool { b.ins().uextend(types::I64, r) } else { r };
                 b.ins().store(MemFlagsData::trusted(), r, ps[2], 0);
             }
             b.ins().return_(&[]);
@@ -418,7 +457,7 @@ impl Native {
         self.module.define_function(thunk, &mut ctx).map_err(|e| format!("{:?}", e))?;
         self.module.clear_context(&mut ctx);
         self.module.finalize_definitions().map_err(|e| format!("{:?}", e))?;
-        Ok(Code { addr: self.module.get_finalized_function(thunk) as usize, params, results: u.results.clone(), limit: self.limit.clone() })
+        Ok(self.module.get_finalized_function(thunk) as usize)
     }
 }
 
@@ -444,6 +483,8 @@ struct Gen<'a> {
     b: FunctionBuilder<'a>,
     module: &'a mut JITModule,
     helpers: &'a HashMap<&'static str, FuncId>,
+    /// the functions this unit may call (`Side::Fn::spec`)
+    specs: &'a [(FuncId, Vec<Ty>, Ty)],
     me: FuncId,
     vals: Vec<Option<ir::Value>>,
     blocks: Vec<ir::Block>,
@@ -1275,6 +1316,23 @@ impl Gen<'_> {
                     Num::FCmpGe => Some(self.b.ins().fcmp(FloatCC::GreaterThanOrEqual, x.unwrap(), y.unwrap())),
                     Num::IToF => Some(self.b.ins().fcvt_from_sint(types::F64, x.unwrap())),
                     Num::BNot => Some(self.b.ins().icmp_imm_u(IntCC::Equal, x.unwrap(), 0)),
+                    // another function of the program: a direct call of its code; its error is this unit's
+                    Num::CallFn => {
+                        let w = u.wide(op).to_vec();
+                        let Some(Side::Fn { spec, .. }) = u.side_of(w[0]) else { return Err("call.fn without its function".into()) };
+                        let Some((callee, _, _)) = self.specs.get(*spec as usize) else { return Err("call.fn of a function that was not compiled".into()) };
+                        let mut args = vec![self.ctx_ptr.unwrap()];
+                        args.extend(w[1..].iter().map(|v| self.v(*v)));
+                        let fr = self.module.declare_func_in_func(*callee, self.b.func);
+                        let inst = self.b.ins().call(fr, &args);
+                        let r = self.b.inst_results(inst)[0];
+                        if self.rt.is_some() {
+                            self.check_helper(line, oi);
+                        } else {
+                            self.check_callee(line);
+                        }
+                        Some(r)
+                    }
                     Num::CallSelf => {
                         let mut args = vec![self.ctx_ptr.unwrap()];
                         args.extend(u.wide(op).iter().map(|v| self.v(*v)));

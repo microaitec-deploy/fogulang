@@ -68,7 +68,7 @@ pub fn of(u: &Unit, op: &Op) -> Vec<Effect> {
             Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr | Num::IAbs | Num::FToI | Num::IRange | Num::IConv => vec![fail],
             Num::CallTyped => vec![e(Read, Resource::Unknown), e(Write, Resource::Unknown), e(Io, Resource::Unknown), fail],
             Num::FRandom => vec![e(Write, Resource::Unknown)],
-            Num::CallSelf => CALL.to_vec(),
+            Num::CallSelf | Num::CallFn => CALL.to_vec(),
             Num::ListLen => vec![e(Read, Resource::Unknown)],
             Num::ListGetI | Num::ListGetF | Num::ListGetB => vec![e(Read, Resource::Unknown), fail],
             Num::SnapGetI | Num::SnapGetF | Num::SnapGetB | Num::SnapGetS | Num::SnapPkGetI | Num::SnapPkGetF | Num::SnapPkGetB => vec![fail],

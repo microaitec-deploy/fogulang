@@ -11,12 +11,43 @@ use crate::num::{self, Facts};
 use crate::passes;
 use fogu_core::runtime::value::{FnValue, Value};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+/// What this thread has compiled: the generator, and the functions that
+/// other units call.
+struct Session {
+    limit_addr: usize,
+    /// the runtime's count of redefined global bindings when this was made: a
+    /// function is known by the binding that held it, so a redefinition
+    /// forgets everything here — as the runtime's JIT forgets its own code
+    epoch: u64,
+    native: Native,
+    /// a function compiled for these argument types: the name of its code for
+    /// its callers and the type of its result (`None`: not one compiled code calls)
+    fns: HashMap<(usize, Vec<Ty>), Option<(u32, Ty)>>,
+    /// the functions being compiled now, outermost first (a cycle of calls is not taken)
+    building: Vec<(usize, Vec<Ty>)>,
+    /// the functions `fns` is keyed by, kept alive: the address of a body is never another function's
+    keep: Vec<Rc<FnValue>>,
+}
+
 thread_local! {
-    /// One generator per interpreter thread (and per stack-limit address).
-    static NATIVE: RefCell<Option<(usize, Native)>> = const { RefCell::new(None) };
+    /// One session per interpreter thread (and per stack-limit address).
+    static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with this thread's session (a new one after a redefinition).
+fn with_session<T>(limit_addr: usize, line_offset: i32, f: impl FnOnce(&mut Session) -> Option<T>) -> Option<T> {
+    let epoch = fogu_core::runtime::environment::redefine_epoch();
+    let mut s = SESSION.with(|s| s.borrow_mut().take());
+    if !matches!(&s, Some(x) if x.limit_addr == limit_addr && x.epoch == epoch) {
+        s = Some(Session { limit_addr, epoch, native: Native::for_runtime(limit_addr, line_offset).ok()?, fns: HashMap::new(), building: Vec::new(), keep: Vec::new() });
+    }
+    let mut sess = s?;
+    let r = f(&mut sess);
+    SESSION.with(|s| *s.borrow_mut() = Some(sess));
+    r
 }
 
 /// Why FIR did not take a unit, on stderr when `FOGU_FIR_DEBUG` is set (the
@@ -54,10 +85,25 @@ fn shadowed(env: &Rc<RefCell<fogu_core::runtime::environment::Environment>>) -> 
 /// calls FIR has a form for — resolved as the runtime's JIT resolves a callee:
 /// through a binding that cannot change (`stable`, not mutable), a native by
 /// what it is, a member of a module through the module's exports.
-fn natives_of(u: &crate::ir::Unit, env: &Rc<RefCell<fogu_core::runtime::environment::Environment>>) -> Vec<(String, num::Known)> {
+fn natives_of(u: &crate::ir::Unit, env: &Rc<RefCell<fogu_core::runtime::environment::Environment>>, me: Option<&Rc<FnValue>>, callees: &mut Vec<Rc<FnValue>>) -> Vec<(String, num::Known)> {
     use crate::ir::{Core, Kind, Origin};
     use fogu_core::runtime::jit::math_name;
-    let native = |v: &Value, via_module: bool| -> Option<num::Known> {
+    let mut native = |v: &Value, via_module: bool| -> Option<num::Known> {
+        // another function of the program (the unit's own is a call of itself:
+        // `Facts::self_stable`); not one that takes any number of arguments
+        if let Value::Fn(g) = v {
+            if me.is_some_and(|m| Rc::ptr_eq(m, g)) || g.params.iter().any(|p| p.starts_with("...")) {
+                return None;
+            }
+            let i = match callees.iter().position(|c| Rc::ptr_eq(c, g)) {
+                Some(i) => i,
+                None => {
+                    callees.push(Rc::clone(g));
+                    callees.len() - 1
+                }
+            };
+            return Some(num::Known::Fn(i as u32));
+        }
         let Value::NativeFn(nf) = v else { return None };
         if let Some(n) = math_name(nf.func as usize) {
             return Some(num::Known::Math(n));
@@ -153,6 +199,7 @@ pub fn may_leave(kind: crate::ir::Kind) -> bool {
                 | Num::IRange
                 | Num::IConv
                 | Num::CallTyped
+                | Num::CallFn
                 | Num::ListGetI
                 | Num::ListGetF
                 | Num::ListGetB
@@ -176,7 +223,7 @@ pub fn may_leave(kind: crate::ir::Kind) -> bool {
 /// Something an iteration does that redoing it would do again.
 fn visible(kind: crate::ir::Kind) -> bool {
     use crate::ir::{Kind, Num};
-    matches!(kind, Kind::Num(Num::CallNative | Num::CallTyped | Num::FRandom | Num::ListPushChkI | Num::ListPushChkF | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV))
+    matches!(kind, Kind::Num(Num::CallNative | Num::CallTyped | Num::CallFn | Num::FRandom | Num::ListPushChkI | Num::ListPushChkF | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV))
 }
 
 /// Can an op that restarts the iteration run after a visible effect of the
@@ -202,6 +249,11 @@ fn leaves_after_effect(u: &crate::ir::Unit, header: u32) -> bool {
             for oi in blk.first..blk.end {
                 let k = u.ops[oi as usize].kind();
                 if state && may_leave(k) && !u.stops(oi) {
+                    return true;
+                }
+                // a call does what it does before it fails: without a frame state
+                // (in a loop's condition) its failure would restart, and do it again
+                if matches!(k, crate::ir::Kind::Num(crate::ir::Num::CallFn | crate::ir::Num::CallTyped)) && !u.stops(oi) {
                     return true;
                 }
                 state |= visible(k);
@@ -299,36 +351,73 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
         crate::verify::group(&group).ok()?;
     }
     let group = passes::optimize(&group, check).ok()?;
-    let natives = natives_of(&group.units[0], a.env);
-    let unit = why("loop", num::specialize(&group, 0, &Facts { params, self_stable: false, ranges, elems, packed, natives }, check))?;
-    let t = unit.terminator(0);
-    if t.kind() != crate::ir::Kind::Cf(crate::ir::Cf::Br) {
-        return why("loop", Err("a loop that does not start with its header"));
-    }
-    // an op that restarts hands the iteration back to the interpreter, which redoes
-    // it: nothing the iteration did before may be visible (a `print`, a `push`)
-    if leaves_after_effect(&unit, unit.op_succs(t)[0].block) {
-        return why("loop", Err("an op that restarts the iteration after a visible effect of it"));
-    }
-    let out_index: Vec<u32> = unit.live_out.iter().map(|n| names.iter().position(|s| s == unit.name_of(*n)).map(|i| i as u32)).collect::<Option<_>>()?;
-    let assigned: Vec<bool> = (0..names.len() as u32).map(|i| out_index.contains(&i)).collect();
-    NATIVE.with(|n| {
-        let mut n = n.borrow_mut();
-        if !matches!(&*n, Some((at, _)) if *at == a.limit_addr) {
-            *n = Some((a.limit_addr, Native::for_runtime(a.limit_addr, a.line_offset).ok()?));
+    let mut callees = Vec::new();
+    let natives = natives_of(&group.units[0], a.env, None, &mut callees);
+    let facts = Facts { params, self_stable: false, ranges, elems, packed, natives };
+    with_session(a.limit_addr, a.line_offset, |sess| {
+        // (the functions the loop calls are compiled first, for the types it calls them with)
+        let unit = why("loop", num::specialize_with(&group, 0, &facts, check, &mut |f, tys| function(sess, &callees[f as usize], tys)))?;
+        let t = unit.terminator(0);
+        if t.kind() != crate::ir::Kind::Cf(crate::ir::Cf::Br) {
+            return why("loop", Err("a loop that does not start with its header"));
         }
-        let addr = n.as_mut()?.1.compile_runtime_loop(&unit, &out_index, counter, a.resume_offset, a.deopt_offset).map_err(|e| why::<(), _>("loop", Err(e))).ok()?;
+        // an op that restarts hands the iteration back to the interpreter, which redoes
+        // it: nothing the iteration did before may be visible (a `print`, a `push`)
+        if leaves_after_effect(&unit, unit.op_succs(t)[0].block) {
+            return why("loop", Err("an op that restarts the iteration after a visible effect of it"));
+        }
+        let out_index: Vec<u32> = unit.live_out.iter().map(|n| names.iter().position(|s| s == unit.name_of(*n)).map(|i| i as u32)).collect::<Option<_>>()?;
+        let assigned: Vec<bool> = (0..names.len() as u32).map(|i| out_index.contains(&i)).collect();
+        let addr = sess.native.compile_runtime_loop(&unit, &out_index, counter, a.resume_offset, a.deopt_offset).map_err(|e| why::<(), _>("loop", Err(e))).ok()?;
         Some((addr, assigned))
     })
 }
 
-/// A hot function called with numbers.
+/// A hot function called with numbers: its code for these argument types, and its entry.
 fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> Option<(usize, u8)> {
+    let Some(tys) = tys.iter().map(|t| ty_of(*t)).collect::<Option<Vec<Ty>>>() else {
+        return why(&f.name, Err("an argument that is not a number or a bool"));
+    };
+    with_session(limit_addr, line_offset, |sess| {
+        let (spec, ret) = function(sess, f, &tys)?;
+        let addr = sess.native.entry(spec).ok()?;
+        let ret = match ret {
+            Ty::Int => 1,
+            Ty::Float => 2,
+            _ => 3,
+        };
+        Some((addr, ret))
+    })
+}
+
+/// A function of the program compiled for these argument types — asked for by
+/// the runtime, or by a unit that calls it. Compiled once; a function that
+/// (directly or not) calls back one that is being compiled is not taken.
+fn function(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
+    let key = (Rc::as_ptr(&f.body) as usize, tys.to_vec());
+    if let Some(known) = sess.fns.get(&key) {
+        return *known;
+    }
+    if sess.building.contains(&key) {
+        return why(&f.name, Err("a cycle of calls between functions"));
+    }
+    sess.building.push(key.clone());
+    let got = build(sess, f, tys);
+    sess.building.pop();
+    sess.fns.insert(key, got);
+    sess.keep.push(Rc::clone(f));
+    got
+}
+
+fn build(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
+    if f.params.len() != tys.len() {
+        return why(&f.name, Err("a call with another number of arguments"));
+    }
     let Some(env) = f.closure.as_ref() else {
         return why(&f.name, Err("a function without an environment"));
     };
     // a call of the function through its own name is a call of itself only
-    // while that binding holds it (the JIT forgets everything when it changes)
+    // while that binding holds it (a redefinition forgets everything compiled)
     let self_stable = matches!(env.borrow().get(&f.name), Some(Value::Fn(g)) if Rc::ptr_eq(&g, f));
     let file = f.module.as_deref().unwrap_or("<fn>").to_string();
     // (the natives a unit calls by name must be the natives: a program that
@@ -340,23 +429,14 @@ fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> 
         crate::verify::group(&group).ok()?;
     }
     let group = passes::optimize(&group, check).ok()?;
-    let Some(params) = tys.iter().map(|t| ty_of(*t)).collect::<Option<Vec<Ty>>>() else {
-        return why(&f.name, Err("an argument that is not a number or a bool"));
-    };
-    let natives = natives_of(&group.units[0], env);
-    let unit = why(&f.name, num::specialize(&group, 0, &Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives }, check))?;
+    let mut callees = Vec::new();
+    let natives = natives_of(&group.units[0], env, Some(f), &mut callees);
+    let facts = Facts { params: tys.to_vec(), self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives };
+    let unit = why(&f.name, num::specialize_with(&group, 0, &facts, check, &mut |g, tys| function(sess, &callees[g as usize], tys)))?;
     let ret = match unit.results.first()? {
-        Ty::Int => 1,
-        Ty::Float => 2,
-        Ty::Bool => 3,
+        t @ (Ty::Int | Ty::Float | Ty::Bool) => *t,
         other => return why(&f.name, Err(format!("a function whose result is a {}", other.name()))),
     };
-    NATIVE.with(|n| {
-        let mut n = n.borrow_mut();
-        if !matches!(&*n, Some((at, _)) if *at == limit_addr) {
-            *n = Some((limit_addr, Native::for_runtime(limit_addr, line_offset).ok()?));
-        }
-        let code = n.as_mut()?.1.compile(&unit).ok()?;
-        Some((code.addr, ret))
-    })
+    let spec = why(&f.name, sess.native.add_callee(&unit))?;
+    Some((spec, ret))
 }

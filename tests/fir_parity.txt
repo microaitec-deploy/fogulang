@@ -1,44 +1,26 @@
 # What this JIT still compiles from the AST when FIR is asked first (tests/spec.rs,
 # `check_parity`). Written by `FOGU_FIR_PARITY=bless cargo test --release --test spec`.
-# total: 48 functions, 21 loops
+# total: 18 functions, 11 loops
 #
 # by reason (count, kind, reason, a program that has it):
-#   42  fn    never offered to FIR (a deadline, a callee compiled with its caller)  [error_math_floor_nan.fg]
-#    8  loop  unsupported: a result whose type is not known  [fir_bits.fg]
+#   10  fn    unsupported: a result whose type is not known  [fir_calls.fg]
+#    7  fn    never offered to FIR (a deadline, a callee compiled with its caller)  [fir_match.fg]
 #    7  loop  never offered to FIR (a deadline, a callee compiled with its caller)  [task_isolation.fg]
-#    6  fn    unsupported: a result whose type is not known  [functions.fg]
 #    3  loop  unsupported: the method 'push' of something that is not a slot that has it  [jit_list_push.fg]
-#    1  loop  unsupported: 'f', read from the environment, is not a function FIR knows  [error_math_floor_nan.fg]
-#    1  loop  unsupported: 'near', read from the environment, is not a function FIR knows  [jit_inline.fg]
-#    1  loop  unsupported: 'q3', read from the environment, is not a function FIR knows  [jit_div_const.fg]
+#    1  fn    unsupported: a call of a function compiled code cannot call with these arguments  [fir_calls.fg]
+#    1  loop  an op that restarts the iteration after a visible effect of it  [fir_match.fg]
 #
 # program  functions  loops   (then, as comments, each unit's reason)
-error_math_floor_nan.fg 1 1
-#     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x loop: unsupported: 'f', read from the environment, is not a function FIR knows
-fir_bits.fg 1 1
-#     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x loop: unsupported: a result whose type is not known
-fir_coalesce.fg 1 1
-#     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x loop: unsupported: a result whose type is not known
-fir_match.fg 2 2
-#     2 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     2 x loop: unsupported: a result whose type is not known
-functions.fg 2 0
-#     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x fn: unsupported: a result whose type is not known
-int_of_nan.fg 1 1
-#     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x loop: unsupported: a result whose type is not known
-jit_div_const.fg 20 1
-#     20 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x loop: unsupported: 'q3', read from the environment, is not a function FIR knows
-jit_inline.fg 9 2
-#     7 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
+fir_calls.fg 3 0
+#     1 x fn: unsupported: a call of a function compiled code cannot call with these arguments
 #     2 x fn: unsupported: a result whose type is not known
-#     1 x loop: unsupported: 'near', read from the environment, is not a function FIR knows
-#     1 x loop: unsupported: a result whose type is not known
+fir_match.fg 1 1
+#     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
+#     1 x loop: an op that restarts the iteration after a visible effect of it
+functions.fg 2 0
+#     2 x fn: unsupported: a result whose type is not known
+jit_inline.fg 2 0
+#     2 x fn: unsupported: a result whose type is not known
 jit_list_push.fg 0 1
 #     1 x loop: unsupported: the method 'push' of something that is not a slot that has it
 jit_push_values.fg 0 2
@@ -46,15 +28,10 @@ jit_push_values.fg 0 2
 jit_ranges.fg 1 0
 #     1 x fn: unsupported: a result whose type is not known
 resolver_ok.fg 2 0
+#     2 x fn: unsupported: a result whose type is not known
+sync_worker_fn.fg 2 0
 #     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
 #     1 x fn: unsupported: a result whose type is not known
-sized_types_range.fg 1 1
-#     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x loop: unsupported: a result whose type is not known
-sync_worker_fn.fg 2 1
-#     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x fn: unsupported: a result whose type is not known
-#     1 x loop: unsupported: a result whose type is not known
 task_isolation.fg 0 1
 #     1 x loop: never offered to FIR (a deadline, a callee compiled with its caller)
 vm.fg 2 1

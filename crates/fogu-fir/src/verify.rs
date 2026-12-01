@@ -212,6 +212,20 @@ impl V<'_> {
         if u.results.iter().any(|t| matches!(t, Ty::List | Ty::Map | Ty::Str | Ty::Val)) {
             return self.err("object.identity", None, "a unit that hands a list, a map or a text back".into());
         }
+        // a call of another function: the arguments its code was compiled for, its result
+        for (oi, op) in u.ops.iter().enumerate() {
+            if op.kind() != Kind::Num(Num::CallFn) {
+                continue;
+            }
+            let w = u.wide(op);
+            let Some(Side::Fn { params, ret, .. }) = u.side_of(w[0]) else {
+                return self.err("call.signature", Some(oi as OpId), "a call of a function the unit does not describe".into());
+            };
+            let args_ok = w.len() - 1 == params.len() && w[1..].iter().zip(params).all(|(v, p)| u.values.get(*v as usize).is_some_and(|i| i.ty == *p));
+            if !args_ok || u.values[u.result(op, 0) as usize].ty != *ret {
+                return self.err("call.signature", Some(oi as OpId), format!("'{}' is not called with the types it was compiled for", u.name_of(w[0])));
+            }
+        }
         // a literal makes one object: it has one taker, in the block that makes it
         if let Err(e) = crate::num::linear(u) {
             return self.err("value.linear", None, e);

@@ -97,6 +97,21 @@ pub enum Known {
     /// a native with a typed entry (`runtime::value::TypedNative`): the name
     /// it is called by, and the entry
     Typed { key: String, entry: usize, params: Vec<Ty>, ret: Ty, fallible: bool },
+    /// another function of the program: the requester's number for it (see [`Resolve`])
+    Fn(u32),
+}
+
+/// The requester compiles a function the unit calls: given the function
+/// ([`Known::Fn`]) and the types of the arguments, the name of its code for
+/// the code generator and the type of its result — or `None` when that
+/// function is not one compiled code can call (then the unit is not taken).
+pub type Resolve<'a> = dyn FnMut(u32, &[Ty]) -> Option<(u32, Ty)> + 'a;
+
+/// The code and result of a call of a function of the program with arguments
+/// of these types, when they are all numbers or bools.
+fn fn_call(resolve: &std::cell::RefCell<&mut Resolve>, f: u32, a: &[L]) -> Option<(u32, Ty)> {
+    let tys: Vec<Ty> = a.iter().map(|x| matches!(x, L::Int | L::Float | L::Bool).then(|| x.ty()).flatten()).collect::<Option<_>>()?;
+    (resolve.borrow_mut())(f, &tys)
 }
 
 /// What an annotation of the unit asks of a value of this type, as the
@@ -194,14 +209,15 @@ fn compare(a: L, b: L, eq: bool) -> L {
     }
 }
 
-struct Infer<'a> {
+struct Infer<'a, 'r> {
     u: &'a Unit,
     facts: &'a Facts,
+    resolve: &'a std::cell::RefCell<&'r mut Resolve<'r>>,
     lat: Vec<L>,
     ret: Vec<L>,
 }
 
-impl Infer<'_> {
+impl Infer<'_, '_> {
     /// Is the op a call of this very function through its module binding?
     fn self_call(&self, op: &Op) -> bool {
         if op.kind() != Kind::Core(Core::Call) || !self.facts.self_stable || self.u.kind != UnitKind::Function {
@@ -333,7 +349,12 @@ impl Infer<'_> {
                             Core::Call | Core::CallMethod if known_call(u, self.facts, op).is_some() => {
                                 let (k, args) = known_call(u, self.facts, op).unwrap();
                                 let tys: Vec<L> = args.iter().map(|v| l(*v)).collect();
-                                vec![known_ty(&k, &tys)]
+                                vec![match k {
+                                    // another function: what its code gives for these types
+                                    Known::Fn(_) if tys.contains(&L::Bot) => L::Bot,
+                                    Known::Fn(f) => fn_call(self.resolve, f, &tys).map_or(L::Top, |(_, ret)| L::of(ret)),
+                                    k => known_ty(&k, &tys),
+                                }]
                             }
                             Core::Call if self.self_call(op) => vec![self.ret.first().copied().unwrap_or(L::Top)],
                             // a read of a list slot: the element type the loop speculates
@@ -423,7 +444,7 @@ impl Infer<'_> {
 /// May an op of this kind fail for good (an overflow, a division by zero)?
 /// Such an op leaves a loop at the op, with its frame state if it has one (§16.5).
 pub fn may_stop(kind: Kind) -> bool {
-    matches!(kind, Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr | Num::IAbs | Num::FToI | Num::IRange | Num::IConv | Num::CallTyped) | Kind::Core(Core::Annot | Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg | Core::Shl | Core::Shr | Core::Call | Core::CallMethod) | Kind::Cf(Cf::NoMatch))
+    matches!(kind, Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr | Num::IAbs | Num::FToI | Num::IRange | Num::IConv | Num::CallTyped | Num::CallFn) | Kind::Core(Core::Annot | Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg | Core::Shl | Core::Shr | Core::Call | Core::CallMethod) | Kind::Cf(Cf::NoMatch))
 }
 
 /// Is this native, of an argument of this type, the argument itself?
@@ -448,6 +469,16 @@ enum Plan {
 
 /// The specialization of unit `idx` of the group for the facts.
 pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported> {
+    convert_with(g, idx, facts, &mut |_, _| None)
+}
+
+/// [`convert`], with the requester compiling the functions the unit calls.
+pub fn convert_with<'r>(g: &Group, idx: usize, facts: &Facts, resolve: &'r mut Resolve<'r>) -> Result<Unit, Unsupported> {
+    let resolve = std::cell::RefCell::new(resolve);
+    convert_in(g, idx, facts, &resolve)
+}
+
+fn convert_in<'r>(g: &Group, idx: usize, facts: &Facts, callee: &std::cell::RefCell<&'r mut Resolve<'r>>) -> Result<Unit, Unsupported> {
     let u = &g.units[idx];
     let no = |what: &str, line: u32| -> Unsupported { Unsupported { construct: what.to_string(), line } };
     if u.dialect != Dialect::Core {
@@ -462,7 +493,7 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
     if facts.params.len() != u.n_params as usize {
         return Err(no("facts that do not match the parameters", 0));
     }
-    let mut inf = Infer { u, facts, lat: vec![L::Bot; u.values.len()], ret: vec![L::Bot; u.results.len()] };
+    let mut inf = Infer { u, facts, resolve: callee, lat: vec![L::Bot; u.values.len()], ret: vec![L::Bot; u.results.len()] };
     for (p, t) in u.params.iter().zip(&facts.params) {
         inf.lat[*p as usize] = L::of(*t);
     }
@@ -491,7 +522,7 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
         let (simpler, _) = crate::passes::dce(&simpler);
         let mut g2 = g.clone();
         g2.units[idx] = simpler;
-        return convert(&g2, idx, facts);
+        return convert_in(&g2, idx, facts, callee);
     }
 
     let mut d = Draft::new(&u.name, u.kind, Dialect::Num, &u.file);
@@ -823,6 +854,25 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                     Core::Call | Core::CallMethod if known_call(u, facts, op).is_some() => {
                         let (k, args) = known_call(u, facts, op).unwrap();
                         let tys: Vec<L> = args.iter().map(|v| l(*v)).collect();
+                        // another function of the program, compiled for these types
+                        if let Known::Fn(f) = k {
+                            let Some((spec, ret)) = fn_call(callee, f, &tys) else {
+                                return Err(no("a call of a function compiled code cannot call with these arguments", line));
+                            };
+                            let key = facts.natives.iter().find(|(_, x)| *x == Known::Fn(f)).map(|(n, _)| n.as_str()).unwrap_or("?");
+                            let params: Vec<Ty> = tys.iter().map(|t| t.ty().unwrap()).collect();
+                            let label = format!("{}({})", key, params.iter().map(|t| t.name()).collect::<Vec<_>>().join(", "));
+                            let n = d.name(&label);
+                            if !d.side.iter().any(|(i, _)| *i == n) {
+                                d.side.push((n, Side::Fn { spec, params, ret }));
+                            }
+                            let mut wide = vec![n];
+                            for a in args {
+                                wide.push(resolve(*a, line)?);
+                            }
+                            out(&mut d, Num::CallFn, NONE, NONE, wide, vec![new_res(0)?]);
+                            continue;
+                        }
                         if known_ty(&k, &tys) == L::Top {
                             return Err(no("a native called with arguments compiled code has no form for", line));
                         }
@@ -1079,7 +1129,12 @@ pub fn linear(u: &Unit) -> Result<(), String> {
 /// The unit an engine compiles: the conversion, then the range facts applied
 /// (`ranges::run`). With `check`, each boundary is verified and the pass checked.
 pub fn specialize(g: &Group, idx: usize, facts: &Facts, check: bool) -> Result<Unit, Unsupported> {
-    let u = convert(g, idx, facts)?;
+    specialize_with(g, idx, facts, check, &mut |_, _| None)
+}
+
+/// [`specialize`], with the requester compiling the functions the unit calls.
+pub fn specialize_with<'r>(g: &Group, idx: usize, facts: &Facts, check: bool, resolve: &'r mut Resolve<'r>) -> Result<Unit, Unsupported> {
+    let u = convert_with(g, idx, facts, resolve)?;
     let (r, maps) = crate::ranges::run(&u);
     if check {
         let bad = |e: crate::verify::VerifyError| Unsupported { construct: format!("a fir.num unit that does not verify: {}", e), line: e.line };
