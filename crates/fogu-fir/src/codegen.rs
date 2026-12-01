@@ -1035,8 +1035,11 @@ impl Gen<'_> {
                             }
                         }
                     }
-                    Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB => {
+                    Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB | Num::SnapPkGetI | Num::SnapPkGetF | Num::SnapPkGetB => {
                         let name = match o {
+                            Num::SnapPkGetI => "fogu_elem_pk_i64",
+                            Num::SnapPkGetF => "fogu_elem_pk_f64",
+                            Num::SnapPkGetB => "fogu_elem_pk_bool",
                             Num::ListGetI => "fogu_list_get_i64",
                             Num::ListGetF => "fogu_list_get_f64",
                             Num::ListGetB => "fogu_list_get_bool",
@@ -1048,7 +1051,15 @@ impl Gen<'_> {
                         let r = self.helper(name, &args).unwrap();
                         self.check_guard()?;
                         // (the helpers give a bool as an int)
-                        Some(if matches!(o, Num::ListGetB | Num::SnapGetB) { self.b.ins().ireduce(types::I8, r) } else { r })
+                        Some(if matches!(o, Num::ListGetB | Num::SnapGetB | Num::SnapPkGetB) { self.b.ins().ireduce(types::I8, r) } else { r })
+                    }
+                    // refused by the list's kind: nothing is pushed, the iteration restarts
+                    Num::ListPushChkI | Num::ListPushChkF => {
+                        let name = if o == Num::ListPushChkI { "fogu_list_push_chk_i64" } else { "fogu_list_push_chk_f64" };
+                        let args = [self.ctx_ptr.unwrap(), x.unwrap(), y.unwrap()];
+                        self.helper(name, &args);
+                        self.check_guard()?;
+                        None
                     }
                     Num::ListPushI => self.helper("fogu_list_push_i64", &[x.unwrap(), y.unwrap()]),
                     Num::ListPushF => self.helper("fogu_list_push_f64", &[x.unwrap(), y.unwrap()]),

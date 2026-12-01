@@ -1,0 +1,119 @@
+// sized lists in compiled loops: read, measured, pushed to and walked in their
+// compact storage; what a kind refuses is the interpreter's to report
+
+// what each kind always holds is pushed as it is
+fn fill(n) {
+    let ints: list<int> = []
+    let floats: list<float> = []
+    let flags: list<bool> = []
+    let halves: list<f32> = []
+    for i in 0..n {
+        ints.push(i * 3)
+        floats.push(i)
+        floats.push(i * 0.25)
+        flags.push(i % 3 == 0)
+        halves.push(i * 0.5)
+    }
+    print("fill", ints.len(), floats.len(), flags.len(), halves.len(), ints[-1], floats[2 * n - 1], flags[3], halves[n - 1])
+}
+fill(300)
+
+// read by index and walked; two names of one list
+fn read(n) {
+    let xs: list<i32> = []
+    let same = xs
+    for i in 0..n { xs.push(i - 50) }
+    let a = 0
+    let b = 0
+    for i in 0..n {
+        a = a + same[i] + xs[-1]
+        b = b + xs.len()
+    }
+    let c = 0
+    for x in same { c = c + x }
+    print("read", a, b, c, same.len())
+}
+read(200)
+
+// a list walked while it grows: the walk is over what it was
+fn grow() {
+    let xs: list<int> = [1, 2, 3, 4]
+    let n = 0
+    for x in xs {
+        xs.push(x * 2)
+        n = n + x
+    }
+    print("grow", n, xs.len(), xs[7])
+}
+grow()
+grow()
+grow()
+
+// a push the kind may refuse is checked: values that fit go in
+fn bytes(n) {
+    let bs: list<u8> = []
+    let total = 0
+    for i in 0..n {
+        bs.push(i % 256)
+        total = total + bs.len()
+    }
+    let sum = 0
+    for b in bs { sum = sum + b }
+    print("bytes", bs.len(), total, sum, bs[255], bs[256])
+}
+bytes(600)
+
+// a walk over one sized list that fills another; floats, bools
+fn copy() {
+    let src: list<float> = []
+    for i in 0..150 { src.push(i * 1.5) }
+    let dst: list<f64> = []
+    let on: list<bool> = []
+    let k = 0
+    for x in src {
+        dst.push(x * 2.0)
+        on.push(x > 100.0)
+        k = k + 1
+    }
+    let t = 0
+    for f in on { if f { t = t + 1 } }
+    print("copy", dst.len(), dst[149], k, t)
+}
+copy()
+
+// an error at an op after pushes: they stay
+fn fails(d) {
+    let xs: list<int> = []
+    let same = xs
+    defer { print("fails", xs.len(), same[same.len() - 1]) }
+    for i in 0..500 {
+        xs.push(i)
+        d = d - 1
+        same.push(1000 / d)
+    }
+}
+fg fn() { fails(30) }()
+Fogu.sleep(20ms)
+
+// an index out of range in the middle of a loop: reported at its line
+fn outside() {
+    let xs: list<i16> = []
+    for i in 0..100 { xs.push(i) }
+    let s = 0
+    defer { print("outside", s) }
+    for i in 0..200 {
+        s = s + xs[i]
+    }
+}
+fg fn() { outside() }()
+Fogu.sleep(20ms)
+
+// a value the kind refuses: nothing is pushed, the interpreter reports it
+fn refused() {
+    let bs: list<u8> = []
+    defer { print("refused", bs.len(), bs[bs.len() - 1]) }
+    for i in 0..1000 {
+        bs.push(i)
+    }
+}
+refused()

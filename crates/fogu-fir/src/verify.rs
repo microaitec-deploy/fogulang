@@ -43,7 +43,7 @@ fn nres_of(kind: Kind) -> Option<u8> {
         Kind::Core(Core::Unpack) => return None,
         Kind::Core(Core::RangeBounds) => 2,
         Kind::Core(Core::GlobalSet | Core::CellSet | Core::DeferPush | Core::DeferPushMethod | Core::IndexSet) => 0,
-        Kind::Num(Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV) => 0,
+        Kind::Num(Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::ListPushChkI | Num::ListPushChkF | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV) => 0,
         _ => 1,
     })
 }
@@ -78,6 +78,8 @@ fn operand_tys(kind: Kind) -> Option<&'static [Ty]> {
             Num::MapSetS => &[Map, Str, Str],
             Num::MapSetV => &[Map, Str, Val],
             Num::ListPushV => &[List, Val],
+            Num::SnapPkGetI | Num::SnapPkGetF | Num::SnapPkGetB | Num::ListPushChkI => &[List, Int],
+            Num::ListPushChkF => &[List, Float],
             Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB | Num::ListPushI => &[List, Int],
             Num::ListPushF => &[List, Float],
             Num::ListPushB => &[List, Bool],

@@ -1396,6 +1396,11 @@ one of the natives a unit calls by name.
 `FOGU_FIR_DEBUG=1` prints on stderr why FIR did not take a unit (the JIT then compiles it,
 or says with `--jit-debug` why it does not either).
 
+A `print` of a list or a map slot is declined. Reading the code showed that the conversion
+would have let it through and the generated code would have printed the slot's address as a
+number; this was **not reproduced** before it was closed — a possible fault found by
+analysis, with a test (`fir_texts.fg`) that pins the refusal.
+
 Not in this step, and still compiled by the JIT: `xs[i] = v`, sized lists, lists of
 texts read by index.
 
@@ -1422,7 +1427,59 @@ places (`let pair = [i, i]; xs.push(pair); ys.push(pair)`, then `xs[3].push(7)` 
 | --- | --- |
 | `fir_literals.fg` | lists and maps of every kind of item, nested, empty; each iteration's objects are its own (changing one changes no other); literals written to a map, a key written again; **one literal stored in two lists** and **one literal stored on every turn of an inner loop** (one object: declined by FIR, same result); a walk over texts that stores literals and meets an int midway; a division by zero after literals were stored |
 
-### 16.8 The stages of the migration
+### 16.8 Sized lists (stage 2, fourth part)
+
+`list<int>`, `list<float>`, `list<bool>`, `list<u8>`, `list<i32>`, `list<f32>` …: a list
+in compact storage (`runtime/array.rs`). The slot holds the address of the list with one
+bit set, and the JIT's helpers tell the two kinds of list apart — so in `fir.num` a sized
+list is **the same `list` slot**, read with `list.get.*`, measured with `list.len`, under
+the same contract 2. Two things differ, and each is one fact given with the unit
+(`Facts::packed`: what may be stored into the list without a check):
+
+| | Ordinary list | Sized list |
+| --- | --- | --- |
+| the element type | speculated (the type of the first element) | the one of the list's kind: not a guess, though the read still checks the index |
+| `xs.push(v)`, `v` what the kind always holds (an int into `list<int>` or `list<float>`, a float into `list<float>`, a bool into `list<bool>`) | `list.push.*` | `list.push.*` |
+| `xs.push(v)`, `v` what the kind may refuse (an int into `list<u8>`, a float into `list<int>`) | — | `list.push.chk.{i,f}`: refused, it pushes **nothing** and the iteration restarts, so the interpreter reports the value. Like every op that restarts, not allowed after a visible effect of the iteration; when it does push, it is one |
+| `xs.push(text)`, a literal, a bool into a list of numbers | `list.push.s` / `.v` | declined: the interpreter's |
+| `for x in xs` | `snap.get.*` over the interpreter's snapshot | `snap.pk.get.*` over the compact snapshot |
+
+**`xs[i] = v` is not part of this migration.** The JIT does not compile an assignment to an
+element (`assignment to a field/index is not supported`): such a loop runs in the
+interpreter with or without FIR, so nothing is lost by FIR declining it too. Compiling it
+would be a new capability (a helper with the interpreter's index rules and the kinds'
+range checks), to be proposed on its own, not a step of removing the AST front.
+
+| Program | What it pins |
+| --- | --- |
+| `fir_sized.fg` | pushes of what each kind holds; reads by index (negative too) through two names; a sized list walked while it grows; checked pushes into `list<u8>` that fit; a walk over one sized list that fills two others; a division by zero after pushes; an index out of range at iteration 100; an int out of the range of `u8` at iteration 256, nothing pushed, reported by the interpreter |
+| `sized_loops.fg`, `sized_storage.fg` | the JIT's own programs for sized lists: every loop the JIT compiled there is now compiled by FIR |
+
+### 16.9 Parity: what is left, as a test
+
+The spec suite's run with FIR (`tests/spec.rs`, the mode `jit+fir`) is made with
+`FOGU_FIR_DEBUG=1 --jit-debug`, and its log is read: every function and loop that the JIT
+compiled **from the AST although FIR was asked first** is counted, per program, with what
+FIR said. `tests/fir_parity.txt` holds those counts.
+
+| Rule | |
+| --- | --- |
+| it may only shrink | a program with more units left to the old JIT than the file lists fails the suite — even though it still gives the right output, because the old path caught it. The failure names the units and FIR's reasons |
+| it is kept exact | a program with fewer fails too, asking for the file to be rewritten (`FOGU_FIR_PARITY=bless cargo test --release --test spec`) and committed: the history of the file is the history of the migration |
+| what it counts | compilations that happened (`compiled in …µs`), not the absence of a refusal |
+| the end | the file lists no program on the day the AST front of `jit.rs` can be removed (stage 6) |
+
+On 2026-12-01, after sized lists: **56 functions and 32 loops** in 30 programs of
+`tests/spec`. By reason: 37 functions and 7 loops never offered to FIR (a callee compiled
+with its caller, a run with a deadline); 25 units whose result type FIR does not know (bit
+operators, `math`, the result of another function); 6 with type annotations; 5 loops that
+read a global (`math`, another function); 3 pushes to something that is not a slot; 3 with
+`??`; 2 with `match`. The file itself carries this table, rewritten at every bless.
+
+The count is of compilations in `tests/spec`, a sample: it says what is left of *this*
+suite, not what share of the language FIR covers.
+
+### 16.10 The stages of the migration
 
 The work for 0.8.8 is done when one understanding of the language feeds the engines: FIR
 takes everything the JIT compiles, and the part of `jit.rs` that walks the AST is removed.
@@ -1431,7 +1488,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | --- | --- | --- |
 | functions of numbers | lowering, facts, code, the hook | done (§16.1) |
 | 1. loops | `while`, `for a..b` over number slots | done (§16.3) |
-| 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5); texts and maps: done (§16.6); list and map literals as values: done (§16.7). To do: `xs[i] = v`, sized lists, lists of texts read by index | in progress |
+| 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5); texts and maps: done (§16.6); list and map literals as values: done (§16.7); sized lists: done (§16.8). Not needed for parity: `xs[i] = v` and lists of texts read by index (the JIT compiles neither) | done |
 | 3. more of the language | `match`, the `math` and typed natives, sized numbers and annotations | to do |
 | 4. calls | between different compiled functions; mutual recursion | to do |
 | 5. deadlines | the checks of a run with a time limit (`fogu:vm`) | to do |
@@ -1440,9 +1497,9 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 **Nothing the JIT supports may disappear silently.** Before stage 6, for every program of
 `tests/spec`, `bench/` and `examples/`, what `--jit-debug` reports as compiled without FIR
 must be compiled with FIR too (by FIR or, until then, by the JIT behind it); the comparison
-is a test, not an impression.
+is a test, not an impression: §16.9.
 
-### 16.9 What it does not do yet
+### 16.11 What it does not do yet
 
 
 - **The rest of the JIT's subset** (§15.4) is still compiled by the JIT from the AST. So the

@@ -1,0 +1,45 @@
+# What this JIT still compiles from the AST when FIR is asked first (tests/spec.rs,
+# `check_parity`). Written by `FOGU_FIR_PARITY=bless cargo test --release --test spec`.
+# total: 56 functions, 32 loops
+#
+# by reason (count, kind, reason, a program that has it):
+#   37  fn    never offered to FIR (a deadline, a callee compiled with its caller)  [error_math_floor_nan.fg]
+#   13  loop  unsupported: a result whose type is not known  [bit_operators.fg]
+#   12  fn    unsupported: a result whose type is not known  [bit_operators.fg]
+#    7  loop  never offered to FIR (a deadline, a callee compiled with its caller)  [task_isolation.fg]
+#    5  fn    unsupported: type annotations  [bit_operators.fg]
+#    5  loop  unsupported: 'global.get' has no fir.num form here  [error_math_floor_nan.fg]
+#    3  loop  unsupported: the method 'push' of something that is not a slot that has it  [jit_list_push.fg]
+#    2  fn    unsupported: operator '??'  [params.fg]
+#    2  loop  unsupported: match  [conditional_expr.fg]
+#    1  loop  unsupported: operator '??'  [jit_map_index.fg]
+#    1  loop  unsupported: type annotations  [r3_historic.fg]
+#
+# program  functions  loops
+bit_operators.fg 2 1
+conditional_expr.fg 0 1
+error_float_int_range.fg 1 0
+error_math_floor_nan.fg 1 1
+error_type_param.fg 1 0
+ffi_direct.fg 1 5
+functions.fg 2 0
+int_of_nan.fg 1 1
+jit_div_const.fg 20 1
+jit_inline.fg 9 2
+jit_list_push.fg 0 1
+jit_map_index.fg 0 1
+jit_push_values.fg 0 2
+jit_ranges.fg 1 1
+math_bits.fg 1 1
+math_more.fg 0 1
+numeric_edges.fg 2 0
+params.fg 2 0
+r3_historic.fg 0 1
+r4_language.fg 0 1
+resolver_ok.fg 2 0
+sized_types.fg 2 2
+sized_types_range.fg 1 1
+sync_worker_fn.fg 2 1
+task_isolation.fg 0 1
+vm.fg 2 1
+vm_timeout_jit.fg 3 5

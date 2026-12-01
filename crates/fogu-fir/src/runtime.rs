@@ -80,6 +80,11 @@ pub fn may_leave(kind: crate::ir::Kind) -> bool {
                 | Num::SnapGetF
                 | Num::SnapGetB
                 | Num::SnapGetS
+                | Num::SnapPkGetI
+                | Num::SnapPkGetF
+                | Num::SnapPkGetB
+                | Num::ListPushChkI
+                | Num::ListPushChkF
                 | Num::MapLen
                 | Num::MapGetI
                 | Num::MapGetF
@@ -91,7 +96,7 @@ pub fn may_leave(kind: crate::ir::Kind) -> bool {
 /// Something an iteration does that redoing it would do again.
 fn visible(kind: crate::ir::Kind) -> bool {
     use crate::ir::{Kind, Num};
-    matches!(kind, Kind::Num(Num::CallNative | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV))
+    matches!(kind, Kind::Num(Num::CallNative | Num::ListPushChkI | Num::ListPushChkF | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV))
 }
 
 /// Can an op that restarts the iteration run after a visible effect of the
@@ -140,8 +145,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     let (rt, counter) = match a.kind {
         LoopKind::While { cond, body } => (RuntimeLoop::While { cond, body }, false),
         LoopKind::For { var, body, .. } => (RuntimeLoop::For { var, body }, true),
-        LoopKind::ForList { var, body, .. } => (RuntimeLoop::ForList { var, body }, true),
-        _ => return why("loop", Err("a walk over a sized list")),
+        LoopKind::ForList { var, body, .. } | LoopKind::ForArray { var, body, .. } => (RuntimeLoop::ForList { var, body }, true),
     };
     let names: Vec<String> = a.slots.iter().map(|s| s.0.clone()).collect();
     let slot_ty = |code: u8| match code {
@@ -155,6 +159,8 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     // the element type the loop speculates for each list slot
     let mut elems: Vec<Option<Ty>> = a.slots.iter().map(|s| a.spec.iter().find(|(n, _)| *n == s.0).and_then(|(_, t)| ty_of(*t))).collect();
     let mut ranges: Vec<Option<(i64, i64)>> = vec![None; params.len()];
+    // the slots that hold a sized list
+    let mut packed: Vec<Option<u8>> = a.slots.iter().map(|s| a.packed.iter().find(|(n, _)| *n == s.0).map(|(_, c)| *c)).collect();
     match a.kind {
         // bounds that are small and not negative: the fact the JIT keys such a loop on (`LoopKey::small`)
         LoopKind::For { lo, hi, .. } => {
@@ -162,9 +168,12 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
             let small = (*lo >= 0 && *hi <= 1 << 31).then_some((0, 1 << 31));
             ranges.extend([small, small]);
             elems.extend([None, None]);
+            packed.extend([None, None]);
         }
         // the snapshot and its length
-        LoopKind::ForList { .. } => {
+        LoopKind::ForList { .. } | LoopKind::ForArray { .. } => {
+            // (a sized list's snapshot is its compact storage: nothing is stored into it)
+            packed.extend([a.elem_packed.then_some(0), None]);
             params.extend([Ty::List, Ty::Int]);
             ranges.extend([None, Some((0, i64::MAX))]);
             // (a walk over texts: each element is a text of the snapshot)
@@ -177,8 +186,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     }
     // what the loop reads from outside and is not a slot: a number that cannot change
     let body = match a.kind {
-        LoopKind::While { body, .. } | LoopKind::For { body, .. } | LoopKind::ForList { body, .. } => *body,
-        _ => return None,
+        LoopKind::While { body, .. } | LoopKind::For { body, .. } | LoopKind::ForList { body, .. } | LoopKind::ForArray { body, .. } => *body,
     };
     let (mut free, _) = crate::scan::free_names(&[], std::slice::from_ref(body));
     if let LoopKind::While { cond, .. } = a.kind {
@@ -211,7 +219,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
         crate::verify::group(&group).ok()?;
     }
     let group = passes::optimize(&group, check).ok()?;
-    let unit = why("loop", num::specialize(&group, 0, &Facts { params, self_stable: false, ranges, elems }, check))?;
+    let unit = why("loop", num::specialize(&group, 0, &Facts { params, self_stable: false, ranges, elems, packed }, check))?;
     let t = unit.terminator(0);
     if t.kind() != crate::ir::Kind::Cf(crate::ir::Cf::Br) {
         return why("loop", Err("a loop that does not start with its header"));
@@ -254,7 +262,7 @@ fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> 
     let Some(params) = tys.iter().map(|t| ty_of(*t)).collect::<Option<Vec<Ty>>>() else {
         return why(&f.name, Err("an argument that is not a number or a bool"));
     };
-    let unit = why(&f.name, num::specialize(&group, 0, &Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new() }, check))?;
+    let unit = why(&f.name, num::specialize(&group, 0, &Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new() }, check))?;
     let ret = match unit.results.first()? {
         Ty::Int => 1,
         Ty::Float => 2,

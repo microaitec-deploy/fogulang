@@ -1,0 +1,6 @@
+division by zero
+fir_sized.fg:92
+index 100 out of bounds (length 100)
+fir_sized.fg:105
+got int out of range (u8 is 0..255)
+fir_sized.fg:116

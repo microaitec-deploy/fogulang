@@ -38,7 +38,10 @@ the JIT, with it (low thresholds, to force compilation), with `--engine=vm` and 
 and compares stdout with
 `<name>.out`; if `<name>.err` exists the program must fail and stderr must
 contain every line. `_name.fg` are helper modules; `*.tmp.*` data files are
-deleted after each test. Every new feature gets a test here, with the expected
+deleted after each test. The run with `FOGU_FIR=1` also checks parity
+(`tests/fir_parity.txt`: what the JIT still compiles from the AST may only
+shrink; rewrite it with `FOGU_FIR_PARITY=bless` when FIR takes more, and use
+`FOGU_FIR_DEBUG=1` to see why FIR left a unit). Every new feature gets a test here, with the expected
 output written by hand (not blessed without review). Network/HTTP/web examples
 (`examples/`) loop forever — run them in the background and test with a client
 on `127.0.0.1`.

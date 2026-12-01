@@ -75,6 +75,9 @@ pub struct Facts {
     pub ranges: Vec<Option<(i64, i64)>>,
     /// the element type speculated for a list parameter (empty: none)
     pub elems: Vec<Option<Ty>>,
+    /// a parameter that holds a sized list (or its snapshot): what compiled
+    /// code may store into it without a check (`TypedArray::store_class`)
+    pub packed: Vec<Option<u8>>,
 }
 
 fn arith(a: L, b: L) -> L {
@@ -418,6 +421,8 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                 d.blocks[bi].ops.push(o);
                 Ok(f)
             };
+            // a parameter that holds a sized list: what may be stored into it unchecked
+            let sized = |v: ValueId| -> Option<u8> { u.params.iter().position(|p| *p == v).and_then(|i| facts.packed.get(i).copied().flatten()) };
             // an operand as a text: itself, or the text of the number it is
             let as_text = |d: &mut Draft, v: ValueId| -> Result<ValueId, Unsupported> {
                 let n = resolve(v, line)?;
@@ -632,10 +637,13 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                             (Core::Index, Ty::Int) => Num::ListGetI,
                             (Core::Index, Ty::Float) => Num::ListGetF,
                             (Core::Index, Ty::Bool) => Num::ListGetB,
+                            (Core::Elem, Ty::Int) if sized(op.a).is_some() => Num::SnapPkGetI,
+                            (Core::Elem, Ty::Float) if sized(op.a).is_some() => Num::SnapPkGetF,
+                            (Core::Elem, Ty::Bool) if sized(op.a).is_some() => Num::SnapPkGetB,
                             (Core::Elem, Ty::Int) => Num::SnapGetI,
                             (Core::Elem, Ty::Float) => Num::SnapGetF,
                             (Core::Elem, Ty::Bool) => Num::SnapGetB,
-                            (Core::Elem, Ty::Str) => Num::SnapGetS,
+                            (Core::Elem, Ty::Str) if sized(op.a).is_none() => Num::SnapGetS,
                             _ => return Err(no("a read of an element that is not a number, a bool or (in a walk) a text", line)),
                         };
                         if l(op.b) != L::Int {
@@ -659,12 +667,21 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                                 out(&mut d, Num::SLen, resolve(recv, line)?, NONE, Vec::new(), vec![new_res(0)?]);
                             }
                             (L::List, "push", [v]) if slot => {
-                                let kind = match l(*v) {
-                                    L::Int => Num::ListPushI,
-                                    L::Float => Num::ListPushF,
-                                    L::Bool => Num::ListPushB,
-                                    L::Str => Num::ListPushS,
-                                    L::Val => Num::ListPushV,
+                                use fogu_core::runtime::array::{STORE_BOOL, STORE_FLOAT, STORE_INT};
+                                let kind = match (sized(recv), l(*v)) {
+                                    // a sized list: what its kind always holds is pushed as it is;
+                                    // what it may refuse, with a check; the rest is the interpreter's
+                                    (Some(STORE_INT), L::Int) | (Some(STORE_FLOAT), L::Int) => Num::ListPushI,
+                                    (Some(STORE_FLOAT), L::Float) => Num::ListPushF,
+                                    (Some(STORE_BOOL), L::Bool) => Num::ListPushB,
+                                    (Some(_), L::Int) => Num::ListPushChkI,
+                                    (Some(_), L::Float) => Num::ListPushChkF,
+                                    (Some(_), _) => return Err(no("a push to a sized list of a value its kind does not hold", line)),
+                                    (None, L::Int) => Num::ListPushI,
+                                    (None, L::Float) => Num::ListPushF,
+                                    (None, L::Bool) => Num::ListPushB,
+                                    (None, L::Str) => Num::ListPushS,
+                                    (None, L::Val) => Num::ListPushV,
                                     _ => return Err(no("a push of something that is not a number, a bool, a text or a literal", line)),
                                 };
                                 out(&mut d, kind, resolve(recv, line)?, resolve(*v, line)?, Vec::new(), Vec::new());

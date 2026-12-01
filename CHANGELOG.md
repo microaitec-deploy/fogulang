@@ -28,6 +28,9 @@ be incompatible changes (spec §75).
   measured with the JIT's own helpers. `FOGU_FIR_DEBUG=1` says why FIR did not take a unit.
   List and map literals pushed or stored in a loop (`xs.push([i, i])`, `m[k] = {…}`) too: a literal makes one
   object, so it is built at the one op that takes it (`value.linear`).
+  Sized lists (`list<int>`, `list<u8>` …) too: read and walked in their compact storage, a push the kind may
+  refuse checked. The spec suite now holds **parity** as a test (`tests/fir_parity.txt`): what the JIT still
+  compiles from the AST when FIR is asked first, per program, may only shrink.
 - The spec suite runs every program a fourth time, with `FOGU_FIR=1`.
 
 ### Fixed

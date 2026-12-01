@@ -214,6 +214,17 @@ opcodes!(Num {
     SnapGetI = "snap.get.i",
     SnapGetF = "snap.get.f",
     SnapGetB = "snap.get.b",
+    // sized lists (`list<int>`, `list<u8>` …): a slot that holds one is read,
+    // measured and pushed to with the ops above (the helpers know which kind of
+    // list they are given). Two things differ: the snapshot a `for` walks is
+    // the compact storage itself, and a push the list's kind may refuse (an int
+    // out of the range of a `u8`, a float into ints) is checked — refused, it
+    // pushes nothing and the iteration restarts
+    SnapPkGetI = "snap.pk.get.i",
+    SnapPkGetF = "snap.pk.get.f",
+    SnapPkGetB = "snap.pk.get.b",
+    ListPushChkI = "list.push.chk.i",
+    ListPushChkF = "list.push.chk.f",
     // texts: expressions, not objects. A text is what its op says (a literal,
     // the text of a number, two texts joined) and exists only where an op
     // consumes it; `snap.get.s` is the one text that is a reference, to an

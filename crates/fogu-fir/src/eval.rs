@@ -124,7 +124,7 @@ impl<'g> Machine<'g> {
                     (Some(c), Some(EV::Clos(gc))) => Rc::ptr_eq(c, gc),
                     _ => false,
                 };
-                let facts = Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new() };
+                let facts = Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new() };
                 let key = (idx, facts.clone());
                 if !self.cache.contains_key(&key) {
                     let nu = match num::specialize(g, idx, &facts, true) {
@@ -403,7 +403,7 @@ impl<'g> Machine<'g> {
                             Num::ListLen | Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB => {
                                 return harness("lists are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)");
                             }
-                            Num::VList | Num::VMap | Num::ListPushV | Num::MapSetV | Num::SnapGetS | Num::SLen | Num::ListPushS | Num::MapLen | Num::MapGetI | Num::MapGetF | Num::MapGetB | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS => {
+                            Num::VList | Num::VMap | Num::ListPushV | Num::MapSetV | Num::SnapPkGetI | Num::SnapPkGetF | Num::SnapPkGetB | Num::ListPushChkI | Num::ListPushChkF | Num::SnapGetS | Num::SLen | Num::ListPushS | Num::MapLen | Num::MapGetI | Num::MapGetF | Num::MapGetB | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS => {
                                 return harness("lists and maps are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)");
                             }
                             // texts: what the interpreter's own `str` and `+` give

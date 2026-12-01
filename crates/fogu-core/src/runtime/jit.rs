@@ -1311,6 +1311,11 @@ pub struct AltLoop<'a> {
     pub spec: &'a [(String, u8)],
     /// `for x in list`: the element type of the snapshot (0: not such a loop)
     pub elem: u8,
+    /// the list slots that hold a sized list, with what compiled code may
+    /// store into each without a check (`TypedArray::store_class`)
+    pub packed: &'a [(String, u8)],
+    /// the snapshot a `for x in list` walks is a sized list's
+    pub elem_packed: bool,
     pub limit_addr: usize,
     /// offsets in the context: the line of an error, the iteration to resume
     /// at, the flag a helper sets when a speculation fails
@@ -4888,8 +4893,7 @@ impl Jit {
             let t0 = Instant::now();
             // the alternative compiler first: a loop of numbers only, without a deadline
             let alt = match ALT_LOOP.get() {
-                // (sized lists keep this JIT's code for now)
-                Some(compile) if deadline.is_none() && key.packed.is_empty() && !key.elem_packed => {
+                Some(compile) if deadline.is_none() => {
                     let code = |t: &Ty| match t {
                         Ty::Int => 1u8,
                         Ty::Float => 2,
@@ -4907,6 +4911,8 @@ impl Jit {
                         slots: &coded,
                         spec: &spec,
                         elem: key.elem.as_ref().map(code).unwrap_or(0),
+                        packed: &key.packed,
+                        elem_packed: key.elem_packed,
                         limit_addr: inner.limit_addr,
                         line_offset: OFF_LINE,
                         resume_offset: OFF_RESUME,
