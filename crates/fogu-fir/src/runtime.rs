@@ -50,6 +50,63 @@ fn shadowed(env: &Rc<RefCell<fogu_core::runtime::environment::Environment>>) -> 
     names
 }
 
+/// What the names a unit reads from the environment are bound to, for the
+/// calls FIR has a form for — resolved as the runtime's JIT resolves a callee:
+/// through a binding that cannot change (`stable`, not mutable), a native by
+/// what it is, a member of a module through the module's exports.
+fn natives_of(u: &crate::ir::Unit, env: &Rc<RefCell<fogu_core::runtime::environment::Environment>>) -> Vec<(String, num::Known)> {
+    use crate::ir::{Core, Kind, Origin};
+    use fogu_core::runtime::jit::math_name;
+    let native = |v: &Value, via_module: bool| -> Option<num::Known> {
+        let Value::NativeFn(nf) = v else { return None };
+        if let Some(n) = math_name(nf.func as usize) {
+            return Some(num::Known::Math(n));
+        }
+        match (via_module, nf.name.as_str(), nf.arity, nf.variadic) {
+            (false, "int", 1, false) => Some(num::Known::ToInt),
+            (false, "float", 1, false) => Some(num::Known::ToFloat),
+            _ => None,
+        }
+    };
+    let mut out: Vec<(String, num::Known)> = Vec::new();
+    for op in &u.ops {
+        if op.kind() != Kind::Core(Core::GlobalGet) {
+            continue;
+        }
+        let name = u.name_of(op.a);
+        let Some(b) = env.borrow().lookup(name) else { continue };
+        if !b.stable || b.mutable {
+            continue;
+        }
+        match &b.value {
+            Value::Module(m) => {
+                // the members the unit calls on it
+                let me = u.result(op, 0);
+                for call in &u.ops {
+                    if call.kind() != Kind::Core(Core::CallMethod) || u.wide(call)[1] != me {
+                        continue;
+                    }
+                    let field = u.name_of(u.wide(call)[0]);
+                    let key = format!("{}.{}", name, field);
+                    if out.iter().any(|(k, _)| *k == key) {
+                        continue;
+                    }
+                    if let Some(k) = m.exports.borrow().get(field).and_then(|v| native(v, true)) {
+                        out.push((key, k));
+                    }
+                }
+            }
+            v => {
+                if let (Some(k), false) = (native(v, false), out.iter().any(|(k, _)| k == name)) {
+                    out.push((name.to_string(), k));
+                }
+            }
+        }
+        let _ = Origin::Result;
+    }
+    out
+}
+
 fn ty_of(code: u8) -> Option<Ty> {
     match code {
         1 => Some(Ty::Int),
@@ -75,6 +132,8 @@ pub fn may_leave(kind: crate::ir::Kind) -> bool {
                 | Num::IPow
                 | Num::IShl
                 | Num::IShr
+                | Num::IAbs
+                | Num::FToI
                 | Num::ListGetI
                 | Num::ListGetF
                 | Num::ListGetB
@@ -98,7 +157,7 @@ pub fn may_leave(kind: crate::ir::Kind) -> bool {
 /// Something an iteration does that redoing it would do again.
 fn visible(kind: crate::ir::Kind) -> bool {
     use crate::ir::{Kind, Num};
-    matches!(kind, Kind::Num(Num::CallNative | Num::ListPushChkI | Num::ListPushChkF | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV))
+    matches!(kind, Kind::Num(Num::CallNative | Num::FRandom | Num::ListPushChkI | Num::ListPushChkF | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV))
 }
 
 /// Can an op that restarts the iteration run after a visible effect of the
@@ -221,7 +280,8 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
         crate::verify::group(&group).ok()?;
     }
     let group = passes::optimize(&group, check).ok()?;
-    let unit = why("loop", num::specialize(&group, 0, &Facts { params, self_stable: false, ranges, elems, packed }, check))?;
+    let natives = natives_of(&group.units[0], a.env);
+    let unit = why("loop", num::specialize(&group, 0, &Facts { params, self_stable: false, ranges, elems, packed, natives }, check))?;
     let t = unit.terminator(0);
     if t.kind() != crate::ir::Kind::Cf(crate::ir::Cf::Br) {
         return why("loop", Err("a loop that does not start with its header"));
@@ -264,7 +324,8 @@ fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> 
     let Some(params) = tys.iter().map(|t| ty_of(*t)).collect::<Option<Vec<Ty>>>() else {
         return why(&f.name, Err("an argument that is not a number or a bool"));
     };
-    let unit = why(&f.name, num::specialize(&group, 0, &Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new() }, check))?;
+    let natives = natives_of(&group.units[0], env);
+    let unit = why(&f.name, num::specialize(&group, 0, &Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives }, check))?;
     let ret = match unit.results.first()? {
         Ty::Int => 1,
         Ty::Float => 2,

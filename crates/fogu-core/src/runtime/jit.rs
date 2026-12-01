@@ -261,6 +261,53 @@ extern "C" fn m_random() -> f64 {
     crate::native::math::next_f64()
 }
 
+/// The `fogu:math` function a native is, by the address of its function — as
+/// this JIT recognizes it (`Inner::math_fns`): for a compiler outside this
+/// module (`crates/fogu-fir`). Two functions the linker folded into one
+/// address cannot be told apart, and are not recognized.
+#[doc(hidden)]
+pub fn math_name(func: usize) -> Option<&'static str> {
+    thread_local! {
+        static NAMES: HashMap<usize, &'static str> = {
+            let mut names = HashMap::new();
+            let m = crate::native::math::build();
+            let mut seen = HashSet::new();
+            for &name in JIT_MATH {
+                if let Some(Value::NativeFn(nf)) = m.exports.borrow().get(name) {
+                    if !seen.insert(nf.func as usize) {
+                        names.remove(&(nf.func as usize));
+                        continue;
+                    }
+                    names.insert(nf.func as usize, name);
+                }
+            }
+            names
+        };
+    }
+    NAMES.with(|n| n.get(&func).copied())
+}
+
+/// The address of the float function behind `math.<name>` called with `n`
+/// floats (`n` 1 or 2), when it is one of those this JIT calls directly.
+#[doc(hidden)]
+pub fn math_addr(name: &str, n: usize) -> Option<usize> {
+    match n {
+        1 => math_unary(name, 1).map(|f| f as usize),
+        2 => math_binary(name).map(|f| f as usize),
+        _ => None,
+    }
+}
+
+/// `math.round` of a float (halves away from zero) and `math.random`.
+#[doc(hidden)]
+pub fn math_round_addr() -> usize {
+    m_round as extern "C" fn(f64) -> f64 as usize
+}
+#[doc(hidden)]
+pub fn math_random_addr() -> usize {
+    m_random as extern "C" fn() -> f64 as usize
+}
+
 /// The one-float math function `name` called with `n` arguments.
 fn math_unary(name: &str, n: usize) -> Option<extern "C" fn(f64) -> f64> {
     Some(match name {

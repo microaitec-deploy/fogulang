@@ -124,7 +124,7 @@ impl<'g> Machine<'g> {
                     (Some(c), Some(EV::Clos(gc))) => Rc::ptr_eq(c, gc),
                     _ => false,
                 };
-                let facts = Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new() };
+                let facts = Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() };
                 let key = (idx, facts.clone());
                 if !self.cache.contains_key(&key) {
                     let nu = match num::specialize(g, idx, &facts, true) {
@@ -442,6 +442,9 @@ impl<'g> Machine<'g> {
                                 EV::V(Value::Int(n)) => EV::V(Value::Float(n as f64)),
                                 _ => return harness("i.to_f of something that is not an int"),
                             },
+                            Num::FSqrt | Num::FAbs | Num::FFloor | Num::FCeil | Num::FTrunc | Num::FRound | Num::FToI | Num::BToI | Num::IAbs | Num::IMin | Num::IMax | Num::FCall1 | Num::FCall2 | Num::FRandom => {
+                                return harness("natives resolved by the runtime are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)");
+                            }
                             Num::IAnd => bin(vals, B::BitAnd)?,
                             Num::IOr => bin(vals, B::BitOr)?,
                             Num::IXor => bin(vals, B::BitXor)?,

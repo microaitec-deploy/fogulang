@@ -205,6 +205,26 @@ opcodes!(Num {
     BCmpNe = "b.cmp.ne",
     IToF = "i.to_f",
     BNot = "b.not",
+    // what the natives the requester resolved are, for numbers (`math`, `int`,
+    // `float`): the same instructions and functions the runtime's JIT uses
+    FSqrt = "f.sqrt",
+    FAbs = "f.abs",
+    FFloor = "f.floor",
+    FCeil = "f.ceil",
+    FTrunc = "f.trunc",
+    FRound = "f.round",
+    // a float as an int (toward zero): NaN or out of the range of an int fails
+    FToI = "f.to_i",
+    BToI = "b.to_i",
+    // the absolute value of the smallest int does not fit: it fails
+    IAbs = "i.abs",
+    IMin = "i.min",
+    IMax = "i.max",
+    // a float function of `math`, by name: one float, two floats
+    FCall1 = "f.call1",
+    FCall2 = "f.call2",
+    // the next number of the runtime's generator: an effect
+    FRandom = "f.random",
     // bits of an int: `&`, `|`, `^`, `~` cannot fail; a shift by a negative count does
     // (64 or more gives 0, or the sign for `>>`: the interpreter's rule, `ops::int_shl`)
     IAnd = "i.and",
@@ -331,8 +351,10 @@ impl Kind {
             },
             Kind::Num(o) => match o {
                 Num::IConst | Num::FConst | Num::BConst | Num::SConst => Imm,
-                Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot | Num::INot | Num::ListLen | Num::SFromI | Num::SFromF | Num::SFromB | Num::SLen | Num::MapLen => Fixed(1),
-                Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV | Num::VList | Num::VMap => Wide(Lead::None),
+                Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot | Num::INot | Num::FSqrt | Num::FAbs | Num::FFloor | Num::FCeil | Num::FTrunc | Num::FRound | Num::FToI | Num::BToI | Num::IAbs | Num::ListLen | Num::SFromI | Num::SFromF | Num::SFromB | Num::SLen | Num::MapLen => Fixed(1),
+                Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV | Num::VList | Num::VMap | Num::FRandom => Wide(Lead::None),
+                Num::FCall1 => NameValue,
+                Num::FCall2 => Wide(Lead::Name),
                 Num::CallSelf => Wide(Lead::None),
                 Num::CallNative => Wide(Lead::Name),
                 _ => Fixed(2),
@@ -524,6 +546,11 @@ impl Unit {
 
     pub fn wide(&self, op: &Op) -> &[u32] {
         &self.operands[op.a as usize..op.a as usize + op.b as usize]
+    }
+
+    /// The wide operands of an op, or nothing when it has none.
+    pub fn wide_or_empty(&self, op: &Op) -> &[u32] {
+        if matches!(op.kind().shape(), Shape::Wide(_)) { self.wide(op) } else { &[NONE; 1][..0] }
     }
 
     /// The values a wide op uses (without its leading name or unit).

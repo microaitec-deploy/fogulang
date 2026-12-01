@@ -1,30 +1,33 @@
 # What this JIT still compiles from the AST when FIR is asked first (tests/spec.rs,
 # `check_parity`). Written by `FOGU_FIR_PARITY=bless cargo test --release --test spec`.
-# total: 57 functions, 31 loops
+# total: 54 functions, 30 loops
 #
 # by reason (count, kind, reason, a program that has it):
 #   41  fn    never offered to FIR (a deadline, a callee compiled with its caller)  [error_math_floor_nan.fg]
-#   15  loop  unsupported: a result whose type is not known  [ffi_direct.fg]
-#   11  fn    unsupported: a result whose type is not known  [error_float_int_range.fg]
+#   14  loop  unsupported: a result whose type is not known  [ffi_direct.fg]
+#    8  fn    unsupported: a result whose type is not known  [ffi_direct.fg]
 #    7  loop  never offered to FIR (a deadline, a callee compiled with its caller)  [task_isolation.fg]
 #    5  fn    unsupported: type annotations  [bit_operators.fg]
-#    5  loop  unsupported: 'global.get' has no fir.num form here  [error_math_floor_nan.fg]
 #    3  loop  unsupported: the method 'push' of something that is not a slot that has it  [jit_list_push.fg]
+#    1  loop  unsupported: 'bsearch', read from the environment, is not a function FIR knows  [ffi_direct.fg]
+#    1  loop  unsupported: 'f', read from the environment, is not a function FIR knows  [error_math_floor_nan.fg]
+#    1  loop  unsupported: 'memset', read from the environment, is not a function FIR knows  [ffi_direct.fg]
+#    1  loop  unsupported: 'near', read from the environment, is not a function FIR knows  [jit_inline.fg]
+#    1  loop  unsupported: 'q3', read from the environment, is not a function FIR knows  [jit_div_const.fg]
 #    1  loop  unsupported: type annotations  [r3_historic.fg]
 #
 # program  functions  loops   (then, as comments, each unit's reason)
 bit_operators.fg 1 0
 #     1 x fn: unsupported: type annotations
-error_float_int_range.fg 1 0
-#     1 x fn: unsupported: a result whose type is not known
 error_math_floor_nan.fg 1 1
 #     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x loop: unsupported: 'global.get' has no fir.num form here
+#     1 x loop: unsupported: 'f', read from the environment, is not a function FIR knows
 error_type_param.fg 1 0
 #     1 x fn: unsupported: type annotations
 ffi_direct.fg 1 5
 #     1 x fn: unsupported: a result whose type is not known
-#     2 x loop: unsupported: 'global.get' has no fir.num form here
+#     1 x loop: unsupported: 'bsearch', read from the environment, is not a function FIR knows
+#     1 x loop: unsupported: 'memset', read from the environment, is not a function FIR knows
 #     3 x loop: unsupported: a result whose type is not known
 fir_bits.fg 1 1
 #     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
@@ -43,11 +46,11 @@ int_of_nan.fg 1 1
 #     1 x loop: unsupported: a result whose type is not known
 jit_div_const.fg 20 1
 #     20 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x loop: unsupported: 'global.get' has no fir.num form here
+#     1 x loop: unsupported: 'q3', read from the environment, is not a function FIR knows
 jit_inline.fg 9 2
 #     7 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
 #     2 x fn: unsupported: a result whose type is not known
-#     1 x loop: unsupported: 'global.get' has no fir.num form here
+#     1 x loop: unsupported: 'near', read from the environment, is not a function FIR knows
 #     1 x loop: unsupported: a result whose type is not known
 jit_list_push.fg 0 1
 #     1 x loop: unsupported: the method 'push' of something that is not a slot that has it
@@ -58,10 +61,6 @@ jit_ranges.fg 1 0
 math_bits.fg 1 1
 #     1 x fn: unsupported: a result whose type is not known
 #     1 x loop: unsupported: a result whose type is not known
-math_more.fg 0 1
-#     1 x loop: unsupported: a result whose type is not known
-numeric_edges.fg 2 0
-#     2 x fn: unsupported: a result whose type is not known
 r3_historic.fg 0 1
 #     1 x loop: unsupported: type annotations
 resolver_ok.fg 2 0

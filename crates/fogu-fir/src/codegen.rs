@@ -861,6 +861,19 @@ impl Gen<'_> {
         }
     }
 
+    /// A call of a function of the runtime by its address (a float function of `math`).
+    fn call_addr(&mut self, addr: usize, nargs: usize, args: &[ir::Value]) -> ir::Value {
+        let mut sig = self.module.make_signature();
+        for _ in 0..nargs {
+            sig.params.push(AbiParam::new(types::F64));
+        }
+        sig.returns.push(AbiParam::new(types::F64));
+        let sr = self.b.import_signature(sig);
+        let f = self.b.ins().iconst(types::I64, addr as i64);
+        let inst = self.b.ins().call_indirect(sr, f, args);
+        self.b.inst_results(inst)[0]
+    }
+
     fn helper(&mut self, name: &'static str, args: &[ir::Value]) -> Option<ir::Value> {
         let fr = self.module.declare_func_in_func(self.helpers[name], self.b.func);
         let inst = self.b.ins().call(fr, args);
@@ -1072,6 +1085,45 @@ impl Gen<'_> {
                         let w = self.b.ins().uextend(types::I64, y.unwrap());
                         self.helper("fogu_list_push_bool", &[x.unwrap(), w])
                     }
+                    Num::FSqrt => Some(self.b.ins().sqrt(x.unwrap())),
+                    Num::FAbs => Some(self.b.ins().fabs(x.unwrap())),
+                    Num::FFloor => Some(self.b.ins().floor(x.unwrap())),
+                    Num::FCeil => Some(self.b.ins().ceil(x.unwrap())),
+                    Num::FTrunc => Some(self.b.ins().trunc(x.unwrap())),
+                    // halves away from zero, as `f64::round` (the instruction rounds to even)
+                    Num::FRound => Some(self.call_addr(fogu_core::runtime::jit::math_round_addr(), 1, &[x.unwrap()])),
+                    // as the runtime's JIT writes it (`Gen::float_to_int`)
+                    Num::FToI => {
+                        let v = x.unwrap();
+                        let lo = self.b.ins().f64const(-9_223_372_036_854_775_808.0);
+                        let hi = self.b.ins().f64const(9_223_372_036_854_775_808.0);
+                        let below = self.b.ins().fcmp(FloatCC::UnorderedOrLessThan, v, lo);
+                        let above = self.b.ins().fcmp(FloatCC::UnorderedOrGreaterThanOrEqual, v, hi);
+                        let bad = self.b.ins().bor(below, above);
+                        self.trap(bad, ops::CODE_FLOAT_INT, line, oi);
+                        Some(self.b.ins().fcvt_to_sint_sat(types::I64, v))
+                    }
+                    Num::BToI => Some(self.b.ins().uextend(types::I64, x.unwrap())),
+                    Num::IAbs => {
+                        let a = x.unwrap();
+                        let is_min = self.b.ins().icmp_imm_s(IntCC::Equal, a, i64::MIN);
+                        self.trap(is_min, ops::CODE_OVERFLOW, line, oi);
+                        Some(self.b.ins().iabs(a))
+                    }
+                    Num::IMin => Some(self.b.ins().smin(x.unwrap(), y.unwrap())),
+                    Num::IMax => Some(self.b.ins().smax(x.unwrap(), y.unwrap())),
+                    Num::FCall1 => {
+                        let Some(addr) = fogu_core::runtime::jit::math_addr(u.name_of(op.a), 1) else { return Err(format!("no math function '{}' of one float", u.name_of(op.a))) };
+                        let a = self.v(op.b);
+                        Some(self.call_addr(addr, 1, &[a]))
+                    }
+                    Num::FCall2 => {
+                        let w = u.wide(op).to_vec();
+                        let Some(addr) = fogu_core::runtime::jit::math_addr(u.name_of(w[0]), 2) else { return Err(format!("no math function '{}' of two floats", u.name_of(w[0]))) };
+                        let (a, b) = (self.v(w[1]), self.v(w[2]));
+                        Some(self.call_addr(addr, 2, &[a, b]))
+                    }
+                    Num::FRandom => Some(self.call_addr(fogu_core::runtime::jit::math_random_addr(), 0, &[])),
                     Num::IAnd => Some(self.b.ins().band(x.unwrap(), y.unwrap())),
                     Num::IOr => Some(self.b.ins().bor(x.unwrap(), y.unwrap())),
                     Num::IXor => Some(self.b.ins().bxor(x.unwrap(), y.unwrap())),

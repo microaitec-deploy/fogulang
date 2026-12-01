@@ -81,11 +81,11 @@ fn hot_units_are_specialized() {
     assert!(err.contains("1 unit runs as fir.num"), "{}", err);
     let (program, ctx) = lower_file("bench/fib.fg");
     let g = lower::lower_function(&program, "fib", &ctx).unwrap();
-    let n = num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: true, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new() }).unwrap();
+    let n = num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: true, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() }).unwrap();
     assert_eq!(n.results, vec![Ty::Int]);
     assert!(n.ops.iter().all(|o| !matches!(o.kind(), Kind::Core(_))), "a fir.core op survived");
     // without a stable binding, or for a float, the call through the global cannot be a self call
-    assert!(num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new() }).is_err());
+    assert!(num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() }).is_err());
     // the fir.core unit is untouched by a conversion, failed or not
     assert_eq!(print::group(&g), print::group(&lower::lower_function(&program, "fib", &ctx).unwrap()));
 }
@@ -103,7 +103,7 @@ fn golden_fir() {
         ("fib.num", Box::new(|| {
             let (p, c) = lower_file("bench/fib.fg");
             let g = passes::optimize(&lower::lower_function(&p, "fib", &c).unwrap(), true).unwrap();
-            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: true, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new() }).unwrap()] })
+            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: true, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() }).unwrap()] })
         })),
         ("loop.core", Box::new(|| {
             let (p, c) = lower_file("bench/loop.fg");
@@ -112,12 +112,12 @@ fn golden_fir() {
         ("loop.num", Box::new(|| {
             let (p, c) = lower_file("bench/loop.fg");
             let g = passes::optimize(&lower::lower_loop(&p, 0, &c).unwrap(), true).unwrap();
-            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new() }).unwrap()] })
+            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() }).unwrap()] })
         })),
         ("mandel.num", Box::new(|| {
             let (p, c) = lower_file("bench/mandel.fg");
             let g = passes::optimize(&lower::lower_loop(&p, 0, &c).unwrap(), true).unwrap();
-            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new() }).unwrap()] })
+            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() }).unwrap()] })
         })),
         ("closure.core", Box::new(|| {
             let (p, c) = lower_file("closure.fg");
@@ -340,7 +340,7 @@ fn range_facts_are_proved() {
     use fogu_fir::ranges;
     let (p, c) = lower_file("bench/loop.fg");
     let g = passes::optimize(&lower::lower_loop(&p, 0, &c).unwrap(), true).unwrap();
-    let before = num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new() }).unwrap();
+    let before = num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() }).unwrap();
     let (after, maps) = ranges::run(&before);
     assert_eq!(rule_of(passes::check_step(&before, &after, &maps, Step::Ranges)), "accepted");
     let count = |u: &Unit, k: Num| u.ops.iter().filter(|o| o.kind() == Kind::Num(k)).count();
@@ -405,7 +405,7 @@ fn runtime_while(src: &str, slots: &[&str]) -> Group {
 /// Identity (§16.5, contract 2): a list in `fir.num` is a slot of the unit, nothing else.
 #[test]
 fn a_list_is_only_ever_a_slot() {
-    let facts = |tys: &[Ty]| Facts { params: tys.to_vec(), self_stable: false, ranges: vec![None; tys.len()], elems: vec![None; tys.len()], packed: Vec::new() };
+    let facts = |tys: &[Ty]| Facts { params: tys.to_vec(), self_stable: false, ranges: vec![None; tys.len()], elems: vec![None; tys.len()], packed: Vec::new(), natives: Vec::new() };
     // a variable that changes list is not a slot any more: not taken
     let g = runtime_while("let k = 0\nwhile k < 9 {\n    k = k + 1\n    cur = ys\n}\n", &["cur", "k", "ys"]);
     let g = passes::optimize(&g, true).unwrap();
@@ -460,7 +460,7 @@ fn frame_states_say_what_an_op_hands_over() {
 
     // the passes keep them, the conversion maps them, and an op proved not to fail loses its own
     let g = passes::optimize(&g, true).unwrap();
-    let facts = Facts { params: vec![Ty::Int; 3], self_stable: false, ranges: vec![None; 3], elems: vec![None; 3], packed: Vec::new() };
+    let facts = Facts { params: vec![Ty::Int; 3], self_stable: false, ranges: vec![None; 3], elems: vec![None; 3], packed: Vec::new(), natives: Vec::new() };
     let n = num::specialize(&g, 0, &facts, true).unwrap();
     assert!(!n.stops(op_at(&n, Kind::Num(Num::IAdd))), "`a + 1` cannot overflow under `a < 100`");
     for kind in [Num::IDiv, Num::IAddOvf] {
@@ -512,7 +512,7 @@ fn a_broken_frame_state_is_rejected() {
     );
     // fir.num: a value of another type for a variable
     let g = passes::optimize(&g, true).unwrap();
-    let facts = Facts { params: vec![Ty::Int; 3], self_stable: false, ranges: vec![None; 3], elems: vec![None; 3], packed: Vec::new() };
+    let facts = Facts { params: vec![Ty::Int; 3], self_stable: false, ranges: vec![None; 3], elems: vec![None; 3], packed: Vec::new(), natives: Vec::new() };
     let n = Group { units: vec![num::specialize(&g, 0, &facts, true).unwrap()] };
     let cond = n.units[0].result(&n.units[0].ops[op_at(&n.units[0], Kind::Num(Num::ICmpLt)) as usize], 0);
     let edit = |d: &mut Draft, f: &dyn Fn(&mut DOp)| {
@@ -547,7 +547,7 @@ fn a_broken_frame_state_is_rejected() {
 /// A text is an expression: it has ops, no storage, and exists where an op consumes it.
 #[test]
 fn a_text_is_an_expression() {
-    let facts = |tys: &[Ty]| Facts { params: tys.to_vec(), self_stable: false, ranges: vec![None; tys.len()], elems: vec![None; tys.len()], packed: Vec::new() };
+    let facts = |tys: &[Ty]| Facts { params: tys.to_vec(), self_stable: false, ranges: vec![None; tys.len()], elems: vec![None; tys.len()], packed: Vec::new(), natives: Vec::new() };
     let src = "let k = 0\nwhile k < 9 {\n    let key = \"k\" + str(k)\n    xs.push(key)\n    m[key + `-${k}`] = k\n    k = k + m.len()\n}\n";
     let g = runtime_while(src, &["k", "m", "xs"]);
     let g = passes::optimize(&g, true).unwrap();
@@ -609,7 +609,7 @@ fn a_text_is_an_expression() {
 /// A literal makes one object: one taker, in the block that makes it (§16.7).
 #[test]
 fn a_literal_is_taken_once() {
-    let facts = |tys: &[Ty]| Facts { params: tys.to_vec(), self_stable: false, ranges: vec![None; tys.len()], elems: vec![None; tys.len()], packed: Vec::new() };
+    let facts = |tys: &[Ty]| Facts { params: tys.to_vec(), self_stable: false, ranges: vec![None; tys.len()], elems: vec![None; tys.len()], packed: Vec::new(), natives: Vec::new() };
     let src = "let k = 0\nwhile k < 9 {\n    xs.push([k, \"a\", [k]])\n    m[\"k\"] = {\"v\": k, \"w\": [1.5]}\n    k = k + 1\n}\n";
     let g = passes::optimize(&runtime_while(src, &["k", "m", "xs"]), true).unwrap();
     let n = Group { units: vec![num::specialize(&g, 0, &facts(&[Ty::Int, Ty::Map, Ty::List]), true).unwrap()] };
@@ -649,7 +649,7 @@ fn a_sized_list_is_pushed_to_by_its_kind() {
     let src = "let k = 0\nwhile k < 9 {\n    xs.push(k)\n    k = k + xs.len() + xs[0]\n}\n";
     let unit = |class: Option<u8>| {
         let g = passes::optimize(&runtime_while(src, &["k", "xs"]), true).unwrap();
-        let facts = Facts { params: vec![Ty::Int, Ty::List], self_stable: false, ranges: vec![None; 2], elems: vec![None, Some(Ty::Int)], packed: vec![None, class] };
+        let facts = Facts { params: vec![Ty::Int, Ty::List], self_stable: false, ranges: vec![None; 2], elems: vec![None, Some(Ty::Int)], packed: vec![None, class], natives: Vec::new() };
         print::group(&Group { units: vec![num::specialize(&g, 0, &facts, true).unwrap()] })
     };
     // an ordinary list, a list<int>, a list<float>: the plain push
@@ -662,7 +662,7 @@ fn a_sized_list_is_pushed_to_by_its_kind() {
     assert!(text.contains("list.push.chk.i") && text.contains("list.len") && text.contains("list.get.i"), "{}", text);
     // a text is never pushed to a sized list by compiled code
     let g = passes::optimize(&runtime_while("let k = 0\nwhile k < 9 {\n    xs.push(\"a\")\n    k = k + 1\n}\n", &["k", "xs"]), true).unwrap();
-    let facts = Facts { params: vec![Ty::Int, Ty::List], self_stable: false, ranges: vec![None; 2], elems: vec![None, Some(Ty::Int)], packed: vec![None, Some(STORE_INT)] };
+    let facts = Facts { params: vec![Ty::Int, Ty::List], self_stable: false, ranges: vec![None; 2], elems: vec![None, Some(Ty::Int)], packed: vec![None, Some(STORE_INT)], natives: Vec::new() };
     let e = num::specialize(&g, 0, &facts, true).unwrap_err().construct;
     assert!(e.contains("a value its kind does not hold"), "{}", e);
 }
@@ -670,7 +670,7 @@ fn a_sized_list_is_pushed_to_by_its_kind() {
 // ---------- more of the language (§16.10) ----------
 
 fn int_facts(n: usize) -> Facts {
-    Facts { params: vec![Ty::Int; n], self_stable: false, ranges: vec![None; n], elems: vec![None; n], packed: Vec::new() }
+    Facts { params: vec![Ty::Int; n], self_stable: false, ranges: vec![None; n], elems: vec![None; n], packed: Vec::new(), natives: Vec::new() }
 }
 
 /// Bits: `& | ^ ~` cannot fail; a shift can (a negative count) and stops with its state.
@@ -718,4 +718,27 @@ fn coalesce_of_a_number_is_the_number() {
     let u = num::specialize(&g, 0, &int_facts(1), true).unwrap();
     let text = print::group(&Group { units: vec![u] });
     assert!(!text.contains("s.const") && !text.contains("b.const"), "{}", text);
+}
+
+/// A name the unit calls is a fact of the requester: with it, `math.floor(x)`
+/// is two ops; without it, the unit is not taken.
+#[test]
+fn a_native_is_known_by_a_fact() {
+    use fogu_fir::num::Known;
+    let src = "let k = 0\nlet s = 0.0\nwhile k < 9 {\n    s = s + math.sqrt(k) + math.sin(s)\n    k = k + math.floor(s) + int(s) + math.abs(k)\n}\n";
+    let g = passes::optimize(&runtime_while(src, &["k", "s"]), true).unwrap();
+    let mut facts = Facts { params: vec![Ty::Int, Ty::Float], self_stable: false, ranges: vec![None; 2], elems: vec![None; 2], packed: Vec::new(), natives: Vec::new() };
+    let e = num::specialize(&g, 0, &facts, true).unwrap_err().construct;
+    assert!(e.contains("whose type is not known") || e.contains("not a function FIR knows"), "{}", e);
+    for (name, k) in [("math.sqrt", Known::Math("sqrt")), ("math.sin", Known::Math("sin")), ("math.floor", Known::Math("floor")), ("math.abs", Known::Math("abs")), ("int", Known::ToInt)] {
+        facts.natives.push((name.to_string(), k));
+    }
+    let u = num::specialize(&g, 0, &facts, true).unwrap();
+    let text = print::group(&Group { units: vec![u.clone()] });
+    for want in ["f.sqrt", "f.call1 @sin", "f.floor", "f.to_i", "i.abs"] {
+        assert!(text.contains(want), "no {} in:\n{}", want, text);
+    }
+    // what may fail stops with the loop's variables; what cannot has no state
+    assert!(u.stops(op_at(&u, Kind::Num(Num::FToI))) && u.stops(op_at(&u, Kind::Num(Num::IAbs))));
+    assert!(!u.stops(op_at(&u, Kind::Num(Num::FSqrt))) && !u.stops(op_at(&u, Kind::Num(Num::FCall1))));
 }

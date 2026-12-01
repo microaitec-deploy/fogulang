@@ -1,0 +1,110 @@
+// `math` and the conversions `int` / `float` in compiled code: the same
+// functions and results as the interpreter's
+import math from "fogu:math"
+
+// one float in, one float out; two floats; mixed with ints
+fn waves(n) {
+    let s = 0.0
+    for i in 0..n {
+        let x = i * 0.01
+        s = s + math.sin(x) * math.cos(x) + math.tan(x / 100.0) + math.atan(x) + math.exp(-x) + math.log(x + 1.0)
+        s = s + math.sqrt(i) + math.cbrt(x) + math.pow(x, 1.5) + math.hypot(i, 3) + math.atan2(x, 2) + math.log(x + 2.0, 3)
+        s = s + math.log2(i + 1) + math.log10(i + 1) + math.fract(x * 7.3) + math.degrees(x) - math.radians(i) + math.lerp(1, x, 0.25)
+    }
+    return s
+}
+print(waves(400))
+
+// rounding: floats become ints, ints stay; halves go away from zero
+fn rounding(n) {
+    let a = 0
+    let b = 0
+    let c = 0
+    let d = 0
+    for i in 0..n {
+        let x = (i - 150) * 0.25
+        a = a + math.floor(x) + math.floor(i)
+        b = b + math.ceil(x) + math.ceil(i)
+        c = c + math.trunc(x) + math.trunc(i)
+        d = d + math.round(x) + math.round(i)
+    }
+    print("rounding", a, b, c, d, math.round(2.5), math.round(-2.5), math.round(0.5))
+}
+rounding(300)
+
+// abs, min, max; int and float of numbers and bools
+fn pieces(n) {
+    let a = 0
+    let b = 0.0
+    let lo = 1000000
+    let hi = -1000000
+    for i in 0..n {
+        let v = (i * 37) % 201 - 100
+        a = a + math.abs(v) + int(v * 0.5) + int(i % 2 == 0) + int(v)
+        b = b + math.abs(v * 0.5) + float(v) + float(0.25)
+        lo = math.min(lo, v)
+        hi = math.max(hi, v + i % 3)
+    }
+    print("pieces", a, b, lo, hi)
+}
+pieces(500)
+
+// a mask and a minimum as a range: an index
+fn bounded(n) {
+    let xs = [3, 1, 4, 1, 5, 9, 2, 6]
+    let s = 0
+    for i in 0..n {
+        s = s + xs[math.min(i, 7)] + xs[math.abs(i % 5 - 2)]
+    }
+    return s
+}
+print(bounded(300))
+
+// random: a number in 0..1 each time, an effect of the iteration
+fn dice(n) {
+    let inside = 0
+    let out = []
+    for i in 0..n {
+        let r = math.random()
+        if r >= 0.0 && r < 1.0 { inside = inside + 1 }
+        out.push(i)
+    }
+    print("dice", inside, out.len())
+}
+dice(400)
+
+// a float that is not a number, or too large, as an int: the interpreter's
+// error at its line, after what the iteration did
+fn too_large(n) {
+    let out = []
+    let x = 1.0
+    let k = 0
+    defer { print("too_large", out.len(), k) }
+    for i in 0..n {
+        out.push(i)
+        x = x * 1000.0
+        k = k + int(x) % 7
+    }
+}
+fg fn() { too_large(100) }()
+Fogu.sleep(20ms)
+fn not_a_number(n) {
+    let s = 0
+    defer { print("not_a_number", s) }
+    for i in 0..n {
+        s = s + math.floor(math.sqrt(40.0 - i))
+    }
+}
+fg fn() { not_a_number(100) }()
+Fogu.sleep(20ms)
+
+// the smallest int has no absolute value
+fn smallest(n) {
+    let v = -9223372036854775807
+    let t = 0
+    defer { print("smallest", t) }
+    for i in 0..n {
+        t = t + math.abs(v + 60 - i) % 10
+    }
+}
+smallest(100)

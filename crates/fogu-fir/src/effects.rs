@@ -64,7 +64,8 @@ pub fn of(u: &Unit, op: &Op) -> Vec<Effect> {
             Core::DeferPush | Core::DeferPushMethod => Vec::new(),
         },
         Kind::Num(o) => match o {
-            Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr => vec![fail],
+            Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr | Num::IAbs | Num::FToI => vec![fail],
+            Num::FRandom => vec![e(Write, Resource::Unknown)],
             Num::CallSelf => CALL.to_vec(),
             Num::ListLen => vec![e(Read, Resource::Unknown)],
             Num::ListGetI | Num::ListGetF | Num::ListGetB => vec![e(Read, Resource::Unknown), fail],

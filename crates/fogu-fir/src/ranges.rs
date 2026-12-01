@@ -85,6 +85,16 @@ fn result(u: &Unit, op: &Op, a: Option<Range>, b: Option<Range>) -> Option<Range
                 _ => Some((-m, m)),
             }
         }
+        Num::BToI => Some((0, 1)),
+        Num::IAbs => a.and_then(|(l, h)| fits(0, (l as i128).abs().max((h as i128).abs()))),
+        Num::IMin => {
+            let ((al, ah), (bl, bh)) = (a?, b?);
+            Some((al.min(bl), ah.min(bh)))
+        }
+        Num::IMax => {
+            let ((al, ah), (bl, bh)) = (a?, b?);
+            Some((al.max(bl), ah.max(bh)))
+        }
         // a length is never negative
         Num::ListLen => Some((0, i64::MAX)),
         // `x & m` with `m` not negative is in `0 ..= m` (whatever `x` is)

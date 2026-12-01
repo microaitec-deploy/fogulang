@@ -1521,7 +1521,36 @@ literals, indexes and block expressions, and a prototype test pins what a loop c
 | a value that may be nil | (a missing key of a map) is a read that restarts: the interpreter evaluates `??` |
 | `fir_coalesce.fg` | ints, floats, bools, map and list reads on the left; a right side that would divide by zero, or join a number with a text, never run; a right side of another type; missing keys; a function called with numbers, with nil and with a text |
 
-Still to do in this stage: `math` and the typed natives, type annotations, sized numbers.
+**`math`, `int`, `float`: natives known by a fact.** `math.sqrt(x)` is, in `fir.core`,
+what the program says: a method call on a name read from the environment
+(`call.method @sqrt(%math, %x)`, `%math = global.get @math`). What that name is bound to is
+not in the unit: it is a **fact the requester gives** (`Facts::natives`: `"math.sqrt"` is
+the `sqrt` of `fogu:math`, `"int"` is the built-in), resolved as the JIT resolves a callee —
+through a binding that cannot change, a native recognized by what it is (the address of its
+function), a member of a module through the module's exports. A program that rebinds the
+name, or passes its own `math`, gives no fact, and the unit is not taken.
+
+| Native | `fir.num` | Fails |
+| --- | --- | --- |
+| `sqrt`, `abs` of a float | `f.sqrt`, `f.abs` | no |
+| `abs` of an int | `i.abs` | the smallest int: overflow |
+| `floor`, `ceil`, `trunc`, `round` of a float | `f.floor` / `f.ceil` / `f.trunc` / `f.round`, then `f.to_i` | NaN, infinity, out of the range of an int |
+| the same of an int; `int` of an int; `float` of a float | nothing: the value itself | no |
+| `int` of a float, of a bool | `f.to_i`, `b.to_i` | as above; no |
+| `float` of an int | `i.to_f` | no |
+| `min`, `max` of two ints | `i.min`, `i.max` | no |
+| `lerp(x, y, t)` | `f.sub`, `f.mul`, `f.add` | no |
+| `sin`, `cos`, `exp`, `log` … (23 functions of one float), `pow`, `atan2`, `hypot`, `log(x, b)` | `f.call1 @name`, `f.call2 @name`: the very function the JIT calls (`jit::math_addr`) | no |
+| `random` | `f.random`: a visible effect (the generator moves) | no |
+
+What may fail stops at the op with its frame state; a call in `fir.core` carries the
+state, and of the ops it becomes only the one that may fail keeps it. `i.abs`, `i.min`,
+`i.max` and `b.to_i` give ranges. `fir_math.fg`: every function against the interpreter's
+result to the last bit of the float; rounding of halves; `min` and `abs` as indexes; a
+float too large and a NaN as an int, and the smallest int in `abs`, each reported at its
+line with what the iteration had done.
+
+Still to do in this stage: the typed natives (`time`, FFI), type annotations, sized numbers.
 
 ### 16.11 The stages of the migration
 
@@ -1533,7 +1562,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | functions of numbers | lowering, facts, code, the hook | done (§16.1) |
 | 1. loops | `while`, `for a..b` over number slots | done (§16.3) |
 | 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5); texts and maps: done (§16.6); list and map literals as values: done (§16.7); sized lists: done (§16.8). Not needed for parity: `xs[i] = v` and lists of texts read by index (the JIT compiles neither) | done |
-| 3. more of the language | bit operators, `match`, `??`: done (§16.10). To do: the `math` and typed natives, annotations, sized numbers | in progress |
+| 3. more of the language | bit operators, `match`, `??`, `math` and `int` / `float`: done (§16.10). To do: the typed natives, annotations, sized numbers | in progress |
 | 4. calls | between different compiled functions; mutual recursion | to do |
 | 5. deadlines | the checks of a run with a time limit (`fogu:vm`) | to do |
 | 6. consolidation | FIR the default; the AST front of `jit.rs` removed; everything validated again | to do |

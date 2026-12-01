@@ -78,6 +78,66 @@ pub struct Facts {
     /// a parameter that holds a sized list (or its snapshot): what compiled
     /// code may store into it without a check (`TypedArray::store_class`)
     pub packed: Vec<Option<u8>>,
+    /// what the names the unit calls are bound to, when the binding cannot
+    /// change: `"int"`, `"math.sqrt"` (a member of a module) …
+    pub natives: Vec<(String, Known)>,
+}
+
+/// A native the requester resolved for a name the unit calls.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Known {
+    /// a function of `fogu:math` the runtime's JIT compiles, by its name there
+    Math(&'static str),
+    /// the built-in `int` and `float`
+    ToInt,
+    ToFloat,
+}
+
+/// The native a call calls and its arguments, when the callee is a name read
+/// from the environment (`global.get`) that the requester resolved.
+pub fn known_call<'u>(u: &'u Unit, facts: &Facts, op: &Op) -> Option<(Known, &'u [ValueId])> {
+    let global = |v: ValueId| -> Option<&'u str> {
+        let i = &u.values[v as usize];
+        if i.origin != Origin::Result {
+            return None;
+        }
+        let p = &u.ops[i.producer as usize];
+        (p.kind() == Kind::Core(Core::GlobalGet)).then(|| u.name_of(p.a))
+    };
+    let (key, args) = match op.kind() {
+        Kind::Core(Core::Call) => {
+            let w = u.wide(op);
+            (global(w[0])?.to_string(), &w[1..])
+        }
+        Kind::Core(Core::CallMethod) => {
+            let w = u.wide(op);
+            (format!("{}.{}", global(w[1])?, u.name_of(w[0])), &w[2..])
+        }
+        _ => return None,
+    };
+    facts.natives.iter().find(|(n, _)| *n == key).map(|(_, k)| (k.clone(), args))
+}
+
+/// The type of what a known native gives for arguments of these types
+/// (`Top`: not a form compiled code has — the interpreter's).
+fn known_ty(k: &Known, a: &[L]) -> L {
+    use fogu_core::runtime::jit::math_addr;
+    if a.contains(&L::Bot) {
+        return L::Bot;
+    }
+    let nums = a.iter().all(|x| x.num());
+    match (k, a) {
+        (Known::ToInt, [L::Int | L::Float | L::Bool]) => L::Int,
+        (Known::ToFloat, [_]) if nums => L::Float,
+        (Known::Math("abs"), [x]) if nums => *x,
+        (Known::Math("floor" | "ceil" | "trunc" | "round"), [_]) if nums => L::Int,
+        (Known::Math("min" | "max"), [L::Int, L::Int]) => L::Int,
+        (Known::Math("random"), []) => L::Float,
+        (Known::Math("sqrt"), [_]) | (Known::Math("lerp"), [_, _, _]) if nums => L::Float,
+        (Known::Math(n), [_]) if nums && math_addr(n, 1).is_some() => L::Float,
+        (Known::Math(n), [_, _]) if nums && math_addr(n, 2).is_some() => L::Float,
+        _ => L::Top,
+    }
 }
 
 fn arith(a: L, b: L) -> L {
@@ -233,6 +293,11 @@ impl Infer<'_> {
                                 (L::Int, L::Int) => vec![L::Int, L::Int],
                                 _ => vec![L::Top, L::Top],
                             },
+                            Core::Call | Core::CallMethod if known_call(u, self.facts, op).is_some() => {
+                                let (k, args) = known_call(u, self.facts, op).unwrap();
+                                let tys: Vec<L> = args.iter().map(|v| l(*v)).collect();
+                                vec![known_ty(&k, &tys)]
+                            }
                             Core::Call if self.self_call(op) => vec![self.ret.first().copied().unwrap_or(L::Top)],
                             // a read of a list slot: the element type the loop speculates
                             Core::Index if l(op.a) == L::Map => vec![match l(op.b) {
@@ -321,7 +386,12 @@ impl Infer<'_> {
 /// May an op of this kind fail for good (an overflow, a division by zero)?
 /// Such an op leaves a loop at the op, with its frame state if it has one (§16.5).
 pub fn may_stop(kind: Kind) -> bool {
-    matches!(kind, Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr) | Kind::Core(Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg | Core::Shl | Core::Shr) | Kind::Cf(Cf::NoMatch))
+    matches!(kind, Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr | Num::IAbs | Num::FToI) | Kind::Core(Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg | Core::Shl | Core::Shr | Core::Call | Core::CallMethod) | Kind::Cf(Cf::NoMatch))
+}
+
+/// Is this native, of an argument of this type, the argument itself?
+fn same_value(k: &Known, a: L) -> bool {
+    matches!((k, a), (Known::ToInt, L::Int) | (Known::ToFloat, L::Float) | (Known::Math("floor" | "ceil" | "trunc" | "round"), L::Int))
 }
 
 enum Plan {
@@ -434,8 +504,12 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                 plan[res[1] as usize] = Plan::Alias(op.b);
             }
             Kind::Core(Core::CallNative) if u.name_of(u.wide(op)[0]) == "print" => plan[res[0] as usize] = Plan::New(d.value(Ty::Nil, Origin::Result)),
+            // a native that gives back what it was given: an int rounded, `int` of an int
+            Kind::Core(Core::Call | Core::CallMethod) if known_call(u, facts, op).is_some_and(|(k, args)| args.len() == 1 && same_value(&k, lat[args[0] as usize])) => {
+                plan[res[0] as usize] = Plan::Alias(known_call(u, facts, op).unwrap().1[0]);
+            }
             // `xs.push(v)`: no value in fir.num
-            Kind::Core(Core::CallMethod) if u.name_of(u.wide(op)[0]) == "push" => {}
+            Kind::Core(Core::CallMethod) if u.name_of(u.wide(op)[0]) == "push" && known_call(u, facts, op).is_none() => {}
             _ => {
                 for r in res {
                     if let Some(t) = lat[r as usize].ty() {
@@ -676,15 +750,72 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                     Core::Truthy if l(op.a) == L::Bool => {}
                     Core::Truthy if l(op.a).num() => out(&mut d, Num::BConst, 1, NONE, Vec::new(), vec![new_res(0)?]),
                     Core::RangeBounds if l(op.a) == L::Int && l(op.b) == L::Int => {}
-                    // the callee of a call of this function: read through a stable binding
-                    Core::GlobalGet if u.name_of(op.a) == u.name && facts.self_stable && u.kind == UnitKind::Function => {
+                    // a name read from the environment is only ever the callee of a call
+                    // FIR knows: this function through its stable binding, a resolved native
+                    Core::GlobalGet => {
                         let mut uses = Vec::new();
                         let only_callee = u.ops.iter().all(|x| {
                             u.uses(x, &mut uses);
-                            !uses.contains(&res[0]) || (inf.self_call(x) && u.wide(x)[0] == res[0] && !u.wide(x)[1..].contains(&res[0]))
+                            let w = u.wide_or_empty(x);
+                            let me = inf.self_call(x) && w[0] == res[0] && !w[1..].contains(&res[0]);
+                            let native = known_call(u, facts, x).is_some() && uses.iter().filter(|v| **v == res[0]).count() == 1;
+                            !uses.contains(&res[0]) || me || native
                         });
                         if !only_callee {
-                            return Err(no("a function used as a value", line));
+                            return Err(no(&format!("'{}', read from the environment, is not a function FIR knows", u.name_of(op.a)), line));
+                        }
+                    }
+                    Core::Call | Core::CallMethod if known_call(u, facts, op).is_some() => {
+                        let (k, args) = known_call(u, facts, op).unwrap();
+                        let tys: Vec<L> = args.iter().map(|v| l(*v)).collect();
+                        if known_ty(&k, &tys) == L::Top {
+                            return Err(no("a native called with arguments compiled code has no form for", line));
+                        }
+                        // one more op of the expansion, into a new float
+                        let step = |d: &mut Draft, kind: Num, a: ValueId, b: ValueId| -> ValueId {
+                            let t = d.value(Ty::Float, Origin::Result);
+                            out(d, kind, a, b, Vec::new(), vec![t]);
+                            t
+                        };
+                        match (&k, args) {
+                            // (what gives back its argument has no op: `plan` made it that value)
+                            _ if args.len() == 1 && same_value(&k, tys[0]) => {}
+                            (Known::ToInt, [x]) => out(&mut d, if tys[0] == L::Bool { Num::BToI } else { Num::FToI }, resolve(*x, line)?, NONE, Vec::new(), vec![new_res(0)?]),
+                            (Known::ToFloat, [x]) => out(&mut d, Num::IToF, resolve(*x, line)?, NONE, Vec::new(), vec![new_res(0)?]),
+                            (Known::Math("abs"), [x]) => out(&mut d, if tys[0] == L::Int { Num::IAbs } else { Num::FAbs }, resolve(*x, line)?, NONE, Vec::new(), vec![new_res(0)?]),
+                            // a float rounded, then as an int
+                            (Known::Math(name @ ("floor" | "ceil" | "trunc" | "round")), [x]) => {
+                                let kind = match *name {
+                                    "floor" => Num::FFloor,
+                                    "ceil" => Num::FCeil,
+                                    "trunc" => Num::FTrunc,
+                                    _ => Num::FRound,
+                                };
+                                let r = step(&mut d, kind, resolve(*x, line)?, NONE);
+                                out(&mut d, Num::FToI, r, NONE, Vec::new(), vec![new_res(0)?]);
+                            }
+                            (Known::Math(name @ ("min" | "max")), [x, y]) => out(&mut d, if *name == "min" { Num::IMin } else { Num::IMax }, resolve(*x, line)?, resolve(*y, line)?, Vec::new(), vec![new_res(0)?]),
+                            (Known::Math("random"), []) => out(&mut d, Num::FRandom, NONE, NONE, Vec::new(), vec![new_res(0)?]),
+                            (Known::Math("sqrt"), [x]) => {
+                                let a = as_float(&mut d, *x)?;
+                                out(&mut d, Num::FSqrt, a, NONE, Vec::new(), vec![new_res(0)?]);
+                            }
+                            // x + (y - x) * t
+                            (Known::Math("lerp"), [x, y, t]) => {
+                                let (a, b, t) = (as_float(&mut d, *x)?, as_float(&mut d, *y)?, as_float(&mut d, *t)?);
+                                let diff = step(&mut d, Num::FSub, b, a);
+                                let part = step(&mut d, Num::FMul, diff, t);
+                                out(&mut d, Num::FAdd, a, part, Vec::new(), vec![new_res(0)?]);
+                            }
+                            (Known::Math(name), [x]) => {
+                                let (n, a) = (d.name(name), as_float(&mut d, *x)?);
+                                out(&mut d, Num::FCall1, n, a, Vec::new(), vec![new_res(0)?]);
+                            }
+                            (Known::Math(name), [x, y]) => {
+                                let (n, a, b) = (d.name(name), as_float(&mut d, *x)?, as_float(&mut d, *y)?);
+                                out(&mut d, Num::FCall2, NONE, NONE, vec![n, a, b], vec![new_res(0)?]);
+                            }
+                            _ => return Err(no("a native called in a way compiled code has no form for", line)),
                         }
                     }
                     Core::Call if inf.self_call(op) => {
