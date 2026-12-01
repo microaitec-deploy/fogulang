@@ -19,6 +19,8 @@ pub enum L {
     Map,
     /// a text: an expression of texts, or an element of the snapshot
     Str,
+    /// a new list or map a literal makes
+    Val,
     Top,
 }
 
@@ -39,6 +41,7 @@ impl L {
             Ty::List => L::List,
             Ty::Map => L::Map,
             Ty::Str => L::Str,
+            Ty::Val => L::Val,
             _ => L::Top,
         }
     }
@@ -51,6 +54,7 @@ impl L {
             L::List => Some(Ty::List),
             L::Map => Some(Ty::Map),
             L::Str => Some(Ty::Str),
+            L::Val => Some(Ty::Val),
             _ => None,
         }
     }
@@ -160,6 +164,18 @@ impl Infer<'_> {
                                     L::Bot
                                 } else if w.iter().all(|v| has_text(l(*v))) {
                                     L::Str
+                                } else {
+                                    L::Top
+                                }]
+                            }
+                            // a literal of numbers, bools, texts and literals
+                            Core::ListMake | Core::MapMake => {
+                                let w = u.wide(op);
+                                let item = |v: &ValueId| has_text(l(*v)) || l(*v) == L::Val;
+                                vec![if w.iter().any(|v| l(*v) == L::Bot) {
+                                    L::Bot
+                                } else if w.iter().all(item) {
+                                    L::Val
                                 } else {
                                     L::Top
                                 }]
@@ -313,6 +329,9 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
         // goes around the loop or is chosen where paths meet
         if *x == L::Str && (param || u.values[v].origin != Origin::Result) {
             return Err(no("a text held by a variable across paths", 0));
+        }
+        if *x == L::Val && (param || u.values[v].origin != Origin::Result) {
+            return Err(no("a new list or map held by a variable across paths", 0));
         }
     }
     // plan every value first: blocks are not in dominance order
@@ -475,6 +494,19 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                             }
                         }
                     }
+                    Core::ListMake | Core::MapMake => {
+                        let r = new_res(0)?;
+                        let mut wide = Vec::new();
+                        for (i, v) in u.wide(op).iter().enumerate() {
+                            let key = o == Core::MapMake && i % 2 == 0;
+                            let from = &u.values[*v as usize];
+                            if key && (from.origin != Origin::Result || u.ops[from.producer as usize].kind() != Kind::Core(Core::ConstStr)) {
+                                return Err(no("a map literal whose key is not a text of the program", line));
+                            }
+                            wide.push(resolve(*v, line)?);
+                        }
+                        out(&mut d, if o == Core::ListMake { Num::VList } else { Num::VMap }, NONE, NONE, wide, vec![r]);
+                    }
                     Core::IndexSet => {
                         let w = u.wide(op);
                         let (t, k, v) = (w[0], w[1], w[2]);
@@ -486,7 +518,8 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                             L::Float => Num::MapSetF,
                             L::Bool => Num::MapSetB,
                             L::Str => Num::MapSetS,
-                            _ => return Err(no("a map value that is not a number, a bool or a text", line)),
+                            L::Val => Num::MapSetV,
+                            _ => return Err(no("a map value that is not a number, a bool, a text or a literal", line)),
                         };
                         out(&mut d, kind, NONE, NONE, vec![resolve(t, line)?, resolve(k, line)?, resolve(v, line)?], Vec::new());
                     }
@@ -631,7 +664,8 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                                     L::Float => Num::ListPushF,
                                     L::Bool => Num::ListPushB,
                                     L::Str => Num::ListPushS,
-                                    _ => return Err(no("a push of something that is not a number, a bool or a text", line)),
+                                    L::Val => Num::ListPushV,
+                                    _ => return Err(no("a push of something that is not a number, a bool, a text or a literal", line)),
                                 };
                                 out(&mut d, kind, resolve(recv, line)?, resolve(*v, line)?, Vec::new(), Vec::new());
                             }
@@ -665,7 +699,52 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
             }
         }
     }
-    Ok(d.finish().0)
+    let unit = d.finish().0;
+    linear(&unit).map_err(|e| no(&e, 0))?;
+    Ok(unit)
+}
+
+/// A literal makes **one** object (§16.7): in `fir.num` the value of a
+/// `v.list` / `v.map` is taken exactly once, by an op of the block that makes
+/// it — a push, a write to a map, an enclosing literal. Built there, it is
+/// built as many times as the program makes it; taken twice, or in a loop the
+/// literal is outside of, it would be two objects where the program has one.
+pub fn linear(u: &Unit) -> Result<(), String> {
+    let mut made: Vec<Option<(u32, u32)>> = vec![None; u.values.len()]; // (block, uses)
+    for (bi, b) in u.blocks.iter().enumerate() {
+        for oi in b.first..b.end {
+            let op = &u.ops[oi as usize];
+            if matches!(op.kind(), Kind::Num(Num::VList | Num::VMap)) {
+                made[u.result(op, 0) as usize] = Some((bi as u32, 0));
+            }
+        }
+    }
+    let mut uses = Vec::new();
+    for (bi, b) in u.blocks.iter().enumerate() {
+        for oi in b.first..b.end {
+            let op = &u.ops[oi as usize];
+            u.all_uses(oi, &mut uses);
+            for (i, v) in uses.iter().enumerate() {
+                if u.values[*v as usize].ty != Ty::Val {
+                    continue;
+                }
+                let Some((at, n)) = made[*v as usize].as_mut() else {
+                    return Err(format!("%{} is a new value that no literal makes", v));
+                };
+                *n += 1;
+                let taker = match op.kind() {
+                    Kind::Num(Num::VList | Num::VMap) => true,
+                    Kind::Num(Num::ListPushV) => i == 1,
+                    Kind::Num(Num::MapSetV) => i == 2,
+                    _ => false,
+                };
+                if !taker || *at != bi as u32 || *n > 1 {
+                    return Err(format!("the literal %{} is not taken exactly once, in its own block, by an op that stores it", v));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The unit an engine compiles: the conversion, then the range facts applied

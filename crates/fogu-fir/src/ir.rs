@@ -30,6 +30,8 @@ pub enum Ty {
     List,
     /// a map a loop holds in a slot (the same rule)
     Map,
+    /// a new value: a list or a map a literal makes, handed to exactly one consumer
+    Val,
 }
 
 impl Ty {
@@ -47,6 +49,7 @@ impl Ty {
             Ty::Cell => "cell",
             Ty::List => "list",
             Ty::Map => "map",
+            Ty::Val => "val",
         }
     }
 }
@@ -152,6 +155,10 @@ opcodes!(Core {
     Template = "template",
     // `target[index] = value`
     IndexSet = "index.set",
+    // a list literal: a new list of its items
+    ListMake = "list.make",
+    // a map literal: a new map; the operands are key, value, key, value …
+    MapMake = "map.make",
 });
 
 // fir.num: what the JIT compiles.
@@ -229,6 +236,13 @@ opcodes!(Num {
     MapSetF = "map.set.f",
     MapSetB = "map.set.b",
     MapSetS = "map.set.s",
+    // a list or a map a literal makes: a new object. It is built where the
+    // one op that takes it is (`list.push.v`, `map.set.v`, an enclosing
+    // literal) — once, because the program makes one object
+    VList = "v.list",
+    VMap = "v.map",
+    ListPushV = "list.push.v",
+    MapSetV = "map.set.v",
 });
 
 /// The kind of an op: its dialect and opcode.
@@ -287,14 +301,14 @@ impl Kind {
                 Core::Closure => Wide(Lead::Unit),
                 Core::Call | Core::DeferPush => Wide(Lead::Value),
                 Core::CallNative | Core::DeferPushMethod | Core::CallMethod => Wide(Lead::Name),
-                Core::TupleMake | Core::Template | Core::IndexSet => Wide(Lead::None),
+                Core::TupleMake | Core::Template | Core::IndexSet | Core::ListMake | Core::MapMake => Wide(Lead::None),
                 Core::Unpack => Unpack,
                 _ => Fixed(2),
             },
             Kind::Num(o) => match o {
                 Num::IConst | Num::FConst | Num::BConst | Num::SConst => Imm,
                 Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot | Num::ListLen | Num::SFromI | Num::SFromF | Num::SFromB | Num::SLen | Num::MapLen => Fixed(1),
-                Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS => Wide(Lead::None),
+                Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV | Num::VList | Num::VMap => Wide(Lead::None),
                 Num::CallSelf => Wide(Lead::None),
                 Num::CallNative => Wide(Lead::Name),
                 _ => Fixed(2),

@@ -91,7 +91,7 @@ pub fn may_leave(kind: crate::ir::Kind) -> bool {
 /// Something an iteration does that redoing it would do again.
 fn visible(kind: crate::ir::Kind) -> bool {
     use crate::ir::{Kind, Num};
-    matches!(kind, Kind::Num(Num::CallNative | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS))
+    matches!(kind, Kind::Num(Num::CallNative | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV))
 }
 
 /// Can an op that restarts the iteration run after a visible effect of the

@@ -370,6 +370,21 @@ impl<'g> Machine<'g> {
                             }
                             vals[res[0] as usize] = Some(EV::V(Value::Str(text.into())));
                         }
+                        Core::ListMake => {
+                            let items: Vec<Value> = u.wide(op).iter().map(|v| plain(&get(vals, *v))).collect::<Res<_>>()?;
+                            vals[res[0] as usize] = Some(EV::V(Value::List(std::rc::Rc::new(std::cell::RefCell::new(items)))));
+                        }
+                        Core::MapMake => {
+                            let map = Value::Map(Default::default());
+                            for kv in u.wide(op).chunks(2) {
+                                let Value::Str(k) = plain(&get(vals, kv[0]))? else { return harness("a map literal whose key is not a text") };
+                                let x = plain(&get(vals, kv[1]))?;
+                                if let Value::Map(m) = &map {
+                                    m.borrow_mut().insert(k, x);
+                                }
+                            }
+                            vals[res[0] as usize] = Some(EV::V(map));
+                        }
                         Core::Index | Core::CallMethod | Core::Elem | Core::IndexSet => return harness("lists are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)"),
                         _ => {
                             let a = plain(&get(vals, op.a))?;
@@ -388,7 +403,7 @@ impl<'g> Machine<'g> {
                             Num::ListLen | Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB => {
                                 return harness("lists are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)");
                             }
-                            Num::SnapGetS | Num::SLen | Num::ListPushS | Num::MapLen | Num::MapGetI | Num::MapGetF | Num::MapGetB | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS => {
+                            Num::VList | Num::VMap | Num::ListPushV | Num::MapSetV | Num::SnapGetS | Num::SLen | Num::ListPushS | Num::MapLen | Num::MapGetI | Num::MapGetF | Num::MapGetB | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS => {
                                 return harness("lists and maps are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)");
                             }
                             // texts: what the interpreter's own `str` and `+` give

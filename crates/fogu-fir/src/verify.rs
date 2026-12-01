@@ -43,7 +43,7 @@ fn nres_of(kind: Kind) -> Option<u8> {
         Kind::Core(Core::Unpack) => return None,
         Kind::Core(Core::RangeBounds) => 2,
         Kind::Core(Core::GlobalSet | Core::CellSet | Core::DeferPush | Core::DeferPushMethod | Core::IndexSet) => 0,
-        Kind::Num(Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS) => 0,
+        Kind::Num(Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV) => 0,
         _ => 1,
     })
 }
@@ -76,6 +76,8 @@ fn operand_tys(kind: Kind) -> Option<&'static [Ty]> {
             Num::MapSetF => &[Map, Str, Float],
             Num::MapSetB => &[Map, Str, Bool],
             Num::MapSetS => &[Map, Str, Str],
+            Num::MapSetV => &[Map, Str, Val],
+            Num::ListPushV => &[List, Val],
             Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB | Num::ListPushI => &[List, Int],
             Num::ListPushF => &[List, Float],
             Num::ListPushB => &[List, Bool],
@@ -199,8 +201,12 @@ impl V<'_> {
                 }
             }
         }
-        if u.results.iter().any(|t| matches!(t, Ty::List | Ty::Map | Ty::Str)) {
+        if u.results.iter().any(|t| matches!(t, Ty::List | Ty::Map | Ty::Str | Ty::Val)) {
             return self.err("object.identity", None, "a unit that hands a list, a map or a text back".into());
+        }
+        // a literal makes one object: it has one taker, in the block that makes it
+        if let Err(e) = crate::num::linear(u) {
+            return self.err("value.linear", None, e);
         }
         // the length of a text is read from a text that exists: an element of the snapshot
         for (oi, op) in u.ops.iter().enumerate() {

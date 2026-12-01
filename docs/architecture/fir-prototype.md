@@ -736,6 +736,7 @@ has a name, used in `VerifyError` and in the negative tests (§12).
 | Objects (§16.5) | `object.identity` | in `fir.num`, a list or a map is a parameter of the unit: no op makes one, no block receives one, the unit hands none back |
 | Texts (§16.6) | `text.expression` | in `fir.num`, a text is the result of an op of texts (`s.const`, `s.cat`, `s.from.*`, `snap.get.s`): never a parameter or a block argument |
 | | `text.reference` | `s.len` reads an element of the snapshot (`snap.get.s`) |
+| Literals (§16.7) | `value.linear` | in `fir.num`, the list or map a literal makes (`v.list`, `v.map`) is taken exactly once, in the block that makes it, by an op that stores it (`list.push.v`, `map.set.v`, an enclosing literal) |
 
 ### 9.2 Pass check
 
@@ -987,7 +988,7 @@ The prototype is `crates/fogu-fir` on the branch `fir-prototype`: 11 source file
 | `defer`: order, values taken at the `defer`, every exit, `?`, an action that fails, two that fail, a body that fails, an argument that fails (not registered), a `defer` inside an action, a method | as the interpreter |
 | closures by value and by cell, a cell shared by two closures, closures in closures; every row of `?`; `break` / `continue` / nested loops | as the interpreter |
 | golden FIR of `fib` (core, num), the `loop.fg` and `mandel.fg` loops (num), a closure, `?`, `defer`, a folded function | pinned in `tests/fir/golden/` |
-| structs, `match`, `fg`, list literals, annotations, a top-level `return` | `Unsupported`, with the line |
+| structs, `match`, `fg`, annotations, a top-level `return` | `Unsupported`, with the line |
 
 `cargo test --release` at the root (the language's own suite) passes unchanged.
 
@@ -1395,11 +1396,33 @@ one of the natives a unit calls by name.
 `FOGU_FIR_DEBUG=1` prints on stderr why FIR did not take a unit (the JIT then compiles it,
 or says with `--jit-debug` why it does not either).
 
-Not in this step, and still compiled by the JIT: a list or a map **literal** pushed or
-stored (`xs.push([i, i])`, `m[k] = {…}`), `xs[i] = v`, sized lists, lists of texts read by
-index.
+Not in this step, and still compiled by the JIT: `xs[i] = v`, sized lists, lists of
+texts read by index.
 
-### 16.7 The stages of the migration
+### 16.7 List and map literals as values (stage 2, third part)
+
+`xs.push([i, i * 2])`, `m[key] = {"id": i, "tags": ["a", str(i)]}`: a literal of numbers,
+bools, texts and other literals, pushed to a list slot or written to a map slot.
+
+A literal looks like a text — an expression built where it is consumed — and differs in
+the one thing that matters: **it makes an object, and an object has an identity.** A text
+consumed twice may be built twice; a list stored twice must be the same list in both
+places (`let pair = [i, i]; xs.push(pair); ys.push(pair)`, then `xs[3].push(7)` shows in
+`ys[3]`). So the literal has its own rule, which is contract 2 for objects the unit makes:
+
+| | |
+| --- | --- |
+| in `fir.core` | `list.make(items…)`, `map.make(key, value, …)` (the keys are the program's texts, as `const.str`): a new object, with no assumption |
+| in `fir.num` | `v.list`, `v.map` → a value of type `val`; the takers are `list.push.v %xs, %val` and `map.set.v %m, %key, %val`, or an enclosing `v.list` / `v.map` |
+| the rule (`value.linear`) | a `val` is taken **exactly once**, by an op of **the block that makes it**. Taken twice it would be two objects; taken in a loop the literal is outside of, one object per turn where the program has one. Both are declined by the conversion (`num::linear`, the same function the verifier calls) |
+| code | the literal is built at its taker with the JIT's own constructors (`fogu_v_list`, `fogu_v_list_add`, `fogu_v_map`, `fogu_v_map_set`, `fogu_v_int` …, a text through its builder and `fogu_v_str`) and handed to the taker's helper, which takes it. Its items are values that already exist: nothing can leave midway, nothing is left behind |
+| why building it late is not seen | until it is stored nothing else can reach the new object, and what it holds are numbers and texts, which do not change. The store is the effect (contract 3) |
+
+| Program | What it pins |
+| --- | --- |
+| `fir_literals.fg` | lists and maps of every kind of item, nested, empty; each iteration's objects are its own (changing one changes no other); literals written to a map, a key written again; **one literal stored in two lists** and **one literal stored on every turn of an inner loop** (one object: declined by FIR, same result); a walk over texts that stores literals and meets an int midway; a division by zero after literals were stored |
+
+### 16.8 The stages of the migration
 
 The work for 0.8.8 is done when one understanding of the language feeds the engines: FIR
 takes everything the JIT compiles, and the part of `jit.rs` that walks the AST is removed.
@@ -1408,7 +1431,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | --- | --- | --- |
 | functions of numbers | lowering, facts, code, the hook | done (§16.1) |
 | 1. loops | `while`, `for a..b` over number slots | done (§16.3) |
-| 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5); texts and maps: done (§16.6). To do: list and map literals as values, `xs[i] = v`, sized lists | in progress |
+| 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5); texts and maps: done (§16.6); list and map literals as values: done (§16.7). To do: `xs[i] = v`, sized lists, lists of texts read by index | in progress |
 | 3. more of the language | `match`, the `math` and typed natives, sized numbers and annotations | to do |
 | 4. calls | between different compiled functions; mutual recursion | to do |
 | 5. deadlines | the checks of a run with a time limit (`fogu:vm`) | to do |
@@ -1419,7 +1442,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 must be compiled with FIR too (by FIR or, until then, by the JIT behind it); the comparison
 is a test, not an impression.
 
-### 16.8 What it does not do yet
+### 16.9 What it does not do yet
 
 
 - **The rest of the JIT's subset** (§15.4) is still compiled by the JIT from the AST. So the

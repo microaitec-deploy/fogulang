@@ -155,7 +155,6 @@ fn outside_the_subset_is_unsupported() {
         ("struct P { x: int }\n", "struct"),
         ("const m = match 1 { 1 => 2, _ => 3 }\n", "match"),
         ("fn f() { return 1 }\nfg f()\n", "fg"),
-        ("const xs = [1, 2]\n", "list literal"),
         ("fn f(a: int) { return a }\n", "type annotations"),
         ("return 1\n", "'return' outside a function"),
     ] {
@@ -606,4 +605,39 @@ fn a_text_is_an_expression() {
     assert!(e.contains("whose types are not known"), "{}", e);
     let e = declined("let k = 0\nwhile k < 9 {\n    k = k + 1\n    print(xs)\n}\n", &["k", "xs"], &[Ty::Int, Ty::List]);
     assert!(e.contains("a print of something"), "{}", e);
+}
+
+/// A literal makes one object: one taker, in the block that makes it (§16.7).
+#[test]
+fn a_literal_is_taken_once() {
+    let facts = |tys: &[Ty]| Facts { params: tys.to_vec(), self_stable: false, ranges: vec![None; tys.len()], elems: vec![None; tys.len()] };
+    let src = "let k = 0\nwhile k < 9 {\n    xs.push([k, \"a\", [k]])\n    m[\"k\"] = {\"v\": k, \"w\": [1.5]}\n    k = k + 1\n}\n";
+    let g = passes::optimize(&runtime_while(src, &["k", "m", "xs"]), true).unwrap();
+    let n = Group { units: vec![num::specialize(&g, 0, &facts(&[Ty::Int, Ty::Map, Ty::List]), true).unwrap()] };
+    let text = print::group(&n);
+    for want in ["v.list", "v.map", "list.push.v", "map.set.v"] {
+        assert!(text.contains(want), "no {} in:\n{}", want, text);
+    }
+    assert_eq!(broken(&n, |_| {}), "accepted");
+    // the same literal taken by two pushes would be two objects
+    assert_eq!(
+        broken(&n, |d| {
+            for b in &mut d.blocks {
+                if let Some(i) = b.ops.iter().position(|o| o.kind == Kind::Num(Num::ListPushV)) {
+                    let again = b.ops[i].clone();
+                    b.ops.insert(i, again);
+                }
+            }
+        }),
+        "value.linear"
+    );
+    // not taken: one literal stored twice, one stored on every turn of an inner loop
+    let declined = |src: &str| -> String {
+        let g = passes::optimize(&runtime_while(src, &["k", "xs"]), true).unwrap();
+        num::specialize(&g, 0, &facts(&[Ty::Int, Ty::List]), true).unwrap_err().construct
+    };
+    let e = declined("let k = 0\nwhile k < 9 {\n    let p = [k]\n    xs.push(p)\n    xs.push(p)\n    k = k + 1\n}\n");
+    assert!(e.contains("not taken exactly once"), "{}", e);
+    let e = declined("let k = 0\nwhile k < 9 {\n    let p = [k]\n    let j = 0\n    while j < 2 {\n        xs.push(p)\n        j = j + 1\n    }\n    k = k + 1\n}\n");
+    assert!(e.contains("not taken exactly once"), "{}", e);
 }

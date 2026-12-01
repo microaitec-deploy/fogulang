@@ -1,0 +1,99 @@
+// list and map literals as values in compiled loops: each one is a new
+// object, made once where the program makes it
+fn rows(n) {
+    let out = []
+    for i in 0..n {
+        out.push([i, i * 2, 0.5 * i, i % 2 == 0, "r" + str(i)])
+        out.push({"id": i, "name": `n${i}`, "tags": ["a", str(i)], "pos": {"x": i, "y": 1.5}})
+        out.push([])
+        out.push({})
+        out.push([[i], [[i, i]], {"k": [i]}])
+    }
+    return out
+}
+const rs = rows(60)
+print(rs.len(), rs[0], rs[1], rs[2], rs[3], rs[4])
+print(rs[295], rs[296]["name"], rs[296]["tags"], rs[296]["pos"]["x"], rs[299][2]["k"])
+
+// each iteration makes its own objects: changing one changes no other
+rs[0].push(99)
+rs[1]["id"] = -1
+rs[2].push(1)
+print(rs[0].len(), rs[5].len(), rs[1]["id"], rs[6]["id"], rs[2].len(), rs[7].len(), rs[3].len())
+
+// literals stored in a map; a key written again gets a new object
+fn table(n) {
+    let m = {}
+    let last = {}
+    for i in 0..n {
+        m["k" + str(i % 7)] = [i, i + 1]
+        m[`r${i % 3}`] = {"at": i, "why": "w" + str(i)}
+        last["row"] = [i]
+    }
+    print(m.len(), m["k3"], m["r2"]["at"], m["r2"]["why"], last["row"])
+    return m
+}
+const t = table(100)
+t["k3"].push(0)
+print(t["k3"], t["k4"])
+
+// a literal held by a name and stored twice is ONE object: both lists hold it
+fn shared(n) {
+    let xs = []
+    let ys = []
+    for i in 0..n {
+        let pair = [i, i]
+        xs.push(pair)
+        ys.push(pair)
+    }
+    xs[3].push(7)
+    print(xs[3], ys[3], xs[4], ys[4])
+}
+shared(50)
+
+// a literal made once and stored on every turn of an inner loop is one object
+fn repeated(n) {
+    let out = []
+    for i in 0..n {
+        let row = [i]
+        let j = 0
+        while j < 3 {
+            out.push(row)
+            j = j + 1
+        }
+    }
+    out[0].push(5)
+    print(out.len(), out[0], out[1], out[2], out[3])
+}
+repeated(40)
+
+// a walk over texts that stores literals; an element that is not a text midway
+fn tagged(words) {
+    let out = []
+    let n = 0
+    for w in words {
+        out.push({"w": `${w}`, "n": n})
+        out.push([`${w}!`, n])
+        n = n + 1
+    }
+    print(out.len(), out[0], out[1], out[58], out[60]["w"], out[61])
+}
+let words = []
+for i in 0..40 { words.push("w" + str(i)) }
+words[29] = "maçã"
+words[30] = 30
+tagged(words)
+
+// an error after literals were stored: they stay
+fn fails(d) {
+    let out = []
+    let m = {}
+    defer { print("fails", out.len(), out[out.len() - 1], m["last"]) }
+    for i in 0..500 {
+        out.push([i, {"d": d}])
+        m["last"] = [i]
+        d = d - 1
+        out.push([100 / d])
+    }
+}
+fails(40)

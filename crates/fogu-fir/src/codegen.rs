@@ -799,6 +799,63 @@ impl Gen<'_> {
         Ok(())
     }
 
+    /// A new list or map as an object: the literal built with the runtime's
+    /// own constructors, here — where the one op that takes it is — and handed
+    /// to that op's helper. Its items exist already; nothing can leave midway.
+    fn boxed(&mut self, v: ValueId) -> Result<ir::Value, String> {
+        let u = self.u;
+        match u.values[v as usize].ty {
+            Ty::Int => return Ok(self.helper("fogu_v_int", &[self.v(v)]).unwrap()),
+            Ty::Float => return Ok(self.helper("fogu_v_float", &[self.v(v)]).unwrap()),
+            Ty::Bool => {
+                let x = self.v(v);
+                let w = self.b.ins().uextend(types::I64, x);
+                return Ok(self.helper("fogu_v_bool", &[w]).unwrap());
+            }
+            Ty::Str => {
+                let t = self.text(v)?;
+                return Ok(self.helper("fogu_v_str", &[t]).unwrap());
+            }
+            Ty::Val => {}
+            other => return Err(format!("a {} inside a literal", other.name())),
+        }
+        let info = &u.values[v as usize];
+        if info.origin != Origin::Result {
+            return Err("a new value that no literal makes".into());
+        }
+        let op = &u.ops[info.producer as usize];
+        let w = u.wide(op).to_vec();
+        match op.kind() {
+            Kind::Num(Num::VList) => {
+                let cap = self.b.ins().iconst(types::I64, w.len() as i64);
+                let l = self.helper("fogu_v_list", &[cap]).unwrap();
+                for item in w {
+                    let x = self.boxed(item)?;
+                    self.helper("fogu_v_list_add", &[l, x]);
+                }
+                Ok(l)
+            }
+            Kind::Num(Num::VMap) => {
+                let cap = self.b.ins().iconst(types::I64, (w.len() / 2) as i64);
+                let m = self.helper("fogu_v_map", &[cap]).unwrap();
+                for kv in w.chunks(2) {
+                    let key = &u.values[kv[0] as usize];
+                    let kop = &u.ops[key.producer as usize];
+                    let (Kind::Num(Num::SConst), Some(Const::Str(s))) = (kop.kind(), u.consts.get(kop.a as usize)) else {
+                        return Err("a map literal whose key is not a text of the program".into());
+                    };
+                    let st = intern(s);
+                    let x = self.boxed(kv[1])?;
+                    let p = self.b.ins().iconst(types::I64, st.as_ptr() as i64);
+                    let n = self.b.ins().iconst(types::I64, st.len() as i64);
+                    self.helper("fogu_v_map_set", &[m, p, n, x]);
+                }
+                Ok(m)
+            }
+            other => Err(format!("'{}' does not make a value", other.text())),
+        }
+    }
+
     fn helper(&mut self, name: &'static str, args: &[ir::Value]) -> Option<ir::Value> {
         let fr = self.module.declare_func_in_func(self.helpers[name], self.b.func);
         let inst = self.b.ins().call(fr, args);
@@ -911,8 +968,19 @@ impl Gen<'_> {
                         Some(r)
                     }
                     Num::ListLen => self.helper("fogu_list_len", &[x.unwrap()]),
-                    // texts: nothing to do until an op consumes them
-                    Num::SConst | Num::SCat | Num::SFromI | Num::SFromF | Num::SFromB => None,
+                    // texts and literals: nothing to do until an op consumes them
+                    Num::SConst | Num::SCat | Num::SFromI | Num::SFromF | Num::SFromB | Num::VList | Num::VMap => None,
+                    Num::ListPushV => {
+                        let x = self.boxed(op.b)?;
+                        self.helper("fogu_list_push_v", &[self.vals[op.a as usize].unwrap(), x])
+                    }
+                    Num::MapSetV => {
+                        let w = u.wide(op).to_vec();
+                        let map = self.v(w[0]);
+                        let x = self.boxed(w[2])?;
+                        let key = self.text(w[1])?;
+                        self.helper("fogu_map_set_v", &[map, key, x])
+                    }
                     Num::SnapGetS => {
                         let args = [self.ctx_ptr.unwrap(), x.unwrap(), y.unwrap()];
                         let r = self.helper("fogu_elem_str", &args);

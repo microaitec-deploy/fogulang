@@ -26,6 +26,8 @@ be incompatible changes (spec §75).
   Texts and maps go through FIR too: a text is an expression (literals, `+`, `str`, templates, the elements of
   a list of texts) built only where it is pushed, printed or used as a key; a map in a slot is read, written and
   measured with the JIT's own helpers. `FOGU_FIR_DEBUG=1` says why FIR did not take a unit.
+  List and map literals pushed or stored in a loop (`xs.push([i, i])`, `m[k] = {…}`) too: a literal makes one
+  object, so it is built at the one op that takes it (`value.linear`).
 - The spec suite runs every program a fourth time, with `FOGU_FIR=1`.
 
 ### Fixed

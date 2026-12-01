@@ -1082,8 +1082,23 @@ impl<'a, 'm> Fx<'a, 'm> {
                 self.cur = Some(ok);
                 x
             }
-            Expr::List(_) => return unsupported("list literal", self.line),
-            Expr::Map(_) => return unsupported("map literal", self.line),
+            Expr::List(items) => {
+                let mut wide = Vec::with_capacity(items.len());
+                for x in items {
+                    wide.push(self.expr(x)?);
+                }
+                self.emit(Kind::Core(Core::ListMake), NONE, NONE, wide, &[Ty::Any])
+            }
+            // the keys are texts of the program; each value after its key
+            Expr::Map(entries) => {
+                let mut wide = Vec::with_capacity(2 * entries.len());
+                for (k, x) in entries {
+                    let c = self.d.konst(Const::Str(k.to_string().into()));
+                    wide.push(self.emit(Kind::Core(Core::ConstStr), c, NONE, Vec::new(), &[Ty::Str]));
+                    wide.push(self.expr(x)?);
+                }
+                self.emit(Kind::Core(Core::MapMake), NONE, NONE, wide, &[Ty::Any])
+            }
             Expr::Range { .. } => return unsupported("a range outside 'for'", self.line),
             Expr::Index { target, index } => {
                 let t = self.expr(target)?;
