@@ -5,7 +5,7 @@
 | **Purpose** | Control the representation of the language and feed the engines |
 | **Kind of change** | Architectural (a new fundamental between the parser and the engines) |
 | **Status** | Proposal: no decision, no code until the stabilization phase ends |
-| **Written** | 2026-12-01 |
+| **Written** | 2026-12-01, revised after review the same day |
 
 Before it enters, FIR needs what the engineering principles ask of an architectural
 change ([engineering-principles.md](engineering-principles.md)): this note, measurements
@@ -64,6 +64,25 @@ infrastructure on which a new engine costs less.
                           Cranelift JIT                          no_std Rust
 ```
 
+### Responsibilities: the AST stays the language as written
+
+FIR does not replace the AST; it is the representation the engines receive. Diagnostics
+about the code the programmer wrote stay on the AST, where they can be explained in
+Fogu's own terms:
+
+| Component | Responsibility |
+| --- | --- |
+| **AST + resolver** | diagnostics about the written code: names, declarations, scopes, types, language constructs (`fogu check`, the errors before a program runs) |
+| **FIR** | structural validity of what the engines receive: SSA, dominance, effects, consistency of each transformation |
+| **Engines** | what each one supports and its execution limits: an op it cannot compile is handed back to the interpreter (JIT, VM) or reported with its line (`mcu`) |
+
+`fogu check` keeps running the resolver on the AST. It may add FIR checks where they
+help (`--ir`, `--escape`), but a user never receives a diagnostic about an internal
+representation when the problem can be explained in the language itself. If FIR later
+concentrates analyses that several engines share, a responsibility may move to it
+gradually; the AST stays available for diagnostics with syntactic context. This keeps
+FIR from becoming a second AST.
+
 ## 3. What is learned, and what is not taken
 
 ### From Pliron: how a compiler is organized
@@ -98,9 +117,17 @@ infrastructure on which a new engine costs less.
 | Types | a small `Copy` enum (int, float, bool, sized, list-of, tuple, opaque) | nothing to intern |
 | Source positions | a side table indexed by op (§6) | the op record stays small |
 
-**Budget, to measure:** an op record of 16 bytes on average (kind, result type, two inline
-operands; more operands in a side vector), plus one value-table entry per value. The
-prototype checks it on real functions before the layout is fixed.
+**A hypothesis to measure, not a rule.** For `fir.num`, an op record of 16 bytes on
+average (kind, result type, two inline operands; more operands in a side vector), plus one
+value-table entry per value. `fir.core` is not forced into that size: closures, captures,
+tasks and ops with several results get the representation they need. A slightly larger
+layout is better if it saves passes, allocations or complexity. The prototype measures:
+
+- the average size of an op and the distribution of sizes, per dialect;
+- the total memory per function;
+- the cost of the conversion AST → FIR;
+- the time to build FIR and to run each pass;
+- the effect on the JIT's compile time and on the speed of the compiled code.
 
 ## 5. Values and effects
 
@@ -171,7 +198,7 @@ name, with its line. A new dialect is added only when an engine needs it.
 | --- | --- |
 | a construct is taught to 5–6 AST walkers | lowered once, AST → `fir.core`; the engines accept it or reject it by name |
 | the JIT and the VM lower the AST each their own way | both start from FIR (the goal of Phase 5) |
-| types inferred by the resolver, the JIT and `mcu` separately | one type pass; the others read it |
+| types inferred again by the JIT and by `mcu`, each its own way | one type pass on FIR that the engines read (the resolver keeps its own, on the AST, for diagnostics) |
 | the escape analysis walks the AST | a pass over SSA, where "where does this value go" is the use list |
 | JIT deopt points implicit in code generation | explicit ops with declared effects, verified, visible in `--ir` |
 | `mcu`'s subset checks spread over its compiler | a legality check in the `fir.core` → `fir.mcu` conversion |
@@ -203,10 +230,10 @@ stops the work, and what was tried is written in `docs/analysis.md`.
 
 | Step | Work | Exit condition |
 | --- | --- | --- |
-| 0. Prototype | `fir.core` + `fir.num` for the functions of `bench/fib`, `loop`, `mandel` and a function with a closure, a tuple return and `?`: lower, verify (dominance, effects), print, measure | building FIR ≤ 20% of today's JIT compile time for those functions; op records ≤ 16 bytes on average; multiple results, block arguments and captures represented; every op carries file, line and column; no new dependency |
+| 0. Prototype | `fir.core` + `fir.num` for the functions of `bench/fib`, `loop`, `mandel` and a function with a closure, a tuple return and `?`: lower, verify (dominance, effects), print, measure (§4) | building FIR ≤ 20% of today's JIT compile time for those functions; the 16-byte hypothesis for `fir.num` confirmed or a measured layout chosen instead; multiple results, block arguments and captures represented; every op carries file, line and column; no new dependency |
 | 1. JIT from FIR | the JIT compiles `fir.num` instead of the AST, for its whole current subset | every `tests/spec` file gives the same output and the same error messages on the three engines; no `bench/` program slower than the previous release (`bench/cmp.py`); `jit.rs` smaller than before |
 | 2. `mcu` from FIR | `libs/mcu/tool` lowers from `fir.mcu` | its 87 tool tests and 47 simulator tests pass; a new language construct needs no change in the tool to be rejected cleanly |
-| 3. Passes and the VM | type and escape analyses as FIR passes; the VM compiles from FIR | `tests/stress/scopes_diff.py` clean; `fogu check` output unchanged |
+| 3. Passes and the VM | the engines' type inference and the escape analysis as FIR passes; the VM compiles from FIR; the resolver stays on the AST | `tests/stress/scopes_diff.py` clean; `fogu check` output unchanged |
 
 ## 12. Open questions
 
@@ -217,8 +244,8 @@ stops the work, and what was tried is written in `docs/analysis.md`.
    through the first target" rule of `CLAUDE.md`)?
 3. Should the bytecode VM compile from FIR, or stay a direct AST compiler until it runs
    every construct?
-4. Does `fogu check` (the resolver) move onto FIR too, or stay on the AST, where its
-   messages name source constructs directly?
+4. Which analyses, once on FIR, are worth sharing with the resolver later — and how is a
+   finding then reported in terms of the written code?
 
 ## Sources (read 2026-12-01)
 
