@@ -1,0 +1,139 @@
+// identity: a list or a map a loop touches is the program's own object.
+// Two names of one object share it, a change through one is seen through the
+// other at once, and when the loop goes back to the interpreter it finds the
+// same objects, with what was done to them.
+
+// 1. two names, one list: read through one, changed through the other
+fn shared(n) {
+    let items = [1, 2, 3]
+    let alias = items
+    let sum = 0
+    let i = 0
+    while i < n {
+        sum = sum + alias[i] + alias.len()
+        items.push(sum % 7)
+        i = i + 1
+    }
+    print("shared", sum, items.len(), alias.len(), alias[n + 2])
+}
+shared(300)
+
+// 2. the same list given twice
+fn twice(a, b, n) {
+    let k = 0
+    for i in 0..n {
+        k = k + b.len()
+        a.push(i)
+    }
+    return k
+}
+let one = [0]
+print("twice", twice(one, one, 200), one.len())
+
+// 3. a name made in the body is the same list
+fn local(n) {
+    let xs = []
+    for i in 0..n {
+        let same = xs
+        same.push(i * 2)
+    }
+    print("local", xs.len(), xs[n - 1])
+}
+local(150)
+
+// 4. the loop leaves for the interpreter midway (an element of another type):
+//    the objects it finds are the ones the loop changed
+fn leaves(src) {
+    let items = [1, 2, 3]
+    let alias = items
+    let seen = 0
+    let lost = 0
+    let n = src.len()
+    for i in 0..n {
+        let v = src[i]
+        seen = seen + 1
+        items.push(i)
+        if alias.len() != seen + 3 { lost = lost + 1 }
+    }
+    print("leaves", alias.len(), items.len(), seen, lost)
+    return alias
+}
+let mixed = []
+for i in 0..120 { mixed.push(i) }
+mixed[60] = "text"
+mixed[90] = 1.5
+const kept = leaves(mixed)
+kept.push(-1)
+print("kept", kept.len(), kept[62], kept[123])
+
+// 5. a list walked while it grows: the walk is over what it was
+fn walk() {
+    let xs = [1, 2, 3, 4]
+    let n = 0
+    for x in xs {
+        xs.push(x * 2)
+        n = n + x
+    }
+    print("walk", n, xs.len(), xs[7])
+}
+walk()
+walk()
+walk()
+
+// 6. a variable that changes list: each list keeps what it got
+fn changes(n) {
+    let xs = [1, 2, 3]
+    let ys = [10, 20]
+    let cur = xs
+    let k = 0
+    for i in 0..n {
+        k = k + i
+        if i % 2 == 0 { cur = ys } else { cur = xs }
+    }
+    print("changes", k, cur.len(), cur)
+    for i in 0..n {
+        cur.push(i)
+        if i % 2 == 0 { cur = xs } else { cur = ys }
+    }
+    print("changes", xs.len(), ys.len(), cur.len())
+}
+changes(101)
+
+// 7. an error at an op: what was pushed before it stays, through every name
+fn fails(d) {
+    let items = []
+    let alias = items
+    defer { print("fails", items.len(), alias.len()) }
+    for i in 0..500 {
+        items.push(i)
+        d = d - 1
+        alias.push(1000 / d)
+    }
+}
+fg fn() { fails(40) }()
+Fogu.sleep(20ms)
+
+// 8. maps: two names, one map; a write is seen through the other
+fn counts(n) {
+    let m = {"a": 0, "b": 0}
+    let other = m
+    let total = 0
+    for i in 0..n {
+        m["a"] = m["a"] + 1
+        other["b"] = other["b"] + m["a"]
+        total = total + other["a"]
+    }
+    print("counts", m["a"], other["b"], total, m.len())
+}
+counts(200)
+
+// 9. a list inside a map, reached by both
+fn nested(n) {
+    let row = [0]
+    let m = {"row": row}
+    for i in 0..n {
+        row.push(i)
+    }
+    print("nested", m["row"].len(), row.len())
+}
+nested(100)

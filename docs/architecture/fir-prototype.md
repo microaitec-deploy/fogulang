@@ -733,6 +733,7 @@ has a name, used in `VerifyError` and in the negative tests (§12).
 | | `state.complete` | a state is in a loop unit and has one value per variable the loop carries |
 | | `state.types` | in `fir.num`, each value of a state has the type of its variable |
 | | (`ssa.dominance`, `ssa.cross_block`, `value.exists`) | the values of a state are uses of the op: defined before it, in a block that dominates it |
+| Objects (§16.5) | `object.identity` | in `fir.num`, a list is a parameter of the unit: no op makes one, no block receives one, the unit hands none back |
 
 ### 9.2 Pass check
 
@@ -1297,6 +1298,32 @@ nothing to reconcile — and whatever the interpreter does next is on the same o
 only values written back are the numbers in slots. A snapshot (`for x in list`) is the
 interpreter's own snapshot, kept alive by it for the whole loop.
 
+In the IR this is one rule: **in `fir.num` a list is a parameter of the unit, and nothing
+else.** The conversion declines a unit where a list would be anything more — a variable
+that changes list (`cur = ys`), a list chosen where two paths meet — and the verifier
+refuses one (`object.identity`, §9.1). From that rule the four properties follow:
+
+| Property | Why it holds |
+| --- | --- |
+| identity | the slot holds the address of the program's object, and a list value of the unit can only be that slot: there is no other list to confuse it with |
+| references | two names of one object are two slots with the same address (`f(xs, xs)`, `let alias = items`), or one slot under two names (`let same = xs` in the body is the same SSA value). The helpers read the object itself at every call: nothing about it — its length, its storage — is kept in the compiled code across ops |
+| mutation | a `push` is the helper acting on that object: the next read through any name finds it |
+| leaving | a restart or a stop writes numbers to slots and nothing else; the interpreter goes on with the objects where the loop left them. No list is ever written back |
+
+The rule was made explicit after this stage's first probe found a loop that broke it: a
+loop that only reassigned a list variable was compiled, the variable came out of it as a
+result of the unit, and the runtime wrote `nil` over it (lists are never written back).
+Such a loop is declined now, and the JIT declines it too.
+
+| Program | What it pins |
+| --- | --- |
+| `fir_identity.fg` | read through one name and `push` through the other; the same list given twice to a function; a name made in the body; a loop that leaves for the interpreter midway (an element of another type) after 60 pushes, the list then used through the other name; a list walked while it grows; a variable that changes list; an error at an op after pushes through two names; two names of one map; a list inside a map |
+
+Maps are not taken by FIR yet (a map slot makes it decline): the map cases of the program
+run on the JIT behind it, and are there so that the stage that brings maps starts from a
+pinned behaviour. When calls are compiled (stage 4) the rule gains its second half: no
+list address is kept in a register across a call that can run program code.
+
 **Contract 3 — effects.** Every op is one of four kinds, and the kind decides what may
 follow it:
 
@@ -1323,7 +1350,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | --- | --- | --- |
 | functions of numbers | lowering, facts, code, the hook | done (§16.1) |
 | 1. loops | `while`, `for a..b` over number slots | done (§16.3) |
-| 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1): done (§16.5). To do: sized lists, lists of texts, maps (with their keys built from texts), texts | in progress |
+| 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5). To do: sized lists, lists of texts, maps (with their keys built from texts), texts | in progress |
 | 3. more of the language | `match`, the `math` and typed natives, sized numbers and annotations | to do |
 | 4. calls | between different compiled functions; mutual recursion | to do |
 | 5. deadlines | the checks of a run with a time limit (`fogu:vm`) | to do |

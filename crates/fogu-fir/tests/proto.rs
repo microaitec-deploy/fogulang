@@ -394,6 +394,50 @@ fn state_loop() -> Group {
     lower::lower_runtime_loop(&lower::RuntimeLoop::While { cond, body }, &slots, &[], &ctx).unwrap()
 }
 
+/// A loop the runtime would hand over, from its source and its slots.
+fn runtime_while(src: &str, slots: &[&str]) -> Group {
+    use fogu_core::runtime::ast::Stmt;
+    let program = fogu_fir::parse(src).unwrap();
+    let ctx = ModuleContext::of("loop.fg", &program);
+    let Some(Stmt::While { cond, body, .. }) = program.iter().find(|s| matches!(s, Stmt::While { .. })) else { panic!("no loop") };
+    let slots: Vec<String> = slots.iter().map(|s| s.to_string()).collect();
+    lower::lower_runtime_loop(&lower::RuntimeLoop::While { cond, body }, &slots, &[], &ctx).unwrap()
+}
+
+/// Identity (§16.5, contract 2): a list in `fir.num` is a slot of the unit, nothing else.
+#[test]
+fn a_list_is_only_ever_a_slot() {
+    let facts = |tys: &[Ty]| Facts { params: tys.to_vec(), self_stable: false, ranges: vec![None; tys.len()], elems: vec![None; tys.len()] };
+    // a variable that changes list is not a slot any more: not taken
+    let g = runtime_while("let k = 0\nwhile k < 9 {\n    k = k + 1\n    cur = ys\n}\n", &["cur", "k", "ys"]);
+    let g = passes::optimize(&g, true).unwrap();
+    let e = num::specialize(&g, 0, &facts(&[Ty::List, Ty::Int, Ty::List]), true).unwrap_err();
+    assert!(e.construct.contains("not one of the loop's own slots"), "{}", e.construct);
+    // a name made in the body for a slot is the slot itself
+    let g = runtime_while("let k = 0\nwhile k < 9 {\n    let same = xs\n    same.push(k)\n    k = k + xs.len()\n}\n", &["k", "xs"]);
+    let g = passes::optimize(&g, true).unwrap();
+    let n = Group { units: vec![num::specialize(&g, 0, &facts(&[Ty::Int, Ty::List]), true).unwrap()] };
+    let u = &n.units[0];
+    let list = u.params[1];
+    let push = &u.ops[op_at(u, Kind::Num(Num::ListPushI)) as usize];
+    let len = &u.ops[op_at(u, Kind::Num(Num::ListLen)) as usize];
+    assert_eq!((push.a, len.a), (list, list));
+    // the verifier refuses a list that an op makes
+    assert_eq!(broken(&n, |_| {}), "accepted");
+    assert_eq!(
+        broken(&n, |d| {
+            for b in &d.blocks {
+                for o in &b.ops {
+                    if o.kind == Kind::Num(Num::ListLen) {
+                        d.values[o.res[0] as usize].ty = Ty::List;
+                    }
+                }
+            }
+        }),
+        "object.identity"
+    );
+}
+
 fn op_at(u: &Unit, kind: Kind) -> OpId {
     u.ops.iter().position(|o| o.kind() == kind).unwrap() as OpId
 }

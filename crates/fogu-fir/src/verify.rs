@@ -83,6 +83,7 @@ pub fn unit(g: &Group, u: &Unit) -> R {
     let v = V { g, u };
     v.shape()?;
     v.values()?;
+    v.objects()?;
     v.ops()?;
     v.control_flow()?;
     v.states()?;
@@ -160,6 +161,26 @@ impl V<'_> {
             if !ok {
                 return self.err("value.origin", None, format!("%{} does not come from where it says ({:?} {} of {})", i, info.origin, info.index, info.producer));
             }
+        }
+        Ok(())
+    }
+
+    /// Identity (§16.5, contract 2): in `fir.num` a list is one of the unit's
+    /// parameters — the program's own object in its slot. No op makes one, no
+    /// block receives one, and the unit hands none back.
+    fn objects(&self) -> R {
+        let u = self.u;
+        if u.dialect != Dialect::Num {
+            return Ok(());
+        }
+        for (v, info) in u.values.iter().enumerate() {
+            if info.ty == Ty::List && info.origin != Origin::Param {
+                let op = (info.origin == Origin::Result).then_some(info.producer);
+                return self.err("object.identity", op, format!("%{} is a list that is not a parameter of the unit", v));
+            }
+        }
+        if u.results.contains(&Ty::List) {
+            return self.err("object.identity", None, "a unit that hands a list back".into());
         }
         Ok(())
     }

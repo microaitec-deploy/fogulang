@@ -259,6 +259,14 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
     for r in &ret {
         d.results.push(r.ty().ok_or_else(|| no("a result whose type is not known", 0))?);
     }
+    // identity (§16.5, contract 2): a list is the program's own object, reached
+    // through its slot. A variable that changes list, a list chosen where paths
+    // meet or one an op makes would be another thing than a slot: not taken
+    for (v, x) in lat.iter().enumerate() {
+        if *x == L::List && !u.params.contains(&(v as ValueId)) {
+            return Err(no("a list that is not one of the loop's own slots (a variable that changes list)", 0));
+        }
+    }
     // plan every value first: blocks are not in dominance order
     let mut plan: Vec<Plan> = (0..u.values.len()).map(|_| Plan::None).collect();
     for p in &u.params {

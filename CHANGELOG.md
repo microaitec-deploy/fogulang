@@ -21,6 +21,8 @@ be incompatible changes (spec §75).
   An op of a loop's body that fails for good (an overflow, a division by zero) now stops the loop at the op:
   the unit states, per op, what the loop's variables are there (a *frame state*, checked by the verifier and by
   the pass check), so a loop that prints or pushes before such an op is compiled too.
+  A list in a compiled unit is only ever the program's own object in its slot (`object.identity`); a loop that
+  reassigns a list variable is no longer taken (with `FOGU_FIR=1` it left the variable `nil`).
 - The spec suite runs every program a fourth time, with `FOGU_FIR=1`.
 
 ### Fixed

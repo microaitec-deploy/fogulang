@@ -1,0 +1,13 @@
+shared 46607 303 303 1
+twice 20100 201
+local 150 298
+leaves 123 123 120 0
+kept 124 59 -1
+walk 10 8 8
+walk 10 8 8
+walk 10 8 8
+changes 5050 2 [10, 20]
+changes 53 53 53
+fails 79 79
+counts 200 20100 20100 2
+nested 101 101
