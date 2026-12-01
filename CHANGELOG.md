@@ -27,6 +27,13 @@ be incompatible changes (spec §75).
 
 ### Fixed
 
+- **Windows installer (`install.ps1`) held back by antivirus.** The script downloaded the executable into the
+  temporary folder under a random name and ran it from there, and compiled a small helper to announce the PATH
+  change — what droppers do. It now downloads into the install folder under a name that is not a program's,
+  checks the SHA-256 published with the release (`SHA256SUMS` on GitHub, `fogu.exe.sha256` on the site),
+  compiles nothing, and when Windows refuses to run `fogu.exe` says why and what to do. New: `-NoPath`
+  (`FOGU_NO_PATH=1`). `fogu.exe` itself is still not code-signed.
+
 - **`fogu build --compile --runtime <an older runtime>` made an executable that did not start** (`corrupted bundle:
   trailing characters`): 0.8.7 writes the embedded files after the JSON of the bundle, which a runtime from before
   0.8.7 does not read — every `fogu desktop build` with the prebuilt hosts of the desktop library 0.7.0 (the window
