@@ -1057,40 +1057,74 @@ come from the same `ops.rs` codes and the op's own line.
 
 ### 15.2 Tests
 
-The evaluator-against-interpreter test now runs 18 programs in 7 modes: the 5 of §14.2 plus
+The evaluator-against-interpreter test now runs 19 programs in 7 modes, and a runaway
+recursion is compared in the native mode (same error, same line): the 5 of §14.2 plus
 `--native` and `--osr --native`. Two programs were added for the code generator: recursion
 with an overflow raised inside it (`fib25.fg`), and loops with ints, floats and a division
-by zero raised in a compiled loop (`bench/loop.fg` of the tests). Output, messages, lines and
+by zero raised in a compiled loop (`bench/loop.fg` of the tests), and divisions by constants
+of every kind (`bench/div.fg`). Output, messages, lines and
 exit codes are identical in every mode, on both result layouts.
 
-### 15.3 Speed of the code, against the runtime's JIT
+### 15.3 Range facts, constant division, inlining, branch order
 
-Whole-process wall time (start, parse, lower, compile, run), minimum of 9 interleaved runs
-(`bench/cmp.py`), this machine under load:
+After the first measurement (fib 1.11×, mandel 0.96×, loop 1.79× the runtime's JIT), the four
+things the runtime's JIT did and this generator did not were added — each **reused** from
+`jit.rs`, or moved to where FIR is meant to hold it:
+
+| What | Where it is now |
+| --- | --- |
+| range facts: `x % 7`, constants and a loop's counter lie in a range, so a `+ - *` on them needs no overflow check | **a pass over `fir.num`** (`ranges.rs`): `i.add.ovf` → `i.add` (and `sub`, `mul`) when the result provably fits. The counter of a loop is recognized from the IR itself: a block argument guarded by `c < h` whose `c + k` comes back under that guard. The step is checked like the others (`pass.ranges`: only with a proof, same operands), and the evaluator still computes the unchecked ops checked, so a wrong proof shows as a failure |
+| conditions as facts: after `if n < 2 { return n }`, `n >= 2`, so `n - 1` cannot overflow | the same analysis: each branch of a comparison bounds its operands in the blocks it dominates (the JIT's `Gen::facts`) |
+| the stack-limit check: a recursion too deep ends with `stack overflow (recursion too deep)` at the caller's line | the generator, as `Gen::limit_check`: one compare of the stack pointer where a function starts |
+| division and remainder by a constant as a multiplication | the generator, with the JIT's own `div_magic` and `small_magic` (made `pub`), and the dividend's range from the same analysis |
+| a function that calls itself gets its body at its call sites | the JIT's inliner, through a small `jit::inline_self` |
+| a branch that leaves a loop leaves through its first target | the JIT's own `order_branches` (made `pub`), run on the generated function |
+
+In `jit.rs` these facts live inside the code generator (`Gen::ranges`, `Gen::facts`); here the
+range analysis is one module that the pass, its check and the code generator all read.
+
+### 15.4 Speed of the code, against the runtime's JIT
+
+Minimum wall time of interleaved runs (`bench/cmp.py`), this machine. The harness starts
+faster than `fogu` (1.4 ms against 2.8 ms for `print(1)`), so the long runs are the ones to
+read:
 
 | Program | `fogu` (the runtime's JIT) | `fir-proto eval --native` | ratio |
 | --- | --- | --- | --- |
-| `bench/fib.fg` — fib(32) | 14.3 ms | 15.9 ms | 1.11× |
-| `bench/mandel.fg` | 7.9 ms | 7.6 ms | 0.96× |
-| `bench/loop.fg` — 20 million iterations | 20.5 ms | 36.6 ms | 1.79× |
+| fib(38) | 182.4 ms | 178.1 ms | **0.98×** |
+| the loop of `loop.fg`, 400 million iterations | 328.6 ms | 299.6 ms | **0.91×** |
+| `bench/mandel.fg` (start-up included) | 8.0 ms | 6.9 ms | 0.86× |
 
-So code generated from FIR is already as fast as the runtime's JIT where the work is plain
-arithmetic (`mandel`), close on calls (`fib`), and clearly slower on `loop`. The reasons are
-known, and each is something the runtime's JIT does today that this generator does not yet:
+(Stack-limit check included. Before the condition facts, fib(38) was 1.07×: the two
+subtractions of `fib` were still checked.)
 
-| What the runtime's JIT does | Effect here | Where it belongs in FIR |
-| --- | --- | --- |
-| division and remainder by a constant as a multiply-high (`div_magic`) | `i % 7` costs a real division in every iteration of `loop` | the code generator |
-| range facts: `x % 7`, constants and the counter of a `for` over constant bounds lie in a range, so `+ - *` on them need no overflow check | every `+` and `*` of `loop` is checked | a pass over `fir.num` that turns `i.add.ovf` into `i.add` (§5.1, "step 1 only") |
-| inlining of small functions into their callers | each `fib` call is a call | a pass, or Cranelift's inliner as today |
-| a branch that can leave a loop leaves through its first target (`order_branches`) | loop-invariant code is not hoisted | the code generator |
+Code generated from FIR is **not slower** than the runtime's JIT on these programs. It is
+not a fair win yet: the runtime's JIT also does things this generator does not, and they
+cost something —
 
-**This is why the runtime's JIT is not replaced yet**: by the fundamental rule, it can be
-switched to FIR only when no `bench/` program is slower. The list above is the work that
-remains for that, and it is exactly where FIR is meant to help: range facts become one
-pass every engine reads, instead of logic inside `jit.rs`.
+| The runtime's JIT has, the prototype does not | Why it matters |
+| --- | --- |
+| deadlines (`fogu:vm` timeouts) checked in loops and calls | a run with a time limit must stop |
+| lists, maps and texts in loops, with speculation and deoptimization | most real loops |
+| `match`, `math.*`, typed natives, `fogu:ffi`, sized numbers and annotations, mutual recursion | the rest of the JIT's subset |
+| calls between different compiled functions | only a function calling itself is compiled here |
 
-### 15.4 `fogu build --build`
+### 15.5 What "FIR working in Fogu" still needs
+
+The runtime's JIT is switched to FIR — the objective set for 0.8.8 — when all of this holds:
+
+1. the generator has the deadline check and uses the JIT's context (`JitCtx`) instead of its
+   own (the stack-limit check is done);
+2. FIR covers the JIT's whole subset: calls between functions, `match`, the `math` and typed
+   natives, sized numbers, and the list / map / text speculation with deoptimization
+   (`guard` and `deopt` ops, §5.1);
+3. the FIR code lives where the interpreter can call it (inside `fogu-core`, or behind a
+   hook the runtime registers), first as an opt-in next to the current JIT;
+4. `tests/spec` gives the same output and error messages on the three engines with it, and
+   `bench/cmp.py` shows no `bench/` program slower than the previous release;
+5. then the AST-walking front of `jit.rs` is removed — the point of the whole work.
+
+### 15.6 `fogu build --build`
 
 Not started ([native-build.md](native-build.md)): it needs this generator to write object
 code instead of code in memory, types proved at build time, and the calling convention with

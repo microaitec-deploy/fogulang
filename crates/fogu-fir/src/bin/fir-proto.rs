@@ -85,7 +85,17 @@ fn main() {
     if a.cmd == "interp" {
         // the reference: the tree-walking interpreter, no JIT
         unsafe { std::env::set_var("FOGU_JIT", "0") };
-        let r = fogu_core::runtime::run_file(std::path::Path::new(&a.file));
+        // on a large stack of its own, as the `fogu` command runs it
+        const MAIN_STACK: usize = 1 << 30;
+        let file = a.file.clone();
+        let run = move || {
+            fogu_core::runtime::sched::init_main_stack(MAIN_STACK);
+            fogu_core::runtime::run_file(std::path::Path::new(&file))
+        };
+        let r = match fogu_core::runtime::sched::run_on_stack(MAIN_STACK, run) {
+            Ok(r) => r,
+            Err(run) => run(),
+        };
         let _ = std::io::stdout().flush();
         if let Err(e) = r {
             eprintln!("{}", e);
@@ -120,7 +130,7 @@ fn main() {
             }
             if a.num {
                 let facts = Facts { params: a.types.clone(), self_stable: true };
-                let u = num::convert(&g, 0, &facts).unwrap_or_else(|e| die(2, e));
+                let u = num::specialize(&g, 0, &facts, true).unwrap_or_else(|e| die(2, e));
                 g = Group { units: vec![u] };
                 verify::group(&g).unwrap_or_else(|e| die(4, e));
             }
@@ -191,7 +201,7 @@ fn measure(a: &Args, program: &[fogu_core::runtime::ast::Stmt], ctx: &ModuleCont
         let t1 = Instant::now();
         let o = passes::optimize(&g, false).unwrap_or_else(|e| die(4, e));
         let t2 = Instant::now();
-        let n = num::convert(&o, 0, &facts);
+        let n = num::specialize(&o, 0, &facts, false);
         let t3 = Instant::now();
         if i >= 20 {
             t_lower.push((t1 - t0).as_secs_f64() * 1e6);

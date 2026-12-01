@@ -427,3 +427,17 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
     }
     Ok(d.finish().0)
 }
+
+/// The unit an engine compiles: the conversion, then the range facts applied
+/// (`ranges::run`). With `check`, each boundary is verified and the pass checked.
+pub fn specialize(g: &Group, idx: usize, facts: &Facts, check: bool) -> Result<Unit, Unsupported> {
+    let u = convert(g, idx, facts)?;
+    let (r, maps) = crate::ranges::run(&u);
+    if check {
+        let bad = |e: crate::verify::VerifyError| Unsupported { construct: format!("a fir.num unit that does not verify: {}", e), line: e.line };
+        crate::verify::unit(&Group { units: vec![u.clone()] }, &u).map_err(bad)?;
+        crate::verify::unit(&Group { units: vec![r.clone()] }, &r).map_err(bad)?;
+        crate::passes::check_step(&u, &r, &maps, crate::passes::Step::Ranges).map_err(bad)?;
+    }
+    Ok(r)
+}

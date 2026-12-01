@@ -1282,6 +1282,21 @@ impl cranelift_codegen::inline::Inline for Inliner<'_> {
     }
 }
 
+/// The inlining of [`Inner::inline_calls`] for one function that calls itself:
+/// its own body (when small enough) copied into its call sites, one level
+/// deep, within the same budget. For a code generator outside this module
+/// (`crates/fogu-fir`), so that it inlines exactly as the JIT does.
+#[doc(hidden)]
+pub fn inline_self(ctx: &mut Context, id: u32) -> Result<(), String> {
+    if ctx.func.dfg.num_insts() > INLINE_MAX_INSTS {
+        return Ok(());
+    }
+    let mut bodies = HashMap::new();
+    bodies.insert(id, ctx.func.clone());
+    let mut inl = Inliner { bodies: &bodies, budget: INLINE_BUDGET };
+    ctx.inline(&mut inl).map(|_| ()).map_err(|e| format!("{:?}", e))
+}
+
 /// Makes every conditional branch that can leave a loop do so through its
 /// first target (`brif c, body, exit` becomes `brif c == 0, exit, body`).
 ///
@@ -1291,7 +1306,8 @@ impl cranelift_codegen::inline::Inline for Inliner<'_> {
 /// rest of the loop body was optimized as if it were outside any loop. Then
 /// nothing loop-invariant was moved out, and values computed before the loop
 /// but used only inside it were computed again on every iteration instead.
-fn order_branches(func: &mut ir::Function) {
+#[doc(hidden)]
+pub fn order_branches(func: &mut ir::Function) {
     use cranelift_codegen::cursor::{Cursor, FuncCursor};
     use cranelift_codegen::dominator_tree::DominatorTree;
     use cranelift_codegen::ir::condcodes::CondCode;
@@ -1345,7 +1361,8 @@ fn order_branches(func: &mut ir::Function) {
 /// fitting 63 bits — or `None` when the range is too wide for that.
 /// With `m = ceil(2^s / d)` and `e = m*d - 2^s`, the quotient is exact while
 /// `hi * e < 2^s`.
-fn small_magic(d: u64, hi: u64) -> Option<(u64, u32)> {
+#[doc(hidden)]
+pub fn small_magic(d: u64, hi: u64) -> Option<(u64, u32)> {
     if d < 2 || hi >= 1 << 40 {
         return None;
     }
@@ -1367,7 +1384,8 @@ fn small_magic(d: u64, hi: u64) -> Option<(u64, u32)> {
 /// (not 0, 1, -1 or a power of two) into a multiplication (Hacker's Delight,
 /// 10-1): `q = mulhi(n, m)`, corrected by `n` when the signs of `d` and `m`
 /// differ, shifted right by the shift, plus its own sign bit.
-fn div_magic(d: i64) -> (i64, u32) {
+#[doc(hidden)]
+pub fn div_magic(d: i64) -> (i64, u32) {
     const TWO63: u64 = 1 << 63;
     let ad = d.unsigned_abs();
     let t = TWO63 + ((d as u64) >> 63);

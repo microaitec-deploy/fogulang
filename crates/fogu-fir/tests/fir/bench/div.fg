@@ -1,0 +1,16 @@
+// division and remainder by constants, as machine code: every form of the multiplier
+let acc = 0
+for i in 0..3000 {
+    const n = i * 7919 - 9000000
+    acc = acc + n / 3 + n % 3 + n / 7 + n % 7 + n / 8 + n % 8 + n / 1 + n % 1
+    acc = acc + n / -5 + n % -5 + n / -16 + n % -16 + n / 1000003 + n % 1000003
+    acc = acc + i / 10 + i % 10 + i / 641 + i % 641
+}
+print(acc)
+let big = 9223372036854775807
+let s = 0
+for k in 0..40 {
+    s = s + big / 3 - big % 11 + (0 - big) / 7 + (0 - big) % 13
+    big = big / 2
+}
+print(s, big)

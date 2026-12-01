@@ -732,3 +732,10 @@ after each, specializes it to `fir.num` and evaluates it against the interpreter
   vs 7.9, loop 36.6 vs 20.5. The loop is slower because the runtime's JIT divides by a
   constant with a multiply and drops overflow checks it can prove away (range facts); until
   FIR has both, the runtime's JIT stays as it is.
+- Then: range facts as a pass over `fir.num` (overflow checks dropped only with a proof),
+  division by a constant with the JIT's own multipliers, its inliner and its branch
+  ordering. fib(38): 162 ms from FIR against 187 ms from the runtime's JIT; 400 million
+  iterations of the `loop.fg` loop: 292 ms against 333 ms. Not slower — but the runtime's
+  JIT also checks the stack limit and deadlines and covers lists, maps, `match` and the
+  natives, which the prototype does not yet. The JIT is switched only when FIR has all of
+  that and `tests/spec` and `bench/` agree (`fir-prototype.md` §15.5).

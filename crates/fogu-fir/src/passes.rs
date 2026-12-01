@@ -15,6 +15,8 @@ use std::collections::HashMap;
 pub enum Step {
     Dce,
     FoldCleanup,
+    /// `ranges::run`: a checked op whose result provably fits becomes unchecked
+    Ranges,
 }
 
 /// Removes ops whose effects are pure or `Alloc` and whose results are unused.
@@ -186,6 +188,7 @@ pub fn optimize(g: &Group, check: bool) -> Result<Group, VerifyError> {
             let (after, maps) = match step {
                 Step::Dce => dce(&before),
                 Step::FoldCleanup => fold_cleanup(&before),
+                Step::Ranges => crate::ranges::run(&before),
             };
             out.units[i] = after;
             if check {
@@ -256,6 +259,7 @@ pub fn check_step(before: &Unit, after: &Unit, maps: &Maps, step: Step) -> Resul
             let bb = block_of(before, old);
             let allowed = match step {
                 Step::Dce => !op.kind().is_terminator() && op.nres > 0 && effects::removable(&effects::of(before, op)),
+                Step::Ranges => false,
                 Step::FoldCleanup => {
                     // (a chain of merges: the block the branch was in may itself have been merged)
                     let merged_br = op.kind().is_terminator() && before.op_succs(op).iter().any(|s| maps.merged.iter().any(|(b, p)| *b == s.block && root(*p).0 == root(bb).0));
@@ -306,6 +310,13 @@ pub fn check_step(before: &Unit, after: &Unit, maps: &Maps, step: Step) -> Resul
             };
             if !ok {
                 return fail(before, "pass.fold", Some(old), format!("'{}' was replaced by something it does not evaluate to", op.kind().text()));
+            }
+        } else if step == Step::Ranges {
+            // only a checked op that the analysis proves, into its unchecked form, same operands
+            let pair = matches!((op.kind(), nop.kind()), (Kind::Num(Num::IAddOvf), Kind::Num(Num::IAdd)) | (Kind::Num(Num::ISubOvf), Kind::Num(Num::ISub)) | (Kind::Num(Num::IMulOvf), Kind::Num(Num::IMul)));
+            let same_operands = maps.values[op.a as usize] == nop.a && maps.values[op.b as usize] == nop.b;
+            if !pair || !same_operands || !crate::ranges::proves(before, &crate::ranges::analyze(before), old) {
+                return fail(before, "pass.ranges", Some(old), format!("'{}' lost its overflow check without a proof", op.kind().text()));
             }
         } else {
             return fail(before, "pass.data", Some(old), "the op changed its kind".into());

@@ -127,6 +127,7 @@ pub struct Code {
     addr: usize,
     params: Vec<Ty>,
     results: Vec<Ty>,
+    limit: std::rc::Rc<std::sync::atomic::AtomicI64>,
 }
 
 impl Code {
@@ -143,6 +144,13 @@ impl Code {
             .collect();
         let mut out = vec![0i64; self.results.len().max(1)];
         let mut ctx = Ctx { err: 0, line: 0 };
+        // (the outermost call sets the limit; a call made while compiled code runs keeps it)
+        let here = &ctx as *const Ctx as i64;
+        let outer = self.limit.load(std::sync::atomic::Ordering::Relaxed) == 0;
+        if outer {
+            self.limit.store(here - STACK_BUDGET, std::sync::atomic::Ordering::Relaxed);
+        }
+        let _reset = Reset(outer.then(|| self.limit.clone()));
         let f: extern "C" fn(*mut Ctx, *const i64, *mut i64) = unsafe { std::mem::transmute(self.addr) };
         f(&mut ctx, bits.as_ptr(), out.as_mut_ptr());
         if ctx.err != 0 {
@@ -163,11 +171,27 @@ impl Code {
     }
 }
 
+struct Reset(Option<std::rc::Rc<std::sync::atomic::AtomicI64>>);
+
+impl Drop for Reset {
+    fn drop(&mut self) {
+        if let Some(l) = &self.0 {
+            l.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 pub struct Native {
     module: JITModule,
     helpers: HashMap<&'static str, FuncId>,
     count: usize,
+    /// the lowest address the stack pointer may reach (read by compiled code, as
+    /// the runtime's JIT reads its own): set before each call from Rust
+    limit: std::rc::Rc<std::sync::atomic::AtomicI64>,
 }
+
+/// How much stack a call from Rust lets compiled code use.
+const STACK_BUDGET: i64 = 4 << 20;
 
 impl Native {
     /// The same settings as the runtime's JIT (`jit.rs`, `Inner::new`).
@@ -202,7 +226,7 @@ impl Native {
             let id = module.declare_function(name, Linkage::Import, &sig).map_err(|e| e.to_string())?;
             helpers.insert(*name, id);
         }
-        Ok(Native { module, helpers, count: 0 })
+        Ok(Native { module, helpers, count: 0, limit: std::rc::Rc::new(std::sync::atomic::AtomicI64::new(0)) })
     }
 
     pub fn compile(&mut self, u: &Unit) -> Result<Code, String> {
@@ -231,8 +255,12 @@ impl Native {
         let mut fbc = FunctionBuilderContext::new();
         {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-            Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ctx_ptr: None, out_ptr: None, ovf: None, fail: None, prop: None }.unit()?;
+            Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: std::rc::Rc::as_ptr(&self.limit) as i64, ctx_ptr: None, out_ptr: None, ovf: None, fail: None, prop: None }.unit()?;
         }
+        // a function that calls itself gets its own body at its call sites (the runtime's own rule)
+        fogu_core::runtime::jit::inline_self(&mut ctx, body.as_u32())?;
+        // a branch that can leave a loop leaves through its first target (the runtime's own pass)
+        fogu_core::runtime::jit::order_branches(&mut ctx.func);
         self.module.define_function(body, &mut ctx).map_err(|e| format!("{:?}", e))?;
         self.module.clear_context(&mut ctx);
 
@@ -280,7 +308,7 @@ impl Native {
         self.module.define_function(thunk, &mut ctx).map_err(|e| format!("{:?}", e))?;
         self.module.clear_context(&mut ctx);
         self.module.finalize_definitions().map_err(|e| format!("{:?}", e))?;
-        Ok(Code { addr: self.module.get_finalized_function(thunk) as usize, params, results: u.results.clone() })
+        Ok(Code { addr: self.module.get_finalized_function(thunk) as usize, params, results: u.results.clone(), limit: self.limit.clone() })
     }
 }
 
@@ -294,6 +322,8 @@ struct Gen<'a> {
     blocks: Vec<ir::Block>,
     ctx_ptr: Option<ir::Value>,
     out_ptr: Option<ir::Value>,
+    ranges: crate::ranges::Ranges,
+    limit_addr: i64,
     /// cold exits: an overflow, a failed helper, an error of a callee
     ovf: Option<ir::Block>,
     fail: Option<ir::Block>,
@@ -378,19 +408,96 @@ impl Gen<'_> {
         self.b.switch_to_block(cont);
     }
 
-    /// After a call of a compiled function: its error, and its line, stand.
-    fn check_callee(&mut self) {
+    /// After a call of a compiled function: its error stands, and its line —
+    /// or this call's line, when the callee failed before its first statement.
+    fn check_callee(&mut self, line: u32) {
         let eb = match self.prop {
             Some(b) => b,
             None => {
-                let b = self.exit_block(None, false);
-                self.prop = Some(b);
-                b
+                let cur = self.b.current_block().unwrap();
+                let blk = self.b.create_block();
+                self.b.set_cold_block(blk);
+                self.b.append_block_param(blk, types::I64);
+                self.b.switch_to_block(blk);
+                let ctx = self.ctx_ptr.unwrap();
+                let mine = self.b.block_params(blk)[0];
+                let theirs = self.b.ins().load(types::I64, MemFlagsData::trusted(), ctx, 8);
+                let none = self.b.ins().icmp_imm_s(IntCC::Equal, theirs, 0);
+                let l = self.b.ins().select(none, mine, theirs);
+                self.b.ins().store(MemFlagsData::trusted(), l, ctx, 8);
+                self.zero_return();
+                self.b.switch_to_block(cur);
+                self.prop = Some(blk);
+                blk
             }
         };
         let e = self.b.ins().load(types::I64, MemFlagsData::trusted(), self.ctx_ptr.unwrap(), 0);
         let cont = self.b.create_block();
-        self.b.ins().brif(e, eb, &[], cont, &[]);
+        let l = self.line_arg(line);
+        self.b.ins().brif(e, eb, &[l], cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    /// Division or remainder by a constant that is not 0 or -1, as the runtime's JIT
+    /// writes it (`Gen::div_const`), with its own multipliers (`div_magic`, `small_magic`).
+    fn div_const(&mut self, div: bool, a: ir::Value, d: i64, known: Option<(i64, i64)>) -> ir::Value {
+        use fogu_core::runtime::jit::{div_magic, small_magic};
+        if d == 1 {
+            return if div { a } else { self.b.ins().iconst(types::I64, 0) };
+        }
+        let ad = d.unsigned_abs();
+        let q = if ad.is_power_of_two() {
+            let k = ad.trailing_zeros() as i64;
+            // rounds toward zero: negative values get 2^k - 1 added first
+            let sign = self.b.ins().sshr_imm_s(a, 63);
+            let bias = self.b.ins().ushr_imm_s(sign, 64 - k);
+            let t = self.b.ins().iadd(a, bias);
+            if !div {
+                let low = self.b.ins().band_imm_s(t, (ad - 1) as i64);
+                return self.b.ins().isub(low, bias);
+            }
+            let q = self.b.ins().sshr_imm_s(t, k);
+            if d < 0 { self.b.ins().ineg(q) } else { q }
+        } else if let Some((m, s)) = known.and_then(|(lo, hi)| if lo >= 0 { small_magic(ad, hi as u64) } else { None }) {
+            // a dividend known to be small and not negative: one multiplication and a shift
+            let p = self.b.ins().imul_imm_s(a, m as i64);
+            let q = self.b.ins().ushr_imm_s(p, s as i64);
+            if d < 0 { self.b.ins().ineg(q) } else { q }
+        } else {
+            let (m, s) = div_magic(d);
+            let mc = self.b.ins().iconst(types::I64, m);
+            let mut q = self.b.ins().smulhi(a, mc);
+            if d > 0 && m < 0 {
+                q = self.b.ins().iadd(q, a);
+            } else if d < 0 && m > 0 {
+                q = self.b.ins().isub(q, a);
+            }
+            if s > 0 {
+                q = self.b.ins().sshr_imm_s(q, s as i64);
+            }
+            let sign = self.b.ins().ushr_imm_s(q, 63);
+            self.b.ins().iadd(q, sign)
+        };
+        if div {
+            return q;
+        }
+        let qd = self.b.ins().imul_imm_s(q, d);
+        self.b.ins().isub(a, qd)
+    }
+
+    /// The stack pointer against the limit: a recursion too deep ends with the
+    /// interpreter's error, as in the runtime's JIT (`Gen::limit_check`).
+    fn limit_check(&mut self, line: u32) {
+        let sp = self.b.ins().get_stack_pointer(types::I64);
+        let at = self.b.ins().iconst(types::I64, self.limit_addr);
+        // an atomic load: the runtime's watchdog writes the limit from another thread
+        let lim = self.b.ins().atomic_load(types::I64, MemFlagsData::trusted(), at);
+        let over = self.b.ins().icmp(IntCC::UnsignedLessThan, sp, lim);
+        // no line: the function has not reached its first statement, so the caller's stands
+        let _ = line;
+        let eb = self.exit_block(Some(ops::CODE_STACK), false);
+        let cont = self.b.create_block();
+        self.b.ins().brif(over, eb, &[], cont, &[]);
         self.b.switch_to_block(cont);
     }
 
@@ -435,23 +542,16 @@ impl Gen<'_> {
             }
         }
         // reverse post-order: a block after the blocks that dominate it
-        let mut order = Vec::new();
-        let mut seen = vec![false; u.blocks.len()];
-        fn dfs(u: &Unit, b: u32, seen: &mut [bool], order: &mut Vec<u32>) {
-            seen[b as usize] = true;
-            for s in u.op_succs(u.terminator(b)) {
-                if !seen[s.block as usize] {
-                    dfs(u, s.block, seen, order);
-                }
-            }
-            order.push(b);
-        }
-        dfs(u, 0, &mut seen, &mut order);
-        order.reverse();
-
+        let order = u.rpo();
+        let mut checked = u.kind != UnitKind::Function;
         for bi in order {
             self.b.switch_to_block(self.blocks[bi as usize]);
             let blk = u.blocks[bi as usize];
+            if !checked {
+                // a function: the stack limit, once, where it starts
+                checked = true;
+                self.limit_check(u.lines[blk.first as usize]);
+            }
             for oi in blk.first..blk.end {
                 let op = &u.ops[oi as usize];
                 let line = u.lines[oi as usize];
@@ -493,10 +593,14 @@ impl Gen<'_> {
                         self.trap_overflow(of, line);
                         Some(r)
                     }
-                    // a constant divisor that is not 0 or -1 cannot fail: the instruction itself
+                    Num::IAdd => Some(self.b.ins().iadd(x.unwrap(), y.unwrap())),
+                    Num::ISub => Some(self.b.ins().isub(x.unwrap(), y.unwrap())),
+                    Num::IMul => Some(self.b.ins().imul(x.unwrap(), y.unwrap())),
+                    // a constant divisor that is not 0 or -1 cannot fail: a multiplication
                     Num::IDiv | Num::IRem if const_int(u, op.b).is_some_and(|d| d != 0 && d != -1) => {
-                        let (a, b) = (x.unwrap(), y.unwrap());
-                        Some(if o == Num::IDiv { self.b.ins().sdiv(a, b) } else { self.b.ins().srem(a, b) })
+                        let d = const_int(u, op.b).unwrap();
+                        let known = self.ranges.of(op.a, bi);
+                        Some(self.div_const(o == Num::IDiv, x.unwrap(), d, known))
                     }
                     Num::IDiv | Num::IRem | Num::IPow => {
                         let name = match o {
@@ -536,7 +640,7 @@ impl Gen<'_> {
                         let fr = self.module.declare_func_in_func(self.me, self.b.func);
                         let inst = self.b.ins().call(fr, &args);
                         let r = self.b.inst_results(inst)[0];
-                        self.check_callee();
+                        self.check_callee(line);
                         Some(r)
                     }
                     Num::CallNative => {

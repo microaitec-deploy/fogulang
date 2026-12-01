@@ -145,6 +145,10 @@ opcodes!(Num {
     IConst = "i.const",
     FConst = "f.const",
     BConst = "b.const",
+    // unchecked: a pass proved that the result fits (ranges.rs)
+    IAdd = "i.add",
+    ISub = "i.sub",
+    IMul = "i.mul",
     IAddOvf = "i.add.ovf",
     ISubOvf = "i.sub.ovf",
     IMulOvf = "i.mul.ovf",
@@ -439,6 +443,72 @@ impl Unit {
         for s in self.op_succs(op) {
             out.extend_from_slice(self.succ_values(s));
         }
+    }
+
+    /// The blocks in reverse post-order: a block after the blocks that dominate it.
+    pub fn rpo(&self) -> Vec<BlockId> {
+        fn dfs(u: &Unit, b: u32, seen: &mut [bool], order: &mut Vec<u32>) {
+            seen[b as usize] = true;
+            for s in u.op_succs(u.terminator(b)) {
+                if !seen[s.block as usize] {
+                    dfs(u, s.block, seen, order);
+                }
+            }
+            order.push(b);
+        }
+        let mut order = Vec::new();
+        let mut seen = vec![false; self.blocks.len()];
+        dfs(self, 0, &mut seen, &mut order);
+        order.reverse();
+        order
+    }
+
+    /// `dom[b][d]`: block `d` dominates block `b`.
+    pub fn dominators(&self) -> Vec<Vec<bool>> {
+        let n = self.blocks.len();
+        let mut preds: Vec<Vec<u32>> = vec![Vec::new(); n];
+        for b in 0..n as u32 {
+            for s in self.op_succs(self.terminator(b)) {
+                preds[s.block as usize].push(b);
+            }
+        }
+        let mut dom = vec![vec![true; n]; n];
+        dom[0] = vec![false; n];
+        dom[0][0] = true;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in 1..n {
+                let mut new = vec![true; n];
+                for p in &preds[b] {
+                    for (x, d) in new.iter_mut().zip(&dom[*p as usize]) {
+                        *x = *x && *d;
+                    }
+                }
+                new[b] = true;
+                if new != dom[b] {
+                    dom[b] = new;
+                    changed = true;
+                }
+            }
+        }
+        dom
+    }
+
+    /// The block in which each value is defined.
+    pub fn def_blocks(&self) -> Vec<BlockId> {
+        let mut at = vec![0u32; self.values.len()];
+        for (bi, b) in self.blocks.iter().enumerate() {
+            for a in self.args_of(bi as u32) {
+                at[*a as usize] = bi as u32;
+            }
+            for oi in b.first..b.end {
+                for r in self.results(&self.ops[oi as usize]) {
+                    at[r as usize] = bi as u32;
+                }
+            }
+        }
+        at
     }
 
     pub fn terminator(&self, b: BlockId) -> &Op {

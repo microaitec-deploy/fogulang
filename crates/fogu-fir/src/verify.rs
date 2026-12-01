@@ -56,7 +56,7 @@ fn operand_tys(kind: Kind) -> Option<&'static [Ty]> {
         Kind::Core(Core::CellSet) => &[Cell, Any],
         Kind::Core(Core::ErrorTrace) => &[Error],
         Kind::Num(o) => match o {
-            Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::IDiv | Num::IRem | Num::IPow => &[Int, Int],
+            Num::IAdd | Num::ISub | Num::IMul | Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::IDiv | Num::IRem | Num::IPow => &[Int, Int],
             Num::ICmpEq | Num::ICmpNe | Num::ICmpLt | Num::ICmpLe | Num::ICmpGt | Num::ICmpGe => &[Int, Int],
             Num::FAdd | Num::FSub | Num::FMul | Num::FDiv | Num::FRem | Num::FPow => &[Float, Float],
             Num::FCmpEq | Num::FCmpNe | Num::FCmpLt | Num::FCmpLe | Num::FCmpGt | Num::FCmpGe => &[Float, Float],
@@ -372,34 +372,7 @@ impl V<'_> {
 
     fn ssa(&self) -> R {
         let u = self.u;
-        let n = u.blocks.len();
-        // dominators: dom[b] = the blocks that dominate b (iterative, sets as bit vectors)
-        let mut preds: Vec<Vec<u32>> = vec![Vec::new(); n];
-        for b in 0..n as u32 {
-            for s in u.op_succs(u.terminator(b)) {
-                preds[s.block as usize].push(b);
-            }
-        }
-        let mut dom = vec![vec![true; n]; n];
-        dom[0] = vec![false; n];
-        dom[0][0] = true;
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for b in 1..n {
-                let mut new = vec![true; n];
-                for p in &preds[b] {
-                    for (x, d) in new.iter_mut().zip(&dom[*p as usize]) {
-                        *x = *x && *d;
-                    }
-                }
-                new[b] = true;
-                if new != dom[b] {
-                    dom[b] = new;
-                    changed = true;
-                }
-            }
-        }
+        let dom = u.dominators();
         // where each value is defined: (block, position); -1: at the start of the block
         let mut at: Vec<(u32, i64)> = vec![(0, -1); u.values.len()];
         for (bi, b) in u.blocks.iter().enumerate() {

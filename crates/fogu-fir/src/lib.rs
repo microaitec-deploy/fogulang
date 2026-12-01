@@ -13,6 +13,7 @@ pub mod lower;
 pub mod num;
 pub mod passes;
 pub mod print;
+pub mod ranges;
 pub mod scan;
 pub mod sem;
 pub mod verify;

@@ -17,6 +17,7 @@ fn programs() -> Vec<PathBuf> {
     out.push(root().join("../../bench/mandel.fg"));
     out.push(root().join("tests/fir/bench/fib25.fg"));
     out.push(root().join("tests/fir/bench/loop.fg"));
+    out.push(root().join("tests/fir/bench/div.fg"));
     out.sort();
     out
 }
@@ -49,6 +50,17 @@ fn evaluator_agrees_with_the_interpreter() {
             assert_eq!(got, want, "{} {:?}", f.display(), mode);
         }
     }
+}
+
+/// Compiled code checks the stack: a recursion without an end stops with the
+/// interpreter's own error (the reference evaluator has no such limit, so this
+/// is compared in the native mode only).
+#[test]
+fn native_code_checks_the_stack() {
+    let f = root().join("tests/fir/native/stack.fg");
+    let want = run(&["interp"], &f);
+    assert!(want.1.contains("stack overflow (recursion too deep)"), "{:?}", want);
+    assert_eq!(run(&["eval", "--native"], &f), want);
 }
 
 /// Every unit of every program verifies after the lowering and after every step.
@@ -321,6 +333,37 @@ fn a_wrong_pass_is_caught() {
     let at = after.ops[k].a as usize;
     after.consts[at] = Const::Int(13);
     assert_eq!(rule_of(passes::check_step(before, &after, &maps, Step::FoldCleanup)), "pass.fold");
+}
+
+/// The range pass drops an overflow check only with a proof, and the check
+/// of the step refuses a check dropped without one.
+#[test]
+fn range_facts_are_proved() {
+    use fogu_fir::ranges;
+    let (p, c) = lower_file("bench/loop.fg");
+    let g = passes::optimize(&lower::lower_loop(&p, 0, &c).unwrap(), true).unwrap();
+    let before = num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false }).unwrap();
+    let (after, maps) = ranges::run(&before);
+    assert_eq!(rule_of(passes::check_step(&before, &after, &maps, Step::Ranges)), "accepted");
+    let count = |u: &Unit, k: Num| u.ops.iter().filter(|o| o.kind() == Kind::Num(k)).count();
+    // `(i % 7) * 3` and the counter's `+ 1` are proved; `sum + …` is not: it stays checked
+    assert_eq!((count(&after, Num::IMul), count(&after, Num::IAdd), count(&after, Num::IAddOvf)), (1, 1, 1));
+    // a pass that drops the check of `sum + …` too
+    let mut d = Draft::from_unit(&before);
+    for b in &mut d.blocks {
+        for o in &mut b.ops {
+            if o.kind == Kind::Num(Num::IAddOvf) {
+                o.kind = Kind::Num(Num::IAdd);
+            }
+        }
+    }
+    let (wrong, maps) = d.finish();
+    assert_eq!(rule_of(passes::check_step(&before, &wrong, &maps, Step::Ranges)), "pass.ranges");
+    // the counter of a loop: its range at the header, and the tighter one in the body
+    let r = ranges::analyze(&before);
+    let counter = before.args_of(1)[0];
+    assert_eq!(r.of(counter, 1), Some((0, 20000000)));
+    assert_eq!(r.of(counter, 2), Some((0, 19999999)));
 }
 
 #[test]

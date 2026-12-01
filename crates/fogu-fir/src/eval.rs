@@ -127,13 +127,11 @@ impl<'g> Machine<'g> {
                 let facts = Facts { params, self_stable };
                 let key = (idx, facts.clone());
                 if !self.cache.contains_key(&key) {
-                    let nu = num::convert(g, idx, &facts).ok().map(Rc::new);
-                    if let Some(nu) = &nu {
-                        let one = Group { units: vec![(**nu).clone()] };
-                        if let Err(e) = crate::verify::unit(&one, nu) {
-                            return harness(&format!("the fir.num unit does not verify: {}", e));
-                        }
-                    }
+                    let nu = match num::specialize(g, idx, &facts, true) {
+                        Ok(u) => Some(Rc::new(u)),
+                        Err(e) if e.construct.contains("does not verify") => return harness(&e.construct),
+                        Err(_) => None,
+                    };
                     self.cache.insert(key.clone(), nu);
                 }
                 if let Some(nu) = self.cache[&key].clone() {
@@ -162,7 +160,11 @@ impl<'g> Machine<'g> {
             EV::Clos(c) => {
                 let u = &self.g.units[c.unit];
                 args.resize(u.n_params as usize, EV::V(Value::Nil));
-                let mut out = self.call_unit(c.unit, args, c.caps.clone(), Some(c))?;
+                // (an error without a line: the callee failed before its first statement)
+                let mut out = self.call_unit(c.unit, args, c.caps.clone(), Some(c)).map_err(|e| match e {
+                    Stop::Runtime { msg, line: 0 } => Stop::Runtime { msg, line },
+                    other => other,
+                })?;
                 Ok(out.pop().unwrap_or(EV::V(Value::Nil)))
             }
             EV::V(Value::NativeFn(f)) => {
@@ -375,6 +377,19 @@ impl<'g> Machine<'g> {
                             Num::IAddOvf | Num::FAdd => bin(vals, B::Add)?,
                             Num::ISubOvf | Num::FSub => bin(vals, B::Sub)?,
                             Num::IMulOvf | Num::FMul => bin(vals, B::Mul)?,
+                            // unchecked: proved to fit. The evaluator still checks, so a wrong proof shows
+                            Num::IAdd | Num::ISub | Num::IMul => {
+                                let b = match o {
+                                    Num::IAdd => B::Add,
+                                    Num::ISub => B::Sub,
+                                    _ => B::Mul,
+                                };
+                                match bin(vals, b) {
+                                    Ok(v) => v,
+                                    Err(Stop::Runtime { .. }) => return harness("an unchecked op overflowed: its range proof is wrong"),
+                                    Err(h) => return Err(h),
+                                }
+                            }
                             Num::IDiv | Num::FDiv => bin(vals, B::Div)?,
                             Num::IRem | Num::FRem => bin(vals, B::Rem)?,
                             Num::IPow | Num::FPow => bin(vals, B::Pow)?,
