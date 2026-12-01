@@ -3,412 +3,405 @@
 | | |
 | --- | --- |
 | **Implements** | step 0 of [fir.md](fir.md) (§11) |
-| **Status** | Specification. No code until the stabilization phase ends |
+| **Status** | Specification in progress. No code until the stabilization phase ends |
+| **Sections** | §1–§2 written; §3–§13 drafts, refined one at a time |
 | **Written** | 2026-12-01 |
 
-The prototype answers one question: **can FIR represent the parts of Fogu the JIT needs —
-and closures, tuples, `?` and `defer` — as a real intermediate representation, cheaply
-enough?** It does not compile anything to machine code. Code generation from FIR is step 1.
+## How to read this document
 
-## 1. Scope
+Three levels, kept apart:
 
-**In:**
+| Level | Where | Changes when |
+| --- | --- | --- |
+| **Architecture** | [fir.md](fir.md): the problem, the principles, the scope, the success criteria | only through a new review of the proposal |
+| **Specification** | this document: the contracts the prototype must respect — components and their boundaries, identities and relations, op semantics, invariants, acceptance criteria | when a contract is found wrong, with the reason written here |
+| **Implementation** | the code, and the notes marked *Implementation note* here: Rust types, table layouts, algorithms, sizes | freely, as long as the contracts hold; sizes and speeds are **hypotheses to measure**, never requirements before measuring |
 
-| Input | Why |
+A statement in this document is a contract unless it is marked *Implementation note*.
+
+## 1. Objective and scope
+
+The prototype demonstrates one thing: **FIR can represent the parts of Fogu the JIT needs —
+and closures, tuples, `?` and `defer` — as a real intermediate representation, built on
+demand, cheaply enough.** It generates no machine code: code generation from FIR is step 1
+of [fir.md](fir.md).
+
+**Inputs:**
+
+| Input | What it exercises |
 | --- | --- |
-| `bench/fib.fg` — the function `fib` | direct recursion, calls through a global, checked arithmetic |
+| `bench/fib.fg` — the function `fib` | direct recursion, a call through a global, checked arithmetic |
 | `bench/loop.fg` — the top-level `for` loop | a loop compiled by on-stack replacement (OSR), a carried variable |
-| `bench/mandel.fg` — the two nested `for` loops and the inner `while` | floats, mixed int/float arithmetic, `&&` as control flow, nested loops |
-| `tests/fir/closure.fg` (new) | a captured variable that the closure changes |
+| `bench/mandel.fg` — the nested `for` loops and the inner `while` | floats, mixed int/float arithmetic, `&&` as control flow, nested loops |
+| `tests/fir/closure.fg` (new) | a captured variable the closure changes |
 | `tests/fir/tuple_try.fg` (new) | `return a, b`, `const v, err = f()`, `f()?` |
-| `tests/fir/defer.fg` (new) | `defer f(x)`, several defers, a `return` and an error |
+| `tests/fir/defer.fg` (new) | `defer f(x)`, several defers, a `return`, an error |
 
-**Out:** structs, `match`, strings beyond literals passed to `print`, lists and maps (the
-JIT's speculation ops are specified in §5.3 but built in step 1), `fg` tasks, channels,
-`select`, imports, default parameters that are used, variadic parameters. A function using
-any of them is **rejected** by the lowering with the construct's name and line — the same
-outcome an engine gives for an op it does not support.
+**Excluded:** structs, `match`, strings beyond literals given to `print`, lists and maps,
+`fg` tasks, channels, `select`, imports, sized numbers and type annotations, default
+parameters that are used, variadic parameters. A unit using any of them is **rejected**
+(§2.4) — the outcome an engine gives today for code it does not compile.
 
-**Deliverables:** the crate of §2, the lowering, the verifier, the passes, the printer, the
-reference evaluator (§9), the tests (§11) and the measurement report (§10).
+## 2. Internal architecture and component boundaries
 
-## 2. Where the code lives
+This section fixes how FIR is born, who builds it, who validates it and how it reaches its
+consumers. The rest of the specification fills in what each component does.
+
+### 2.1 The pipeline
+
+```text
+             parser ──▶ AST ──▶ resolver ──▶ (program accepted)        interpreter runs the AST
+                         │                                              (never reads FIR)
+                         │
+   requester (an engine) │ asks for one unit, with the facts it knows
+   ──────────────────────┼───────────────────────────────────────────────────────────────────
+                         ▼
+                   ┌───────────┐   Unsupported(construct, position)  ──▶ requester falls back
+                   │ lowering  │──────────────────────────────────────────────────────────────
+                   └─────┬─────┘
+                         │ fir.core unit
+                         ▼
+                   ┌───────────┐
+                   │ verifier  │   (debug builds and tests)
+                   └─────┬─────┘
+                         ▼
+                   ┌───────────┐   each pass followed by the verifier and its pass check
+                   │  passes   │   (debug builds and tests)
+                   └─────┬─────┘
+                         ▼
+                   ┌───────────┐   facts: parameter types, stable bindings
+                   │ conversion│──── Unsupported ──▶ requester falls back
+                   └─────┬─────┘
+                         │ fir.num unit (or fir.core, for a consumer of fir.core)
+                         ▼
+                   ┌───────────┐
+                   │ verifier  │
+                   └─────┬─────┘
+                         ▼
+                     consumer            the JIT (step 1), the VM, the mcu compiler (later),
+                                         the printer, the reference evaluator (prototype only)
+```
+
+### 2.2 Components and their responsibilities
+
+| Component | Responsible for | Input | Output | Must not |
+| --- | --- | --- | --- | --- |
+| **Parser** | the syntax; the AST | source | AST | — (unchanged by FIR) |
+| **Resolver** | diagnostics about the written program | AST | errors and warnings for `fogu check` and before a run | — (unchanged; stays on the AST, fir.md §2) |
+| **Requester** | deciding *which* unit and *when* (thresholds, hotness) | its own state | a request: unit + facts | build FIR itself; read FIR it did not ask for |
+| **Lowering** | the only translation AST → `fir.core` | unit reference + static module context | a `fir.core` unit, or `Unsupported` | produce user diagnostics; evaluate code; read run-time values; put AST nodes or pointers into the unit |
+| **Verifier** | checking the invariants of §9 | a unit (and, for a pass check, the unit before the pass) | ok, or a `VerifyError` | change the unit; repair anything |
+| **Passes** | transforming a unit within their contracts (§9.3) | a unit | a unit | move an op to another block (prototype); break a contract |
+| **Conversion** | lowering one dialect into another (`fir.core` → `fir.num`) | a unit + facts | a unit of the target dialect, or `Unsupported` | keep an op of the source dialect |
+| **Consumer** | using a unit (compile it, print it, evaluate it) | a verified unit + the facts | its own product | read the AST of the unit it received (no side channel: everything it needs is in the unit and the facts) |
+| **Printer** | the text form (§10) | a unit | text | change the unit |
+| **Reference evaluator** | proving the unit carries the program's meaning (§12) | a unit + arguments | output, error, written-back values | ship in any release |
+
+Two boundaries matter most:
+
+- **The lowering is the only reader of the AST on the engines' side.** Everything an engine
+  learns about a unit, it learns from FIR. A consumer that reaches back into the AST is a
+  defect — it is how FIR would turn into "the AST moved into another structure".
+- **The resolver and FIR do not overlap.** The resolver judges the written program and talks
+  to the programmer. FIR receives a program the resolver already accepted and talks only to
+  engines. FIR repeats no diagnostic.
+
+### 2.3 Static and dynamic information
+
+| | `fir.core` | `fir.num` (and other target dialects) |
+| --- | --- | --- |
+| Built from | the AST and the static module context only | a `fir.core` unit + **facts** from the requester |
+| Depends on run-time values | no | yes, only through the facts |
+| May be cached | yes, per unit (§2.6) | yes, per unit and facts |
+
+**Static module context** (given to the lowering): the file, the names bound at module level,
+which native globals are not shadowed.
+
+**Facts** (given to the conversion): the parameter types of the specialization (`int`,
+`float`, `bool`), which global bindings are stable and what they hold, and the redefinition
+epoch under which those facts were read (`REDEFINE_EPOCH`). A unit built under one epoch is
+not used under another — the JIT's rule today.
+
+Keeping the two apart makes the lowering a pure function of the AST: the same unit gives the
+same `fir.core`, whatever the program has done so far.
+
+### 2.4 The three error channels
+
+| Channel | Meaning | Who handles it | Visible to the user |
+| --- | --- | --- | --- |
+| **`Unsupported { construct, position }`** | the unit uses something the lowering or a conversion does not represent (yet) | the requester: it falls back, as the JIT bails today (`--jit-debug` names the construct and line) | no, except in the debugging output engines already have |
+| **`VerifyError { rule, op, position }`** | a component produced invalid FIR: a **bug** | debug builds and tests fail on it; release builds do not run the verifier | no — never a diagnostic about user code |
+| **Run-time errors** of the program | the program fails while compiled code runs | the engine raises the interpreter's message, with the op's file and line | yes, exactly as the interpreter shows it |
+
+FIR never produces a user-facing error **while it is being built**. A program that the
+interpreter would run either gets a unit or gets `Unsupported`; it never gets a new message.
+
+### 2.5 Interfaces between components
+
+The contracts, independent of the exact Rust signatures:
+
+```text
+lower(unit: UnitRef, module: &ModuleContext)          -> Result<Unit<Core>, Unsupported>
+verify(unit: &Unit<D>)                                -> Result<(), VerifyError>
+check_pass(before: &Unit<D>, after: &Unit<D>, pass)   -> Result<(), VerifyError>
+run(unit: Unit<D>, pipeline: &[Pass])                 -> Unit<D>
+convert_num(unit: &Unit<Core>, facts: &Facts)         -> Result<Unit<Num>, Unsupported>
+print(unit: &Unit<D>)                                 -> String
+```
+
+- `UnitRef` names a function body or a loop statement **inside an AST the caller keeps
+  alive**; the unit built from it holds no reference to it (§2.2).
+- A `Unit` is a self-contained value: it can be printed, verified, evaluated or compiled with
+  nothing but itself and the facts.
+- Every interface is deterministic: the same inputs give the same unit, op for op, value for
+  value — so golden tests (§12) are stable.
+
+### 2.6 Lifetime, ownership and caching
+
+- A unit is **owned by the requester** and lives for one request; it is dropped as a whole
+  when the consumer is done.
+- **Caching** is allowed and optional: a `fir.core` unit per body, a target unit per body and
+  facts. A cache entry must not outlive the AST body it came from — the JIT's existing rule
+  (a `Weak` to the body, so a new body at the same address never inherits an old entry).
+  Whether caching pays is measured (§12), not assumed.
+- *Implementation note:* the prototype may skip caching entirely; its measurements build each
+  unit from scratch.
+
+### 2.7 Threads and isolation
+
+- FIR is built, verified and consumed **on the thread of the worker that asked for it**.
+  Units are never shared between workers; nothing requires them to be `Send`.
+- There is no global mutable state; a cache, if any, is per thread — the isolation
+  fundamental of the engineering principles.
+
+### 2.8 When FIR is built
+
+Only when a requester asks (fir.md §7). In the prototype, the requester is the `fir-proto`
+harness, which asks for the units of §1 exactly as the JIT would choose them: a function
+after its call threshold, a loop when the JIT would enter it by OSR. Start-up and cold code
+never build FIR. §11 specifies the experimental link to the JIT.
+
+### 2.9 Where the code lives
 
 - A workspace crate **`crates/fogu-fir`**, depending only on `fogu-core` and `std`. It is
-  **not a dependency of the `fogu` binary**: the release executable is byte-for-byte
-  unaffected by the prototype.
-- A harness binary `fir-proto` in that crate:
+  **not a dependency of the `fogu` binary**: the release executable is unchanged by the
+  prototype.
+- The harness binary `fir-proto` in that crate:
 
   ```text
   fir-proto print   <file.fg> [--fn name] [--dialect core|num] [--types int,float]
-  fir-proto verify  <file.fg>                  # every unit, every pass boundary
-  fir-proto eval    <file.fg>                  # the reference evaluator of §9
-  fir-proto measure <file.fg> [--runs 200]     # §10
+  fir-proto verify  <file.fg>                  # every unit, at every boundary
+  fir-proto eval    <file.fg>                  # the reference evaluator
+  fir-proto measure <file.fg> [--runs 200]     # §12
   ```
 
-- The only change to `fogu-core`: `#[doc(hidden)] pub` on the functions the evaluator
-  reuses so that it gives the interpreter's results and messages — `interpreter::eval_binary`
-  and `interpreter::destructure` (`Value::is_truthy` and `ops.rs` are already public).
-  Nothing else in `fogu-core` changes.
+- The only change to `fogu-core`: `#[doc(hidden)] pub` on the functions the reference
+  evaluator reuses to give the interpreter's results and messages
+  (`interpreter::eval_binary`, `interpreter::destructure`; `Value::is_truthy` and `ops.rs`
+  are already public).
 
-## 3. Compilation units
+### 2.10 What this section decides, and what it leaves
 
-A **unit** is what an engine asks for. Two kinds, matching what the JIT compiles today:
+| Decided here (specification) | Left to later sections | Left to implementation |
+| --- | --- | --- |
+| the components, their responsibilities and what each must not do | the data model (§3) | Rust signatures and module layout |
+| the lowering as the only AST reader on the engines' side | the op sets (§4, §5) | caching or not, and its keys |
+| static context vs facts | SSA construction (§6, §8) | how facts are represented |
+| the three error channels | the verifier's rules (§9) | how `Unsupported` is surfaced in `--jit-debug` |
+| units are self-contained, owned by the requester, per thread | the text form (§10) | |
 
-| Unit | Built from | Parameters | Results |
-| --- | --- | --- | --- |
-| **function** | a `fn` body (`FnDecl` or `Expr::Fn`) | its parameters, then its captures (§6.4) | its return values |
-| **loop** | one `while` or `for` statement (OSR) | the variables the loop reads that are defined outside it (*live-in*) | the outer variables it assigns (*live-out*), written back when it ends |
+---
 
-A loop unit is exactly the JIT's slot array made explicit: live-ins are parameters, live-outs
-are the results of its exit. Nested loops inside a unit are ordinary blocks of that unit.
+*§3–§13 below are drafts carried over from the first version of this specification. Each will
+be refined in its turn, with the same separation between contracts and implementation notes.*
 
-`fir.core` is built **once per unit**, untyped (values are `any` unless a literal says
-otherwise). `fir.num` is a **specialization** of it for given parameter types
-(`int`, `float`, `bool`), as the JIT specializes per argument types today: the same
-`fir.core` unit can give several `fir.num` units.
+## 3. Data model *(draft)*
 
-## 4. Data structures
+**Contracts:**
+
+- A unit has blocks, ops and values. Identifiers (`ValueId`, `BlockId`, `OpId`) are unique
+  within their unit and mean nothing outside it.
+- Every value has: an id, a type, an origin (op result, block argument, parameter, capture),
+  its producer (the op or the block) and its index (which result, argument, parameter or
+  capture). Its identity does not depend on where it is stored (fir.md §5).
+- An op has a kind (dialect + opcode), operands (values), zero or more results, successors if
+  it is a terminator, and a source position (file, line, column).
+- A block has arguments (values) and a list of ops whose last one is its only terminator.
+- Uses are derivable from the ops; a component that needs them computes them.
+
+*Implementation note* (a hypothesis to measure, §12):
 
 ```rust
-pub type ValueId = u32;   // %n
-pub type BlockId = u32;   // ^bn
-pub type OpId    = u32;
-
-pub struct Func {
-    pub name: Sym,
-    pub kind: UnitKind,                 // Function | Loop
-    pub dialect: Dialect,               // Core | Num
-    pub file: FileId,
-    pub sig: Sig,                       // parameter and result types
-    pub params: Vec<ValueId>,           // parameters, then captures
-    pub blocks: Vec<Block>,             // blocks[0] is the entry
-    pub ops: Vec<Op>,                   // all ops, block by block, in order
-    pub values: Vec<ValueInfo>,         // indexed by ValueId
-    pub operands: Vec<ValueId>,         // operands beyond two, successor arguments
-    pub succs: Vec<Succ>,               // successors of terminators
-    pub consts: Vec<Const>,             // literals too wide for an op
-    pub pos: Vec<Pos>,                  // indexed by OpId: source position
-    pub origin: Vec<OpId>,              // debug/tests only: the op each op came from (§8)
-    pub defers: bool,                   // the unit registers deferred actions (§6.5)
-}
-
 #[repr(C)]
 pub struct Op {            // 16 bytes
     pub kind: u16,         // dialect (4 bits) | opcode (12 bits)
     pub ty: Ty,            // u8: type of the first result
     pub nres: u8,          // number of results
-    pub a: u32,            // operand 0 — or start in `operands` for wide ops
-    pub b: u32,            // operand 1 — or count for wide ops, or an immediate
-    pub res: u32,          // ValueId of the first result (layout choice, fir.md §5)
+    pub a: u32,            // operand 0 — or start in a side `operands` vector for wide ops
+    pub b: u32,            // operand 1 — or count, or an immediate
+    pub res: u32,          // ValueId of the first result
 }
 
 #[repr(C)]
 pub struct ValueInfo {     // 12 bytes
-    pub ty: Ty,
-    pub origin: Origin,    // u8: Result | BlockArg | Param | Capture
-    pub _pad: u16,
-    pub producer: u32,     // OpId (Result), BlockId (BlockArg), unused otherwise
-    pub index: u32,        // result / argument / parameter / capture number
+    pub ty: Ty, pub origin: Origin, pub _pad: u16,
+    pub producer: u32,     // OpId or BlockId
+    pub index: u32,
 }
-
-pub struct Block { pub first: OpId, pub end: OpId, pub args: u32, pub nargs: u16 }
-pub struct Succ  { pub block: BlockId, pub args: u32, pub nargs: u16 }
-pub struct Pos   { pub line: u32, pub col: u32 }
-
-#[repr(u8)]
-pub enum Ty { Any, Nil, Bool, Int, Float, Str, Tuple, Fn, Error, Cell /* sized: §5.2 */ }
 ```
 
-- Opcodes are one Rust `enum` per dialect (`CoreOp`, `NumOp`), `#[repr(u16)]`, decoded from
-  `Op::kind` with a `match`; the dialect bits say which enum. No trait objects, no registry.
-- A block's ops are `ops[first..end]`; its last op is its terminator.
-- Uses are not stored. A pass that needs them computes a use table (`Vec<u32>` counts and a
-  flat list) and drops it.
-- `Func` owns everything; it is dropped in one go after the engine has used it.
-- `origin` and the debug checks exist only with `cfg(debug_assertions)` or the `verify`
-  feature; release-mode measurements (§10) exclude them.
+Ops of a unit in one vector, block by block; blocks as ranges; positions in a side vector
+indexed by op; one Rust `enum` of opcodes per dialect, decoded with `match`.
 
-## 5. Op sets
+Types: `any`, `nil`, `bool`, `int`, `float`, `str`, `tuple`, `fn`, `error`, `cell`.
 
-Every op has: a fixed number of operands (or "wide"), a number of results, result types (or a
-rule), effects (§7) and a position. The tables below are the prototype's complete op set.
+## 4. `fir.core` *(draft)*
 
-### 5.1 Control flow (shared by every dialect)
+Control flow, shared by every dialect:
 
-| Op | Operands → results | Meaning |
-| --- | --- | --- |
-| `br ^b(args)` | — | jump, passing block arguments |
-| `cond_br %c, ^t(args), ^f(args)` | `bool` | branch on a `bool` (never on `any`) |
-| `ret %v…` | the unit's results | return; in a loop unit, leave and write back the live-outs |
-| `try %v, ^ok(%x), ^err(%e)` | `any` | `expr?` (§6.3): `^ok` receives the value, `^err` the error |
+| Op | Meaning |
+| --- | --- |
+| `br ^b(args)` | jump, passing block arguments |
+| `cond_br %c, ^t(args), ^f(args)` | branch on a `bool` (never on `any`) |
+| `ret %v…` | return; in a loop unit, leave and write back the live-outs |
+| `try %v, ^ok(%x), ^err(%e)` | `expr?`, with the semantics of `Interpreter::propagate` (§8.3) |
 
-### 5.2 `fir.core`
+`fir.core` ops:
 
-| Op | Operands → results | Interpreter equivalent |
-| --- | --- | --- |
-| `const.int` `const.float` `const.bool` `const.nil` `const.str` | — → 1 | literals (`const.str` refers to `consts`) |
-| `add sub mul div rem pow` | 2 `any` → 1 `any` | `eval_binary` with that operator |
-| `eq ne lt le gt ge` | 2 → 1 `bool` | `eval_binary` |
-| `band bor bxor shl shr` | 2 → 1 | `eval_binary` |
-| `neg` `not` | 1 → 1 | unary operators |
-| `truthy` | 1 `any` → 1 `bool` | `Value::is_truthy` (every `if` / `while` / `&&` / `\|\|` condition) |
-| `global.get @name` `global.set @name` | 0 / 1 | a module-level binding |
-| `cell.new` `cell.get` `cell.set` | 1 / 1 / 2 | a captured local (§6.4) |
-| `closure @unit [captures]` | wide → 1 `fn` | `Expr::Fn` / a nested `FnDecl` |
-| `call %f(args)` | wide → 1 `any` | a call through a value |
-| `call.native @name(args)` | wide → 1 | a native global (`print`, `len`, `error`, `int`, `float`) |
-| `tuple.make` | wide → 1 `tuple` | `return a, b` |
-| `unpack %v, n` | 1 → n | `const a, b = v` (`destructure`, with its literal flag in `b`) |
-| `error.trace %e` | 1 `error` → 1 `error` | adds `file:line` to the error's trace when `?` propagates it |
-| `defer.push %f(args)` | wide → 0 | `defer f(x)`: the callee and arguments evaluated now (§6.5) |
+| Op | Interpreter equivalent |
+| --- | --- |
+| `const.int` `const.float` `const.bool` `const.nil` `const.str` | literals |
+| `add sub mul div rem pow`, `eq ne lt le gt ge`, `band bor bxor shl shr`, `neg`, `not` | `eval_binary` / unary operators on any values |
+| `truthy` | `Value::is_truthy` (every condition) |
+| `global.get @name` / `global.set @name` | a module-level binding |
+| `cell.new` / `cell.get` / `cell.set` | a captured local that is assigned (§8.4) |
+| `closure @unit [captures]` | `Expr::Fn`, a nested `FnDecl` |
+| `call %f(args)` / `call.native @name(args)` | a call through a value / to a native global not shadowed |
+| `tuple.make` | `return a, b` |
+| `unpack %v, n` → n results | `const a, b = v` (`destructure`) |
+| `error.trace %e` | the `file:line` added to an error that `?` propagates |
+| `defer.push %f(args)` | `defer f(x)`: callee and arguments evaluated now (§8.5) |
 
-Sized numbers (`int8` … `float32`) and type annotations (`Stmt::CheckType`,
-`Stmt::ReturnType`) are out of the prototype; a unit that uses them is rejected (§1).
-
-### 5.3 `fir.num`
+## 5. `fir.num` *(draft)*
 
 | Op | Meaning |
 | --- | --- |
 | `i.const` `f.const` `b.const` | typed literals |
-| `i.add.ovf` `i.sub.ovf` `i.mul.ovf` | checked: fail with `integer overflow` (`ops::ERR_OVERFLOW`) |
-| `i.div` `i.rem` | fail with `division by zero` or `integer overflow`, as `ops.rs` |
-| `i.pow` | `ops::int_pow` and its errors |
-| `f.add` `f.sub` `f.mul` `f.div` `f.rem` `f.pow` | float arithmetic, Fogu's rules |
-| `i.cmp.{eq,ne,lt,le,gt,ge}` `f.cmp.…` | comparisons → `bool` |
-| `i.to_f` | an int operand of a mixed int/float operation, as `eval_binary` promotes it |
+| `i.add.ovf` `i.sub.ovf` `i.mul.ovf` | checked: fail with `integer overflow` |
+| `i.div` `i.rem` `i.pow` | the errors of `ops.rs` (`division by zero`, `integer overflow`) |
+| `f.add` … `f.pow` | float arithmetic |
+| `i.cmp.*` `f.cmp.*` | comparisons → `bool` |
+| `i.to_f` | an int operand of a mixed operation, as `eval_binary` promotes it |
 | `b.not` | boolean not |
-| `call.self(args)` | direct recursion (`fib`), §6.2 |
-| `call.direct @unit(args)` | a call to another specialized unit |
-| `call.native @print(args)` | `print` of scalars |
-| step 1 only: `i.add` (unchecked, proven in range), `guard.type`, `deopt` | the JIT's range facts and list/map speculation |
+| `call.self(args)`, `call.direct @unit(args)`, `call.native @print(args)` | calls |
+| step 1 only: `i.add` (unchecked, proven in range), `guard.type`, `deopt` | the JIT's range facts and speculation |
 
-### 5.4 Conversion `fir.core` → `fir.num`
+Conversion `fir.core` → `fir.num`: forward type inference from the facts' parameter types;
+each op takes its typed form when its operand types are known; an op left with unknown
+operand types, or without a typed form, gives `Unsupported` with its name and position. No
+`fir.core` op survives.
 
-Given parameter types, a forward type inference over the unit's SSA (one pass in reverse
-post-order, block arguments joined; loops iterate until no type changes) assigns each value
-`int`, `float`, `bool` or `unknown`. Each `fir.core` op becomes its `fir.num` form when its
-operand types are known and the form exists (`add int int` → `i.add.ovf`; `mul int float` →
-`i.to_f` + `f.mul`; `truthy bool` → nothing). **Any op left with `unknown` operands, or one
-with no `fir.num` form, rejects the specialization** with the op's name and position — the
-JIT's bail, made explicit. No `fir.core` op survives in a `fir.num` unit.
+## 6. SSA and control flow *(draft)*
 
-## 6. Lowering AST → `fir.core`
+- Each value has exactly one definition; every use is dominated by it.
+- A value used in another block must dominate that block; a value that flows around a loop
+  or into a merge goes through a block argument.
+- Loops: a header block whose arguments are the variables the loop carries; `break` and
+  `continue` jump to the exit and the header with the current values.
+- `&&` and `||` are control flow with a merge argument.
+- Every block is reachable; every block ends with exactly one terminator.
+- Units: a **function** unit (parameters, then captures; results: its return values) or a
+  **loop** unit (parameters: the live-in variables; results: the live-out variables written
+  back) — the JIT's slot array made explicit.
 
-One walk per unit over the AST, building blocks directly in SSA form (variables tracked per
-block with the standard "sealed blocks" construction: a variable read in a block with several
-predecessors becomes a block argument). Every op records the position of the AST node it
-comes from (`Stmt::Line` gives the line; the column is the node's).
+## 7. Effect system *(draft)*
 
-### 6.1 Statements and expressions
-
-| AST | `fir.core` |
-| --- | --- |
-| `Let` / `const` / `Assign` to a local | a new SSA value for the variable; no op |
-| `If` | `truthy` + `cond_br` to then/else blocks, a merge block with arguments for the variables assigned in either branch |
-| `While` | header block (arguments: the variables the loop assigns), `truthy` + `cond_br` to body / exit |
-| `For` over `a..b` | evaluate `a` and `b` once, then a header with the counter and the assigned variables as arguments; the exact rules (exclusive end, a fresh binding per iteration) follow `exec_for`, checked by the evaluator (§9) |
-| `Break` / `Continue` | `br` to the exit / the header with the current variables |
-| `Logical` `&&` `\|\|` | control flow: short-circuit blocks and a merge argument with the value |
-| `Return(e)` | `ret`; `return a, b` → `tuple.make` + `ret` |
-| `Expr::Ident` of a module binding | `global.get` |
-| `Call` | `call` (through the callee's value) or `call.native` for a native global not shadowed |
-| `LetList` (`const v, err = f()`) | `unpack %t, 2` → two results |
-| `Expr::Try` | `try` (§6.3) |
-| `Expr::Fn`, nested `FnDecl` | a new function unit + `closure` (§6.4) |
-| `Defer` | `defer.push` (§6.5) |
-
-### 6.2 Calls through globals
-
-`fib` calls itself through the global `fib`. In `fir.core` that is `global.get @fib` +
-`call`. The `fir.num` conversion turns it into `call.self` only when the global is a
-*stable* binding that holds this very function — the JIT's rule today, guarded by the
-redefinition epoch (`REDEFINE_EPOCH`): a unit built under one epoch is not used under
-another.
-
-### 6.3 `?`
-
-`try %v, ^ok(%x), ^err(%e)` has the semantics of `Interpreter::propagate`:
-
-| `%v` is | goes to | with |
-| --- | --- | --- |
-| an `error` | `^err` | the error |
-| a tuple whose last value is an `error` | `^err` | that error |
-| a tuple of 2 ending in `nil` | `^ok` | its first value |
-| a tuple of more ending in `nil` | `^ok` | a tuple of the others |
-| anything else | `^ok` | `%v` itself |
-
-The `^err` block does `error.trace %e` (the propagation's `file:line`) and returns what
-`propagated_return` builds for the function. Both paths are ordinary blocks: the verifier,
-the passes and the evaluator see the control flow.
-
-### 6.4 Closures and captures
-
-A local that a nested function reads or assigns is **captured**. A captured local that is
-only read after the closure is made is passed by value; one that is assigned anywhere after
-capture lives in a **cell**: `cell.new` where it is declared, `cell.get` / `cell.set` at
-each use, in the outer and the inner unit alike. The inner unit receives its captures as
-parameters after its own (`Origin::Capture`); `closure @inner [%c…]` lists them in order.
-This is the VM's upvalue model (`docs/bytecode.md`), written as FIR.
-
-```text
-// tests/fir/closure.fg
-fn counter() {
-    let n = 0
-    return fn() { n = n + 1; return n }
-}
-```
-
-```text
-func @counter() -> any                          // fir.core
-^b0:
-  %0 = const.int 0                @2:13
-  %1 = cell.new %0                @2:5
-  %2 = closure @counter.0 [%1]    @3:12
-  ret %2                          @3:5
-
-func @counter.0(capture %0: cell) -> any        // fir.core
-^b0:
-  %1 = cell.get %0                @3:23
-  %2 = const.int 1                @3:27
-  %3 = add %1, %2                 @3:25
-  cell.set %0, %3                 @3:19
-  %4 = cell.get %0                @3:37
-  ret %4                          @3:30
-```
-
-### 6.5 `defer`
-
-`defer.push %f(args)` records *what* runs: the callee and arguments are evaluated at the
-`defer` (Go's rule, as the interpreter does). *When* is a property of the unit: in a unit
-with `defers = true`, every exit — each `ret`, the `^err` path of a `try`, and a runtime
-error raised by any op — runs the registered actions, last first, and the first error wins.
-The prototype represents and verifies this; it does not lower it further. `fir.num` rejects
-a unit with `defers = true`, as the JIT and the VM leave such functions to the tree-walker
-today.
-
-## 7. Effects
-
-```rust
-pub enum EffectKind { Read, Write, Alloc, MayFail, Sync, Io }
-pub enum Resource {
-    None,
-    Value(ValueId),   // a cell or a container
-    Global(Sym),      // a module binding
-    Console,          // print
-    Scheduler,        // tasks; reserved
-    Unknown,          // may alias anything
-}
-pub struct Effect { pub kind: EffectKind, pub res: Resource }
-```
-
-`effects(func, op) -> SmallVec<[Effect; 2]>` is a function of the op's kind and operands:
+Effects: `Read`, `Write`, `Alloc`, `MayFail`, `Sync`, `Io`, each on a resource: a value (a
+cell, a container), a global, the console, the scheduler, or `Unknown`.
 
 | Op | Effects |
 | --- | --- |
-| `const.*`, `i.*` / `f.*` without failure, `cmp`, `truthy`, `tuple.make`, `closure` | pure (allocation of a tuple or closure: `Alloc`, cannot fail) |
-| `add` … `pow`, `neg`, `band` … on `any` (core) | `MayFail` (incompatible types), `Alloc` (string `+`) |
-| `i.add.ovf` `i.sub.ovf` `i.mul.ovf` `i.div` `i.rem` `i.pow` | `MayFail` |
-| `global.get @g` / `global.set @g` | `Read(Global g)` / `Write(Global g)` |
-| `cell.get %c` / `cell.set %c` | `Read(Value c)` / `Write(Value c)` |
-| `call`, `call.direct` (no summary in the prototype) | `Read(Unknown)`, `Write(Unknown)`, `Io(Unknown)`, `MayFail` |
-| `call.self` | the same as `call` — the prototype computes no summaries |
-| `call.native @print` | `Io(Console)` (and `MayFail` for a value it cannot print) |
-| `unpack`, `error.trace` | `Alloc` |
-| `defer.push` | none: registration is a construct (fir.md §5); its arguments' effects are on their own ops |
+| constants, typed arithmetic that cannot fail, comparisons, `truthy` | pure |
+| `tuple.make`, `closure`, `unpack`, `error.trace` | `Alloc` (cannot fail) |
+| `add` … on `any` | `MayFail`, `Alloc` (string `+`) |
+| `i.add.ovf` … `i.pow` | `MayFail` |
+| `global.get` / `global.set` | `Read` / `Write` of that global |
+| `cell.get` / `cell.set` | `Read` / `Write` of that cell |
+| `call`, `call.direct`, `call.self` | `Read(Unknown)`, `Write(Unknown)`, `Io(Unknown)`, `MayFail` (no summaries in the prototype) |
+| `call.native @print` | `Io(Console)`, `MayFail` |
+| `defer.push` | none: registration is a construct (fir.md §5) |
 
-**Conflict:** two effects conflict when one is a `Write` and the other a `Read` or `Write`
-of resources that may be the same (equal, or either `Unknown`); or both are `Io` on the same
-or an unknown resource; or both are `Sync`. `MayFail` conflicts with every effect that is
-not pure (an error must happen after the effects before it and before the ones after it).
+Conflicts: a `Write` with a `Read` or `Write` of a resource that may be the same (equal, or
+either `Unknown`); two `Io` on the same or an unknown resource; two `Sync`; `MayFail` with
+every non-pure effect.
 
-## 8. Passes and their contracts
+## 8. Lowering *(draft)*
 
-The prototype has five passes. **None moves an op from one block to another**, so the
-conditions under which an op runs and how many times it runs are preserved by construction;
-the contracts below say what else each one may do.
+One walk per unit, building SSA directly (variables tracked per block; a variable read in a
+block with several predecessors becomes a block argument). Every op takes the position of the
+AST node it comes from.
+
+| AST | `fir.core` |
+| --- | --- |
+| `Let`, `const`, `Assign` to a local | a new SSA value; no op |
+| `If` | `truthy` + `cond_br`, a merge block with arguments |
+| `While` | header with arguments, `truthy` + `cond_br` |
+| `For` over `a..b` | bounds evaluated once, a header with the counter and carried variables; exact rules as `exec_for`, checked by the evaluator |
+| `Break` / `Continue` | `br` to exit / header |
+| `&&` / `\|\|` | short-circuit blocks, merge argument |
+| `Return(e)`; `return a, b` | `ret`; `tuple.make` + `ret` |
+| module binding | `global.get` |
+| `Call` | `call` or `call.native` |
+| `LetList` | `unpack` |
+| `Try` | `try` (§8.3) |
+| `Expr::Fn`, nested `FnDecl` | a new unit + `closure` (§8.4) |
+| `Defer` | `defer.push` (§8.5) |
+
+**8.2 Calls through globals.** `fib` calls itself through the global `fib`: `global.get` +
+`call` in `fir.core`; `call.self` in `fir.num` only when the facts say the global is stable
+and holds this function.
+
+**8.3 `?`.** `try` sends an `error`, or a tuple ending in an `error`, to `^err` with that
+error; a 2-tuple ending in `nil` to `^ok` with its first value; a longer tuple ending in `nil`
+to `^ok` with a tuple of the others; anything else to `^ok` as it is. `^err` does
+`error.trace` and returns what `propagated_return` builds.
+
+**8.4 Closures.** A captured local only read after capture is passed by value; one assigned
+after capture lives in a cell (`cell.new` / `cell.get` / `cell.set`, in both units). The inner
+unit receives its captures after its parameters; `closure @inner [%c…]` lists them in order —
+the VM's upvalue model, as FIR.
+
+**8.5 `defer`.** `defer.push` records what runs (callee and arguments evaluated now). A unit
+with deferred actions runs them at every exit — each `ret`, the `^err` path of a `try`, and a
+run-time error — last first; the first error wins. `fir.num` rejects such a unit, as the JIT
+and the VM leave `defer` to the tree-walker today.
+
+## 9. Verifier *(draft)*
+
+**9.1 Invariants** (fir.md §6): single definition; dominance; uses across blocks through
+dominance or block arguments; existing values; reachable blocks (detected and rejected,
+never repaired); one terminator per block, at its end; existing branch targets; block
+arguments matching in number and type; result counts and types per op kind; returns matching
+the signature; declared effects matching the op kind; a position on every op.
+
+**9.2 Pass check** (debug builds and tests), with each op linked to the op it came from:
+conflicting effects keep their order; data dependences are kept (a use refers to the value
+the same producer now defines, or an equal constant); every surviving op stays in the block
+corresponding to its original one; every removed op is one the pass may remove.
+
+**9.3 Passes of the prototype and their contracts.** None moves an op between blocks.
 
 | Pass | May | Must not |
 | --- | --- | --- |
-| **cleanup** | remove unreachable blocks; merge a block into its single predecessor when that one has a single successor | change any op |
-| **dce** | remove an op whose effects are all pure or `Alloc` and whose results have no use | remove an op with `MayFail`, `Write`, `Io`, `Sync` |
-| **fold** | replace a pure op with constant operands by a constant at the same position; replace a `MayFail` op by a constant **only if it does not fail** for those operands | fold an operation that would fail (it stays, and fails at run time with the interpreter's message and line) |
-| **to-num** | the conversion of §5.4 | keep any `fir.core` op |
-| **print** | — | — |
+| cleanup | remove unreachable blocks; merge a block into its single predecessor with a single successor | change any op |
+| dce | remove an op whose effects are pure or `Alloc` and whose results are unused | remove `MayFail`, `Write`, `Io`, `Sync` |
+| fold | replace a pure op on constants by a constant at its position; a `MayFail` op only if it does not fail | fold away an operation that would fail |
+| to-num | the conversion of §5 | keep a `fir.core` op |
 
-**Checking a pass** (debug builds and tests): the verifier runs before and after it, and
-`origin` pairs each surviving op with the op it came from. It then checks:
+## 10. Text form *(draft)*
 
-1. **conflicting effects** keep their relative order (fir.md §5);
-2. **data dependences**: if a surviving op used a value defined by a surviving op before the
-   pass, it uses the value that op now defines (or a constant equal to it, after `fold`);
-3. **placement**: every surviving op is in the block that corresponds to its original block
-   (cleanup's merges are recorded as a block mapping);
-4. **removals**: every removed op is one the pass's contract allows it to remove.
-
-## 9. The reference evaluator
-
-`fir-proto eval` runs `fir.core` and `fir.num` units on Fogu `Value`s, one op at a time,
-reusing the interpreter's own functions (`eval_binary`, `destructure`, `is_truthy`,
-`ops.rs`). For every input program it compares, against `fogu --no-jit`:
-
-- the printed output;
-- the error message and its `file:line` when the program fails;
-- the values written back by a loop unit.
-
-It is **slow on purpose** and never shipped: its role is to prove that the FIR of a unit
-carries the program's meaning. An opaque op that wrapped an AST fragment would have nothing
-for the evaluator to run, so this is the test that the prototype is a real representation
-(fir.md §11, step 0). Calls from an evaluated unit to a function that has no unit run on the
-interpreter.
-
-## 10. Measurement
-
-**What** (fir.md §4), per unit, release build of `fir-proto` without the debug checks:
-
-| Metric | How |
-| --- | --- |
-| bytes per op — average, and distribution (per opcode) | `size_of::<Op>()` × ops, plus the side vectors attributed to the ops that use them |
-| bytes per value | `size_of::<ValueInfo>()` × values |
-| bytes per unit | every vector's `capacity × element size` |
-| time AST → `fir.core` | wall time of the lowering |
-| time of each pass, and of the verifier (reported apart) | wall time |
-| time `fir.core` → `fir.num` | wall time of `to-num` |
-| JIT compile time today, for the same function or loop | `fogu --jit-debug` (its compile times), same machine |
-
-**How:** each unit built and dropped 200 times in a loop, after 20 warm-up runs; minimum
-and median reported; machine load recorded (as `bench/run.fg` does); `time.monotonic`-class
-clocks (`std::time::Instant`). The JIT figure is the minimum of 20 runs of the program.
-
-**Report:** `docs/analysis.md` gets a section with the table below, filled in, and the
-decision.
-
-| Unit | ops | values | bytes/op | bytes/unit | AST→core | passes | core→num | JIT today | ratio |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `fib` | | | | | | | | | |
-| `loop.fg` loop | | | | | | | | | |
-| `mandel.fg` outer loop | | | | | | | | | |
-
-**Exit conditions** (from fir.md §11): (AST→core + passes + core→num) ≤ 20% of the JIT's
-compile time for each of the three; the 16-byte hypothesis for `fir.num` confirmed, or the
-measured layout written down instead; the evaluator agrees with the interpreter on every
-input of §1; the verifier passes at every pass boundary; no new dependency.
-
-## 11. Tests
-
-| Test | What it proves |
-| --- | --- |
-| **Golden FIR** — `tests/fir/*.core.txt`, `*.num.txt` printed for each input of §1 | the lowering and the passes are stable; a change shows as a diff |
-| **Evaluator vs interpreter** — every input of §1 | the representation carries the meaning (§9) |
-| **Verifier, one negative test per rule** — a unit built with the builder API that breaks exactly one rule of fir.md §6 (two definitions, a use not dominated, a loop value used without a block argument, an unreachable block, a missing terminator, a branch to a missing block, wrong block-argument count or type, wrong result count, a return that does not match the signature, an op without a position) | each rule is checked and reports itself |
-| **Pass contracts** — a deliberately wrong pass for each check of §8 (reorders two writes of one cell; rewires a use; moves an op to another block; removes a `MayFail` op) | the pass checks catch it |
-| **Diagnostics after a transformation** — `fold` on `9223372036854775807 + 1` with constant operands; a division by a constant zero; an error in a deferred action | the error is not folded away, and the evaluator gives the interpreter's message and line (fir.md, "left to the specification") |
-| **Rejections** — a function with a struct, a `match`, an `fg` | rejected with the construct's name and line, no panic |
-
-## 12. Text form
-
-Printing is required; parsing is not part of the prototype (tests build units with the
-builder API).
+The format `fogu check --ir` will print; in the prototype, `fir-proto print`. Printing only;
+tests build units through the API.
 
 ```ebnf
 unit      = ("func" | "loop") "@" name "(" [ param { "," param } ] ")" "->" types
@@ -416,36 +409,12 @@ unit      = ("func" | "loop") "@" name "(" [ param { "," param } ] ")" "->" type
 param     = [ "capture" ] value ":" type ;
 block     = "^b" INT [ "(" value ":" type { "," value ":" type } ")" ] ":" NL { op NL } ;
 op        = [ value { "," value } "=" ] opname [ operands ] [ succs ] [ "@" INT ":" INT ] ;
-operands  = operand { "," operand } ;
 operand   = value | "@" name | literal | "[" [ value { "," value } ] "]" ;
-succs     = succ { "," succ } ;
 succ      = "^b" INT [ "(" [ value { "," value } ] ")" ] ;
 value     = "%" INT ;
 ```
 
-Example — `fib` in `fir.core`, then specialized for `n: int`:
-
 ```text
-func @fib(%0: any) -> any                       // fir.core
-^b0:
-  %1 = const.int 2                @3:12
-  %2 = lt %0, %1                  @3:8
-  %3 = truthy %2                  @3:8
-  cond_br %3, ^b1, ^b2            @3:5
-^b1:
-  ret %0                          @3:19
-^b2:
-  %4 = const.int 1                @4:18
-  %5 = sub %0, %4                 @4:16
-  %6 = global.get @fib            @4:12
-  %7 = call %6(%5)                @4:12
-  %8 = const.int 2                @4:29
-  %9 = sub %0, %8                 @4:27
-  %10 = global.get @fib           @4:23
-  %11 = call %10(%9)              @4:23
-  %12 = add %7, %11               @4:21
-  ret %12                         @4:5
-
 func @fib(%0: int) -> int                       // fir.num
 ^b0:
   %1 = i.const 2                  @3:12
@@ -464,40 +433,43 @@ func @fib(%0: int) -> int                       // fir.num
   ret %9                          @4:5
 ```
 
-The loop of `bench/loop.fg` as a loop unit (live-in and live-out: `sum`):
+## 11. Experimental integration *(draft)*
 
-```text
-loop @loop.fg:3(%0: any) -> any                 // fir.core
-^b0:
-  %1 = const.int 0                @3:15
-  %2 = const.int 20000000         @3:18
-  br ^b1(%1, %0)                  @3:1
-^b1(%3: any, %4: any):                          // i, sum
-  %5 = lt %3, %2                  @3:1
-  %6 = truthy %5                  @3:1
-  cond_br %6, ^b2, ^b3            @3:1
-^b2:
-  %7 = const.int 7                @4:20
-  %8 = rem %3, %7                 @4:18
-  %9 = const.int 3                @4:26
-  %10 = mul %8, %9                @4:24
-  %11 = add %4, %10               @4:15
-  %12 = const.int 1               @3:1
-  %13 = add %3, %12               @3:1
-  br ^b1(%13, %11)                @3:1
-^b3:
-  ret %4                          @3:1
-```
+- **On-demand construction:** the harness requests units with the JIT's own choices (§2.8);
+  no other component of Fogu requests FIR in the prototype.
+- **Initial link to the JIT:** none in step 0 — the JIT keeps compiling from the AST. The
+  interface it will call in step 1 is `lower` + `run` + `convert_num` (§2.5); the prototype
+  exercises exactly that path, so step 1 starts from a tested entry point.
 
-(Columns above are illustrative; the printer writes the parser's.)
+## 12. Tests and benchmarks *(draft)*
 
-## 13. What is decided after the prototype
+| Test | What it proves |
+| --- | --- |
+| golden FIR for each input of §1 | the lowering and passes are stable |
+| reference evaluator vs `fogu --no-jit` on each input (output, error message and line, written-back values) | the unit carries the program's meaning; an opaque op wrapping an AST fragment would have nothing to evaluate |
+| one negative test per verifier rule | each rule is checked |
+| a deliberately wrong pass per pass check | the checks catch it |
+| `fold` on an overflowing constant operation, a division by a constant zero, an error inside a deferred action | errors are not folded away; messages and lines stay the interpreter's |
+| units with a struct, a `match`, an `fg` | `Unsupported` with the construct and line, no panic |
 
-The report in `docs/analysis.md` ends with one of:
+**Measurements** (release build, verifier off), per unit: bytes per op (average and
+distribution), bytes per value, bytes per unit, time AST → `fir.core`, time of each pass,
+time `fir.core` → `fir.num`, and the JIT's compile time today for the same function or loop
+(`fogu --jit-debug`). Each unit built 200 times after 20 warm-ups; minimum and median; machine
+load recorded.
 
-- **Go on to step 1** (JIT from `fir.num`): every exit condition of §10 met.
-- **Change the layout and measure again**: the representation works but the budget is not
-  met; the report says which part (ops, values, side tables) costs too much.
-- **Stop**: the representation cannot carry closures, tuples, `?` or `defer` without opaque
-  ops, or the cost cannot be brought within budget. FIR is then dropped and the reasons are
-  kept, as the engineering principles ask.
+## 13. Acceptance criteria *(draft)*
+
+The prototype is **accepted** (step 1 may start) when all hold:
+
+1. building + passes + conversion ≤ 20% of the JIT's compile time today, for `fib`, the
+   `loop.fg` loop and the `mandel.fg` loop;
+2. the size hypothesis for `fir.num` confirmed, or a measured layout written down instead;
+3. the evaluator agrees with the interpreter on every input of §1;
+4. the verifier passes at every boundary, and every negative test fails as expected;
+5. no AST node or pointer inside any unit; no consumer reads the AST (§2.2);
+6. no new dependency; the `fogu` binary unchanged.
+
+It is **reworked** when the representation holds but the budget does not (the report says
+which part costs too much), and **rejected** when closures, tuples, `?` or `defer` cannot be
+represented without opaque ops. Either way the result goes into `docs/analysis.md`.
