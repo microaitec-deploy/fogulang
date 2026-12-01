@@ -4,8 +4,18 @@
 | --- | --- |
 | **Purpose** | Control the representation of the language and feed the engines |
 | **Kind of change** | Architectural (a new fundamental between the parser and the engines) |
-| **Status** | Proposal: no decision, no code until the stabilization phase ends |
-| **Written** | 2026-12-01, revised after two reviews the same day |
+| **Status** | Proposal, scope fixed: no decision, no code until the stabilization phase ends |
+| **Written** | 2026-12-01, revised after three reviews the same day |
+
+Three conditions hold through every step:
+
+1. **The interpreter stays the semantic reference.**
+2. **FIR is built only when needed**: start-up pays nothing.
+3. **No engine counts as migrated** until it shows the same behaviour and no relevant
+   regression.
+
+The scope of this note is fixed. What remains open (the exact op set, the encoding, the
+text grammar) belongs to the technical specification of the prototype, not here.
 
 Before it enters, FIR needs what the engineering principles ask of an architectural
 change ([engineering-principles.md](engineering-principles.md)): this note, measurements
@@ -52,6 +62,18 @@ infrastructure on which a new engine costs less.
 The gain is not fewer lines: it is **fewer places where the semantics of the language can
 be implemented wrongly**. Once FIR is consolidated, a new back end does not learn the whole
 language; it understands the dialects it supports and implements their conversions.
+
+The path of a new construct of the language becomes:
+
+1. the parser and the lowering AST → `fir.core`;
+2. its representation in `fir.core`;
+3. its properties and effects (§5);
+4. the verifier accepts it (§6);
+5. each engine compiles it or rejects it by name — the JIT and the VM hand the function
+   back to the interpreter, `mcu` reports it with its line.
+
+This does not make an engine simple to write; it reduces how much of the language each
+engine has to reproduce.
 
 ```text
           source ─▶ parser ─▶ AST ─────────────────▶ interpreter (the reference; unchanged)
@@ -161,12 +183,12 @@ Each value has its own identity, independent of where it is stored:
 | function parameter *n* | `fn f(a, b)` |
 | captured value *n* | a closure's upvalue; a method's `this` |
 
-In the text form, the two results of a call are named on their own:
+The results of an op are **references to that op's results** in the value table, not new
+ops: nothing is added to extract them, so a frequent call stays one op. The text form names
+them on their own:
 
 ```text
-%3 = call @f()             // the call, with two results
-%4 = result %3, 0          // the value
-%5 = result %3, 1          // the error
+%4, %5 = call @f()         // one op, two results: the value (%4) and the error (%5)
 ```
 
 The implementation may reserve consecutive entries for the results of one op; that is a
@@ -188,6 +210,12 @@ the **resource** it touches:
 | synchronization | the domain (a channel, the scheduler, a worker) | channel send/receive, `fg`, `await` | never remove; nothing of the same domain moves across it |
 | I/O | the external resource (a file, a socket, the console) | `print`, a native call | never remove; keep the order with other I/O |
 
+Effects are checked twice: each op's declared effects must match its kind, and **a pass
+must not change the order of two ops whose effects conflict** (a write and a read or write
+of the same region, two ops of the same synchronization domain or the same I/O resource).
+In debug builds and tests, the verifier compares the order of conflicting pairs before and
+after each pass.
+
 The prototype may use coarse regions — one per container value, plus "unknown" for
 anything that may alias — with no alias analysis. The structure must not prevent a finer
 analysis later. An unknown native call is I/O on an unknown resource, and reads and writes
@@ -208,14 +236,17 @@ deoptimize" — Pliron's interfaces, as functions over op kinds.
 
   | Check | |
   | --- | --- |
-  | dominance | every use of a value is dominated by its definition, including in loop blocks and after merges |
+  | single definition | every value has exactly one definition |
+  | dominance | every use of a value is dominated by its definition |
+  | uses across blocks | a value defined in one block may be used in another only if its definition dominates that block; a value that flows around a loop or into a merge goes through a block argument, never directly |
   | existing values | no use of a value that does not exist in the function |
+  | reachable blocks | every block is reachable from the entry; a pass that leaves a block unreachable removes it before the verifier runs |
   | terminators | every block ends with exactly one valid terminator, and has none before its end |
   | branch targets | every target of a branch exists |
   | block arguments | a branch passes as many arguments as the target block declares, of the declared types |
   | results | every op has the number and types of results its kind declares |
   | returns | every return matches the function's signature (including several results) |
-  | effects | each op's declared effects match its kind; passes keep the rules of §5 |
+  | effects | each op's declared effects match its kind; a pass keeps the order of conflicting effects (§5) |
   | source positions | every op has a file, line and column |
 - **Source positions.** Every op keeps its file, line and column. Errors raised by any
   engine compiled from FIR point to the original Fogu source with the **same message** as
@@ -283,7 +314,7 @@ stops the work, and what was tried is written in `docs/analysis.md`.
 | Step | Work | Exit condition |
 | --- | --- | --- |
 | 0. Prototype | `fir.core` + `fir.num` for the functions of `bench/fib`, `loop`, `mandel` and a function with a closure, a tuple return and `?`: lower, verify (dominance, effects), print, measure (§4) | building FIR ≤ 20% of today's JIT compile time for those functions; the 16-byte hypothesis for `fir.num` confirmed or a measured layout chosen instead; captures, multiple results, error propagation, block arguments with control flow, and source positions represented **as FIR, not as opaque ops** that carry an AST fragment along (otherwise the prototype only moves the AST into another structure); the verifier of §6 passes; no new dependency |
-| 1. JIT from FIR | the JIT compiles `fir.num` instead of the AST, for its whole current subset | every `tests/spec` file gives the same output and the same error messages on the three engines; no `bench/` program slower than the previous release (`bench/cmp.py`); `jit.rs` smaller than before |
+| 1. JIT from FIR | the JIT compiles `fir.num` instead of the AST, for its whole current subset | every `tests/spec` file gives the same output and the same error messages on the three engines `tests/spec.rs` already runs — the tree-walking interpreter without the JIT, with the JIT (low thresholds, to force compilation) and the bytecode VM (`--engine=vm`); no `bench/` program slower than the previous release (`bench/cmp.py`); `jit.rs` smaller than before |
 | 2. `mcu` from FIR | `libs/mcu/tool` lowers from `fir.mcu` | its 87 tool tests and 47 simulator tests pass; a new language construct needs no change in the tool to be rejected cleanly |
 | 3. Passes and the VM | the engines' type inference and the escape analysis as FIR passes; the VM compiles from FIR; the resolver stays on the AST | `tests/stress/scopes_diff.py` clean; `fogu check` output unchanged |
 
