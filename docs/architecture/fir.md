@@ -4,7 +4,7 @@
 | --- | --- |
 | **Purpose** | Control the representation of the language and feed the engines |
 | **Kind of change** | Architectural (a new fundamental between the parser and the engines) |
-| **Status** | Proposal, scope fixed: no decision, no code until the stabilization phase ends |
+| **Status** | Proposal, scope fixed. Step 0 (the prototype) is implemented on the branch `fir-prototype` and met its exit conditions ([fir-prototype.md](fir-prototype.md) §14); nothing of it is in the `fogu` executable |
 | **Written** | 2026-12-01, revised after three reviews the same day |
 
 Three conditions hold through every step:
@@ -13,6 +13,16 @@ Three conditions hold through every step:
 2. **FIR is built only when needed**: start-up pays nothing.
 3. **No engine counts as migrated** until it shows the same behaviour and no relevant
    regression.
+
+**The governing principle: FIR removes redundancy; it is not one more layer.** FIR
+centralizes the representation and the analyses the engines have in common, so that each
+responsibility exists in one place — unless a duplication is technically justified and
+measured. A structure, analysis or transformation that FIR adds must show that it replaces
+or centralizes work that exists today; if it only adds one more representation, it is not
+doing its job. Where something is already centralized well (the parser, the resolver, the
+interpreter's own arithmetic), FIR reuses it instead of rebuilding it. Success is measured
+by less duplicated code, less repeated work between engines, fewer competing representations
+— with no relevant regression of speed or behaviour.
 
 The scope of this note is fixed. What remains open (the exact op set, the encoding, the
 text grammar) belongs to the technical specification of the prototype:
@@ -90,6 +100,28 @@ engine has to reproduce.
                                │                                       ▼
                           Cranelift JIT                          no_std Rust
 ```
+
+### A contract between the language and its back ends
+
+FIR represents what Fogu means, not what one code generator needs: it is not a copy of
+Cranelift's IR, nor of LLVM's. That keeps Fogu free to choose how and where it runs — the
+Cranelift JIT today, the bytecode VM, the `mcu` compiler, and any back end later — each
+translating the same FIR to its own model. A new back end is then a translator from the
+dialects it supports, not a new reading of the language. (This note adds no back end, and
+the rule that `lang/` takes no non-Rust dependency stands.)
+
+It serves the five pillars of Fogu rather than changing its identity:
+
+| Pillar | What FIR contributes |
+| --- | --- |
+| Easy | engines stop reinventing the reading of the language |
+| Fast | analyses and preparation done once, not per engine |
+| Safe | a verifiable representation, explicit contracts between stages |
+| Predictable | every engine receives the same representation of the same semantics |
+| Efficient | analyses, structures and transformations reused |
+
+FIR stays as simple as it can be while representing Fogu correctly: no generality that no
+engine needs.
 
 ### Responsibilities: the AST stays the language as written
 
@@ -308,6 +340,31 @@ name, with its line. A new dialect is added only when an engine needs it.
 - **Libraries that build their own IR** (`libs/fpga` builds a hardware description when its
   code runs): once FIR has a verifier and a text form, the same discipline — verify after
   each step, print for tests — is documented for them.
+- **Native executables ahead of time.** Cranelift can write object files as well as JIT
+  code, so `fir.num` — and later more of FIR — could be compiled when `fogu build` runs
+  instead of when the program runs.
+
+  What `fogu build --compile` does **today** (`src/toolkit/build.rs`): it copies the Fogu
+  runtime executable and appends a *bundle* — the program's sources as text, the packages it
+  uses and its embedded files. When the executable starts, it finds the bundle and runs the
+  entry file with the interpreter and the JIT, exactly as `fogu file.fg` would. So it is a
+  self-contained executable, but not a compiled program: no machine code of the program is
+  produced at build time.
+
+  What compiling FIR ahead of time would and would not change:
+
+  | | Today (`fogu build --compile`) | With FIR compiled ahead of time |
+  | --- | --- | --- |
+  | Fogu installed on the user's machine | not needed: the executable carries the runtime | not needed |
+  | The interpreter inside the executable | yes: it runs the program | only for what FIR does not cover yet |
+  | The runtime inside the executable (values, scheduler, I/O, the standard library) | yes | yes: compiled code calls it for everything that is not plain numbers |
+  | Hot numeric code | compiled by the JIT while the program runs | already native at start: no warm-up, no JIT in the executable |
+
+  So the gain is start-up and size for programs that are mostly covered, not the removal of
+  the runtime. It needs FIR to cover far more than the numeric subset, a stable calling
+  convention between compiled code and the runtime, and an object writer and a linker step in
+  `fogu build` (a new pure-Rust dependency, to be measured like any other). It comes after
+  step 1, with its own design note.
 
 ## 11. Plan
 

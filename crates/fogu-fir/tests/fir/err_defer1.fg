@@ -1,0 +1,11 @@
+fn boom(tag) {
+    print("boom", tag)
+    return tag + nil
+}
+fn one() {
+    defer print("still runs")
+    defer boom("a")
+    print("body ok")
+    return 1
+}
+print(one())

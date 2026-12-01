@@ -1,0 +1,9 @@
+func @consts() -> any  // fir.core
+^b0:
+  %0 = const.int 14  @3
+  %1 = const.int 3  @4
+  %2 = const.float 3.5  @5
+  %3 = const.str "taken"  @7
+  %4 = call.native @print(%3, %0, %1, %2)  @7
+  %5 = const.bool false  @11
+  ret %5  @11

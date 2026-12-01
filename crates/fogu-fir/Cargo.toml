@@ -1,0 +1,20 @@
+[package]
+name = "fogu-fir"
+version = "0.0.1"
+edition = "2024"
+description = "Prototype of FIR, the Fogu intermediate representation (docs/architecture/fir.md, step 0). Not part of the fogu executable."
+authors = ["Edmilson Soares"]
+license = "MIT"
+publish = false
+
+[dependencies]
+fogu-core = { path = "../fogu-core" }
+
+[features]
+# layout B of fir-prototype.md §3.7: an op's results in a side table (any ids),
+# instead of consecutive ids. The whole test suite runs on both.
+results-table = []
+
+[[bin]]
+name = "fir-proto"
+path = "src/bin/fir-proto.rs"

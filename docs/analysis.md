@@ -705,3 +705,24 @@ streaming protocol); no test of the suite talks to a real provider, and the Anth
 streaming formats are covered only by the unit tests of their parsers. Progress piece by piece of a
 tool that answers with a stream is sent over the stdio transport only: the HTTP transport of
 `ai.mcpServer` answers once, with the joined result.
+
+## FIR prototype (branch `fir-prototype`, 2026-12-01)
+
+Step 0 of `docs/architecture/fir.md`: a crate, `crates/fogu-fir`, that is not part of the
+`fogu` executable. It lowers a Fogu subset (the JIT's numeric subset, closures, tuples, `?`,
+`defer`) to an SSA representation of Fogu's own, verifies it, runs four passes with a check
+after each, specializes it to `fir.num` and evaluates it against the interpreter.
+
+- Tried: one representation that engines read instead of the AST; a verifier for the whole
+  structure; effects on named resources; a reference evaluator built from the interpreter's
+  own functions.
+- Measured (this machine, under load; minimum of many runs): building FIR, its passes and
+  the conversion cost 14.7 µs for `fib`, 17.8 µs for the `loop.fg` loop and 76.1 µs for the
+  `mandel.fg` loop — 1.7%, 3.7% and 11.4% of the JIT's compile time for the same code (846,
+  481, 668 µs). An op is 16 bytes, a value 12, a whole unit 47–55 bytes per op.
+- Tests: the evaluator gives the interpreter's output, error messages and lines on 16
+  programs in 5 modes; 23 broken units are each rejected by their rule; 5 wrong passes are
+  caught; both result layouts pass.
+- Decided: the exit conditions are met; step 1 (the JIT from `fir.num`) may start when the
+  stabilization phase allows it. Details, findings and the duplication that remains:
+  `docs/architecture/fir-prototype.md` §14.

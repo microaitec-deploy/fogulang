@@ -1,0 +1,10 @@
+fn boom(tag) {
+    print("boom", tag)
+    return tag + nil
+}
+fn two() {
+    defer boom("first registered")
+    defer boom("second registered")
+    return 1
+}
+print(two())

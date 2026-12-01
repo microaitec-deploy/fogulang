@@ -1,0 +1,337 @@
+//! The tests of the FIR prototype (docs/architecture/fir-prototype.md §12).
+
+use fogu_fir::ir::*;
+use fogu_fir::lower::{self, ModuleContext};
+use fogu_fir::num::{self, Facts, L};
+use fogu_fir::passes::{self, Step};
+use fogu_fir::{print, verify};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
+}
+
+fn programs() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(root().join("tests/fir")).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "fg")).collect();
+    out.push(root().join("../../bench/mandel.fg"));
+    out.sort();
+    out
+}
+
+fn run(args: &[&str], file: &Path) -> (String, String, i32) {
+    // (the file by its name, from its folder: the same text in every message)
+    let o = Command::new(env!("CARGO_BIN_EXE_fir-proto")).arg(args[0]).arg(file.file_name().unwrap()).args(&args[1..]).current_dir(file.parent().unwrap()).output().unwrap();
+    (String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string(), o.status.code().unwrap_or(-1))
+}
+
+fn lower_file(name: &str) -> (Vec<fogu_core::runtime::ast::Stmt>, ModuleContext) {
+    let path = if name.starts_with("bench/") { root().join("../..").join(name) } else { root().join("tests/fir").join(name) };
+    let program = fogu_fir::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let ctx = ModuleContext::of(path.file_name().unwrap().to_str().unwrap(), &program);
+    (program, ctx)
+}
+
+/// The reference evaluator gives what the interpreter gives: output, error
+/// message with its line, exit code — on `fir.core`, with loop units, as
+/// `fir.num`, and without the passes.
+#[test]
+fn evaluator_agrees_with_the_interpreter() {
+    for f in programs() {
+        let want = run(&["interp"], &f);
+        for mode in [&[][..], &["--osr"], &["--num"], &["--osr", "--num"], &["--no-opt"]] {
+            let mut args = vec!["eval"];
+            args.extend_from_slice(mode);
+            let got = run(&args, &f);
+            assert_eq!(got, want, "{} {:?}", f.display(), mode);
+        }
+    }
+}
+
+/// Every unit of every program verifies after the lowering and after every step.
+#[test]
+fn every_boundary_verifies() {
+    for f in programs() {
+        let (out, err, code) = run(&["verify"], &f);
+        assert_eq!(code, 0, "{}: {}{}", f.display(), out, err);
+    }
+}
+
+/// `fib` and the loops really run as `fir.num` when asked.
+#[test]
+fn hot_units_are_specialized() {
+    let path = root().join("../../bench/mandel.fg");
+    let o = Command::new(env!("CARGO_BIN_EXE_fir-proto")).arg("eval").arg(&path).args(["--osr", "--num"]).env("FIR_STATS", "1").output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("1 unit runs as fir.num"), "{}", err);
+    let (program, ctx) = lower_file("bench/fib.fg");
+    let g = lower::lower_function(&program, "fib", &ctx).unwrap();
+    let n = num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: true }).unwrap();
+    assert_eq!(n.results, vec![Ty::Int]);
+    assert!(n.ops.iter().all(|o| !matches!(o.kind(), Kind::Core(_))), "a fir.core op survived");
+    // without a stable binding, or for a float, the call through the global cannot be a self call
+    assert!(num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false }).is_err());
+    // the fir.core unit is untouched by a conversion, failed or not
+    assert_eq!(print::group(&g), print::group(&lower::lower_function(&program, "fib", &ctx).unwrap()));
+}
+
+/// The printed FIR of the reference inputs is pinned (layout A; layout B
+/// numbers the results of one op the other way round).
+#[cfg(not(feature = "results-table"))]
+#[test]
+fn golden_fir() {
+    let cases: Vec<(&str, Box<dyn Fn() -> String>)> = vec![
+        ("fib.core", Box::new(|| {
+            let (p, c) = lower_file("bench/fib.fg");
+            print::group(&lower::lower_function(&p, "fib", &c).unwrap())
+        })),
+        ("fib.num", Box::new(|| {
+            let (p, c) = lower_file("bench/fib.fg");
+            let g = passes::optimize(&lower::lower_function(&p, "fib", &c).unwrap(), true).unwrap();
+            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: true }).unwrap()] })
+        })),
+        ("loop.core", Box::new(|| {
+            let (p, c) = lower_file("bench/loop.fg");
+            print::group(&lower::lower_loop(&p, 0, &c).unwrap())
+        })),
+        ("loop.num", Box::new(|| {
+            let (p, c) = lower_file("bench/loop.fg");
+            let g = passes::optimize(&lower::lower_loop(&p, 0, &c).unwrap(), true).unwrap();
+            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false }).unwrap()] })
+        })),
+        ("mandel.num", Box::new(|| {
+            let (p, c) = lower_file("bench/mandel.fg");
+            let g = passes::optimize(&lower::lower_loop(&p, 0, &c).unwrap(), true).unwrap();
+            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false }).unwrap()] })
+        })),
+        ("closure.core", Box::new(|| {
+            let (p, c) = lower_file("closure.fg");
+            print::group(&lower::lower_function(&p, "counter", &c).unwrap())
+        })),
+        ("tuple_try.core", Box::new(|| {
+            let (p, c) = lower_file("tuple_try.fg");
+            print::group(&lower::lower_function(&p, "twice", &c).unwrap())
+        })),
+        ("defer.core", Box::new(|| {
+            let (p, c) = lower_file("defer.fg");
+            print::group(&lower::lower_function(&p, "early", &c).unwrap())
+        })),
+        ("fold.opt", Box::new(|| {
+            let (p, c) = lower_file("fold.fg");
+            print::group(&passes::optimize(&lower::lower_function(&p, "consts", &c).unwrap(), true).unwrap())
+        })),
+    ];
+    let bless = std::env::var("FIR_BLESS").is_ok();
+    for (name, make) in cases {
+        let got = make();
+        let path = root().join("tests/fir/golden").join(format!("{}.txt", name));
+        if bless {
+            std::fs::write(&path, &got).unwrap();
+        }
+        let want = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+        assert_eq!(got, want, "{} (FIR_BLESS=1 writes it; review the diff)", name);
+    }
+}
+
+/// What is outside the prototype is `Unsupported`, with its line, and no panic.
+#[test]
+fn outside_the_subset_is_unsupported() {
+    for (src, what) in [
+        ("struct P { x: int }\n", "struct"),
+        ("const m = match 1 { 1 => 2, _ => 3 }\n", "match"),
+        ("fn f() { return 1 }\nfg f()\n", "fg"),
+        ("const xs = [1, 2]\n", "list literal"),
+        ("fn f(a: int) { return a }\n", "type annotations"),
+        ("return 1\n", "'return' outside a function"),
+    ] {
+        let program = fogu_fir::parse(src).unwrap();
+        let ctx = ModuleContext::of("t.fg", &program);
+        let e = lower::lower_module(&program, &ctx, false).err().unwrap_or_else(|| panic!("'{}' was lowered", src));
+        assert!(e.construct.contains(what), "{:?} for {}", e, src);
+        assert!(e.line >= 1, "{:?}", e);
+    }
+}
+
+// ---------- the verifier: one negative test per rule ----------
+
+fn fib_unit() -> Group {
+    let (p, c) = lower_file("bench/fib.fg");
+    lower::lower_function(&p, "fib", &c).unwrap()
+}
+
+/// Rebuilds the unit after `edit` changed its draft, and gives the rule that rejects it.
+fn broken(g: &Group, edit: impl FnOnce(&mut Draft)) -> &'static str {
+    let mut d = Draft::from_unit(&g.units[0]);
+    edit(&mut d);
+    let (u, _) = d.finish();
+    let g2 = Group { units: vec![u] };
+    match verify::group(&g2) {
+        Ok(()) => "accepted",
+        Err(e) => e.rule,
+    }
+}
+
+fn tampered(g: &Group, edit: impl FnOnce(&mut Unit)) -> &'static str {
+    let mut u = g.units[0].clone();
+    edit(&mut u);
+    match verify::group(&Group { units: vec![u] }) {
+        Ok(()) => "accepted",
+        Err(e) => e.rule,
+    }
+}
+
+#[test]
+fn the_verifier_rejects_each_broken_rule() {
+    let g = fib_unit();
+    assert!(verify::group(&g).is_ok());
+    // a block that does not end with a terminator
+    assert_eq!(broken(&g, |d| { d.blocks[1].ops.pop(); }), "cf.terminator");
+    // a terminator in the middle of a block
+    assert_eq!(broken(&g, |d| { let t = d.blocks[1].ops[0].clone(); d.blocks[2].ops.insert(0, t); }), "cf.terminator");
+    // a branch to a block that is not there
+    assert_eq!(tampered(&g, |u| u.succs[0].block = 99), "cf.targets");
+    // a block nothing reaches
+    assert_eq!(broken(&g, |d| { let b = d.block(); let v = d.params[0]; let mut r = DOp::new(Kind::Cf(Cf::Ret), 1); r.wide = vec![v]; d.blocks[b].ops.push(r); }), "cf.reachable");
+    // a branch that passes a value to a block without arguments
+    assert_eq!(broken(&g, |d| { let v = d.params[0]; d.blocks[0].ops.last_mut().unwrap().succs[0].args.push(v); }), "cf.block_args");
+    // a function that returns two values
+    assert_eq!(broken(&g, |d| { let v = d.params[0]; d.blocks[1].ops[0].wide.push(v); }), "cf.returns");
+    // a use before its definition, in the same block
+    assert_eq!(
+        broken(&g, |d| {
+            let add = d.blocks[2].ops.iter().find(|o| o.kind == Kind::Core(Core::Add)).unwrap().res[0];
+            let sub = d.blocks[2].ops.iter().position(|o| o.kind == Kind::Core(Core::Sub)).unwrap();
+            d.blocks[2].ops[sub].b = add;
+        }),
+        "ssa.dominance"
+    );
+    // a use of a value defined in a block that does not dominate
+    assert_eq!(broken(&g, |d| { let v = d.blocks[2].ops[1].res[0]; d.blocks[1].ops[0].wide = vec![v]; }), "ssa.cross_block");
+    // a value that is not in the unit
+    assert_eq!(tampered(&g, |u| { let i = u.ops.iter().position(|o| o.kind() == Kind::Core(Core::Lt)).unwrap(); u.ops[i].a = 999; }), "value.exists");
+    // a condition that is not a bool
+    assert_eq!(broken(&g, |d| { let v = d.params[0]; d.blocks[0].ops.last_mut().unwrap().a = v; }), "op.operands");
+    // a constant of the wrong type
+    assert_eq!(tampered(&g, |u| { u.consts[0] = Const::Float(2.0); }), "op.immediates");
+    // an op without a line
+    assert_eq!(tampered(&g, |u| u.lines[0] = 0), "op.position");
+    // a name that is not in the table
+    assert_eq!(tampered(&g, |u| { let i = u.ops.iter().position(|o| o.kind() == Kind::Core(Core::GlobalGet)).unwrap(); u.ops[i].a = 99; }), "unit.names");
+    // an op of another dialect
+    assert_eq!(tampered(&g, |u| { let i = u.ops.iter().position(|o| o.kind() == Kind::Core(Core::Add)).unwrap(); u.ops[i].kind = Kind::Num(Num::IAddOvf).encode(); }), "unit.dialect");
+    // a result count that is not the kind's
+    assert_eq!(tampered(&g, |u| { let i = u.ops.iter().position(|o| o.kind() == Kind::Core(Core::Add)).unwrap(); u.ops[i].nres = 0; }), "value.single_def");
+    // the cached type differs from the value's
+    assert_eq!(tampered(&g, |u| { let i = u.ops.iter().position(|o| o.kind() == Kind::Core(Core::Lt)).unwrap(); u.ops[i].ty = Ty::Int; }), "value.type_cache");
+    // a value whose origin points elsewhere
+    assert_eq!(tampered(&g, |u| { let v = u.params[0] as usize; u.values[v].index = 3; }), "unit.params");
+    assert_eq!(tampered(&g, |u| { let i = u.ops.iter().position(|o| o.kind() == Kind::Core(Core::Lt)).unwrap(); let r = u.result(&u.ops[i], 0) as usize; u.values[r].index = 1; }), "value.origin");
+    // a function with two result types; the entry block with an argument
+    assert_eq!(tampered(&g, |u| u.results.push(Ty::Any)), "unit.kind");
+    assert_eq!(tampered(&g, |u| { u.n_params = 0; }), "unit.params");
+    // a deferred action in a unit that is not marked
+    let (p, c) = lower_file("defer.fg");
+    let dg = lower::lower_function(&p, "two", &c).unwrap();
+    assert_eq!(tampered(&dg, |u| u.defers = false), "op.effects");
+    // a closure with a capture given twice, and of a unit outside the group
+    let (p, c) = lower_file("closure.fg");
+    let cg = lower::lower_function(&p, "pair", &c).unwrap();
+    let rule = {
+        let mut g2 = cg.clone();
+        let u = &mut g2.units[0];
+        let i = u.ops.iter().position(|o| o.kind() == Kind::Core(Core::Closure)).unwrap();
+        let at = u.ops[i].a as usize;
+        u.operands[at] = 77;
+        verify::group(&g2).err().map(|e| e.rule)
+    };
+    assert_eq!(rule, Some("group.refs"));
+    let rule = {
+        let mut g2 = cg.clone();
+        let u = &mut g2.units[0];
+        let i = u.ops.iter().position(|o| o.kind() == Kind::Core(Core::Closure)).unwrap();
+        u.ops[i].b += 1; // one capture too many: it takes the next operand
+        verify::group(&g2).err().map(|e| e.rule)
+    };
+    assert_eq!(rule, Some("closure.captures"));
+}
+
+// ---------- the pass check: a wrong pass is caught ----------
+
+fn rule_of(r: Result<(), verify::VerifyError>) -> &'static str {
+    r.err().map(|e| e.rule).unwrap_or("accepted")
+}
+
+#[test]
+fn a_wrong_pass_is_caught() {
+    let g = fib_unit();
+    let before = &g.units[0];
+    // the real steps pass
+    let (after, maps) = passes::dce(before);
+    assert_eq!(rule_of(passes::check_step(before, &after, &maps, Step::Dce)), "accepted");
+    let (after, maps) = passes::fold_cleanup(before);
+    assert_eq!(rule_of(passes::check_step(before, &after, &maps, Step::FoldCleanup)), "accepted");
+
+    // "dce" that removes an op that may fail (the subtraction)
+    let mut d = Draft::from_unit(before);
+    let i = d.blocks[2].ops.iter().position(|o| o.kind == Kind::Core(Core::Sub)).unwrap();
+    let dead = d.blocks[2].ops.remove(i);
+    let keep = d.params[0];
+    for o in &mut d.blocks[2].ops {
+        o.for_each_use(|v| if *v == dead.res[0] { *v = keep });
+    }
+    let (after, maps) = d.finish();
+    assert_eq!(rule_of(passes::check_step(before, &after, &maps, Step::Dce)), "pass.removal");
+
+    // a pass that rewires a use to another value
+    let mut d = Draft::from_unit(before);
+    let p = d.params[0];
+    let add = d.blocks[2].ops.iter().position(|o| o.kind == Kind::Core(Core::Add)).unwrap();
+    d.blocks[2].ops[add].a = p;
+    let (after, maps) = d.finish();
+    assert_eq!(rule_of(passes::check_step(before, &after, &maps, Step::Dce)), "pass.data");
+
+    // a pass that moves an op to another block
+    let mut d = Draft::from_unit(before);
+    let c = d.blocks[2].ops.iter().position(|o| o.kind == Kind::Core(Core::ConstInt)).unwrap();
+    let moved = d.blocks[2].ops.remove(c);
+    d.blocks[0].ops.insert(0, moved);
+    let (after, maps) = d.finish();
+    assert_eq!(rule_of(passes::check_step(before, &after, &maps, Step::Dce)), "pass.placement");
+
+    // a pass that swaps two calls (their effects conflict)
+    let mut d = Draft::from_unit(before);
+    let calls: Vec<usize> = d.blocks[2].ops.iter().enumerate().filter(|(_, o)| o.kind == Kind::Core(Core::Call)).map(|(i, _)| i).collect();
+    // move the second call, and what it needs, before the first
+    let second: Vec<DOp> = d.blocks[2].ops.drain(calls[0] + 1..=calls[1]).collect();
+    for (k, o) in second.into_iter().enumerate() {
+        d.blocks[2].ops.insert(calls[0] - 2 + k, o);
+    }
+    let (after, maps) = d.finish();
+    assert_eq!(rule_of(passes::check_step(before, &after, &maps, Step::Dce)), "pass.effects");
+
+    // a "fold" that writes the wrong constant
+    let (p, c) = lower_file("fold.fg");
+    let fg = lower::lower_function(&p, "consts", &c).unwrap();
+    let before = &fg.units[0];
+    let (mut after, maps) = passes::fold_cleanup(before);
+    let k = after.ops.iter().position(|o| o.kind() == Kind::Core(Core::ConstInt) && matches!(after.consts[o.a as usize], Const::Int(12))).unwrap();
+    let at = after.ops[k].a as usize;
+    after.consts[at] = Const::Int(13);
+    assert_eq!(rule_of(passes::check_step(before, &after, &maps, Step::FoldCleanup)), "pass.fold");
+}
+
+#[test]
+fn the_lattice_joins_without_widening() {
+    assert_eq!(L::Bot.join(L::Int), L::Int);
+    assert_eq!(L::Int.join(L::Int), L::Int);
+    assert_eq!(L::Int.join(L::Float), L::Top);
+    assert_eq!(L::Bool.join(L::Int), L::Top);
+    assert_eq!(L::Top.join(L::Float), L::Top);
+}
+
+/// An op record is 16 bytes and a value 12 (the hypothesis of fir.md §4).
+#[test]
+fn record_sizes() {
+    assert_eq!(std::mem::size_of::<Op>(), 16);
+    assert_eq!(std::mem::size_of::<ValueInfo>(), 12);
+}

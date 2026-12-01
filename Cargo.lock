@@ -2200,6 +2200,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fogu-fir"
+version = "0.0.1"
+dependencies = [
+ "fogu-core",
+]
+
+[[package]]
 name = "fogu-pkg"
 version = "0.8.7"
 dependencies = [

@@ -1,0 +1,22 @@
+loop @loop.fg:3(%0: any) -> (any)  // fir.core
+^b0:
+  %1 = const.int 0  @3
+  %2 = const.int 20000000  @3
+  %3, %4 = range.bounds %1, %2  @3
+  br ^b1(%3, %0)  @3
+^b1(%5: int, %6: any):
+  %7 = lt %5, %4  @3
+  cond_br %7, ^b2, ^b3  @3
+^b2:
+  %8 = const.int 7  @4
+  %9 = rem %5, %8  @4
+  %10 = const.int 3  @4
+  %11 = mul %9, %10  @4
+  %12 = add %6, %11  @4
+  br ^b4(%12)  @4
+^b3:
+  ret %6  @4
+^b4(%13: any):
+  %14 = const.int 1  @4
+  %15 = add %5, %14  @4
+  br ^b1(%15, %13)  @4

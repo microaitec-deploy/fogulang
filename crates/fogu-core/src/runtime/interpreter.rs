@@ -3520,7 +3520,8 @@ fn assign_index(target: &Value, index: Value, v: Value) -> Result<(), String> {
 
 // ---------- Arithmetic and comparison ----------
 
-fn eval_binary(l: Value, op: BinaryOp, r: Value) -> Result<Value, String> {
+#[doc(hidden)]
+pub fn eval_binary(l: Value, op: BinaryOp, r: Value) -> Result<Value, String> {
     use BinaryOp::*;
 
     match op {
@@ -3690,7 +3691,8 @@ fn compare_values(l: Value, op: BinaryOp, r: Value) -> Result<Value, String> {
 ///   `const [rows, err] = db.query(…)` gives the whole list and `nil`.
 ///
 /// Missing values are `nil`.
-pub(crate) fn destructure(v: &Value, literal: bool, n: usize) -> Vec<Value> {
+#[doc(hidden)]
+pub fn destructure(v: &Value, literal: bool, n: usize) -> Vec<Value> {
     let mut items: Vec<Value> = match v {
         Value::Tuple(t) => t.to_vec(),
         Value::List(l) if literal => l.borrow().clone(),

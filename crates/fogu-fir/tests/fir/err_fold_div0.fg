@@ -1,0 +1,5 @@
+fn zero() {
+    return 1 / 0
+}
+print("before")
+print(zero())

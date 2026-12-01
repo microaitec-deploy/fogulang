@@ -1,0 +1,13 @@
+fn log(s) {
+    print("log", s)
+}
+fn bad(x) {
+    return x + nil
+}
+fn arg_fails() {
+    defer log("registered")
+    defer log(bad(1))
+    defer log("never registered")
+    return 1
+}
+print(arg_fails())

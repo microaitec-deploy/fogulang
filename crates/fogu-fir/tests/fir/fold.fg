@@ -1,0 +1,19 @@
+// constant operands: folded, branches on constants removed
+fn consts() {
+    const a = 2 + 3 * 4
+    const b = 7 / 2
+    const c = 1.5 + 2
+    if 1 < 2 {
+        print("taken", a, b, c)
+    } else {
+        print("never")
+    }
+    return !true
+}
+print(consts())
+fn unused(x) {
+    const dead = x * 2
+    const also = 10 - 3
+    return x
+}
+print(unused(4))

@@ -1,0 +1,10 @@
+fn boom(tag) {
+    print("boom", tag)
+    return tag + nil
+}
+fn body_fails() {
+    defer boom("deferred")
+    print("body")
+    return 1 / 0
+}
+print(body_fails())

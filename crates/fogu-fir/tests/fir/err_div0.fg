@@ -1,0 +1,5 @@
+fn div(a, b) {
+    return a / b
+}
+print(div(7, 2), div(7, 2.0), div(-7, 2), 7 % 3)
+print(div(1, 0))

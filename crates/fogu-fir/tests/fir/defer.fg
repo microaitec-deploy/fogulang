@@ -1,0 +1,47 @@
+// defer: order, values taken at the defer, every exit
+fn log(s) {
+    print("log", s)
+}
+fn two() {
+    defer log("first")
+    defer log("second")
+    print("body")
+    return 1
+}
+print(two())
+fn early(n) {
+    let i = n
+    defer log(i)
+    i = i + 100
+    if n > 0 {
+        return "early"
+    }
+    defer log("late")
+    return "end"
+}
+print(early(1))
+print(early(0))
+fn failing() {
+    return nil, error("bad")
+}
+fn with_try() {
+    defer log("after ?")
+    const v = failing()?
+    return v, nil
+}
+const v, err = with_try()
+print(v, err)
+fn nested() {
+    defer fn() {
+        defer log("inner deferred")
+        print("action")
+    }()
+    print("outer body")
+}
+nested()
+fn method() {
+    const s = "abc"
+    defer s.len()
+    return "method"
+}
+print(method())

@@ -1,0 +1,43 @@
+// while, for, break, continue, nested loops, && and ||
+let sum = 0
+for i in 0..10 {
+    if i % 2 == 0 { continue }
+    if i > 7 { break }
+    sum = sum + i
+}
+print(sum)
+let n = 0
+let steps = 0
+while n < 100 && steps < 1000 {
+    n = n * 2 + 1
+    steps = steps + 1
+}
+print(n, steps)
+let found = -1
+for y in 0..5 {
+    for x in 0..5 {
+        if x * y == 12 {
+            found = x * 10 + y
+            break
+        }
+    }
+    if found >= 0 || y > 3 { break }
+}
+print(found)
+let f = 1.5
+for k in 0..4 {
+    f = f * 2 + k
+}
+print(f)
+let a = 0
+let b = 5
+print(a || b, a && b, nil || "x", false && 1, nil && 2)
+let hits = 0
+let w = 0
+while true {
+    w = w + 1
+    if w > 5 { break }
+    if w == 3 { continue }
+    hits = hits + w
+}
+print(hits, w)

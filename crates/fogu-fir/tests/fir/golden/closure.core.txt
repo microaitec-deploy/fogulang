@@ -1,0 +1,15 @@
+func @counter() -> any  // fir.core
+^b0:
+  %0 = const.int 0  @3
+  %1 = cell.new %0  @3
+  %2 = closure @counter.0 [%1]  @4
+  ret %2  @4
+
+func @counter.0(capture %0: cell) -> any  // fir.core
+^b0:
+  %1 = cell.get %0  @5
+  %2 = const.int 1  @5
+  %3 = add %1, %2  @5
+  cell.set %0, %3  @5
+  %4 = cell.get %0  @6
+  ret %4  @6

@@ -3,8 +3,8 @@
 | | |
 | --- | --- |
 | **Implements** | step 0 of [fir.md](fir.md) (§11) |
-| **Status** | Specification in progress. No code until the stabilization phase ends |
-| **Sections** | §1–§3, §5, §7, §9 and §10 written; decisions in §3.8; §4, §6, §8, §11–§13 drafts, refined one at a time |
+| **Status** | Implemented on the branch `fir-prototype` (`crates/fogu-fir`), 2026-12-01; results in §14. Not part of the `fogu` executable |
+| **Sections** | §1–§3, §5, §7, §9 and §10 written; §4, §6, §8, §11–§13 drafts; §14: what the implementation found and measured |
 | **Written** | 2026-12-01 |
 
 ## How to read this document
@@ -18,6 +18,14 @@ Three levels, kept apart:
 | **Implementation** | the code, and the notes marked *Implementation note* here: Rust types, table layouts, algorithms, sizes | freely, as long as the contracts hold; sizes and speeds are **hypotheses to measure**, never requirements before measuring |
 
 A statement in this document is a contract unless it is marked *Implementation note*.
+
+## The principle the implementation follows
+
+FIR removes redundancy; it is not one more layer ([fir.md](fir.md)). In the prototype that
+means: the parser, the resolver, `eval_binary`, `destructure`, `ops.rs`, `Value::is_truthy`,
+the native functions and the method dispatch of `fogu-core` are **used**, never rewritten;
+the fold pass, its check and the evaluator share one module of semantics (`sem.rs`) that only
+calls them. Every duplication that remains is listed in §14.4 with its reason.
 
 ## 1. Objective and scope
 
@@ -931,3 +939,92 @@ The prototype is **accepted** (step 1 may start) when all hold:
 It is **reworked** when the representation holds but the budget does not (the report says
 which part costs too much), and **rejected** when closures, tuples, `?` or `defer` cannot be
 represented without opaque ops. Either way the result goes into `docs/analysis.md`.
+
+## 14. Implementation report (2026-12-01)
+
+The prototype is `crates/fogu-fir` on the branch `fir-prototype`: 11 source files, about
+4,000 lines, no dependency but `fogu-core`, and not linked into `fogu`. The only change to
+`fogu-core` is `pub` on `interpreter::eval_binary` and `interpreter::destructure`.
+
+### 14.1 What the implementation found (and how the contracts above read in the code)
+
+| Topic | Finding |
+| --- | --- |
+| Positions | the AST carries **lines only** (`Stmt::Line`), no columns. A position is a line; the text form prints `@line`. Columns need the parser to record them — a change to the AST, left for step 1 |
+| `try` | its two targets have exactly one argument each, **defined by the `try` itself**; it passes no values (`try %2, ^b1, ^b2`), and it is their only predecessor. The verifier checks this instead of the argument count of a branch |
+| A propagation exit | whether an exit is a `?` propagation is a property of the **path**: a `ret` reached through the `^err` edge of a `try`. The evaluator needs it for §8.5 (a deferred action's error does not replace a propagation) |
+| `for a..b` | a new op, `range.bounds %a, %b` → two results (the bounds as ints, or the interpreter's error `range '..' requires integers`); the second op with several results, with `unpack`. The loop is a header (the counter and the carried variables), a body with a fresh binding of the variable, and a latch that adds 1 |
+| Loop units | only a loop written at **module level** that calls nothing but `print` / `error` / `len`, makes no function and defers nothing: then the module variables it uses are parameters and those it assigns are results. A loop that calls a function keeps `global.get` / `global.set` (a callee could see the variable) |
+| `&&` / `\|\|` | their value is an operand, not a `bool` (`a && b` is `a` when it is falsy); lowered as a branch and a merge argument, through one forwarding block |
+| Passes | the pipeline is `dce`, `fold + cleanup`, `fold + cleanup`, `dce` (fold does not cascade within one run). **An op without results is never removed**: it is there for what it does (`global.set`, `cell.set`, `defer.push`). The pass check found two mistakes of its own while it was written (chains of merges), none in the passes |
+| The editable form | a pass turns a unit into a `Draft` (per-block vectors), edits it and rebuilds the flat unit, which renumbers every id and gives the maps of §9.2. Two forms of one unit: see §14.4 |
+| The harness | `fir-proto eval` runs the resolver first and refuses a program it rejects (FIR only receives accepted programs, §2.2). The whole module is lowered as segments of top-level code (`@main`, `@main.1` …) and, with `--osr`, its loop units |
+| Not tested | `defer obj.m()` with the method replaced before the exit (case 6 of §12) needs a map or a struct, outside the subset; a function calling itself through a binding that is later redefined cannot be written (a function binding cannot be assigned) |
+
+### 14.2 Tests
+
+`cargo test --release -p fogu-fir` — 9 tests, and the same 8 (all but the golden files) with
+`--features results-table` (layout B):
+
+| Test | Result |
+| --- | --- |
+| evaluator against the interpreter (`fir-proto interp`, no JIT): 16 programs × 5 modes (`fir.core`; loop units; `fir.num`; both; no passes) — output, error message, line, exit code | identical |
+| the verifier and the pass check at every boundary of every unit | pass |
+| one negative test per verifier rule (23 broken units) | each rejected by its rule |
+| five deliberately wrong passes (removes an op that may fail; rewires a use; moves an op to another block; swaps two calls; folds to the wrong constant) | each caught (`pass.removal`, `pass.data`, `pass.placement`, `pass.effects`, `pass.fold`) |
+| constants that would fail (`9223372036854775807 + 1`, `1 / 0`) | not folded; the interpreter's message and line at run time |
+| `defer`: order, values taken at the `defer`, every exit, `?`, an action that fails, two that fail, a body that fails, an argument that fails (not registered), a `defer` inside an action, a method | as the interpreter |
+| closures by value and by cell, a cell shared by two closures, closures in closures; every row of `?`; `break` / `continue` / nested loops | as the interpreter |
+| golden FIR of `fib` (core, num), the `loop.fg` and `mandel.fg` loops (num), a closure, `?`, `defer`, a folded function | pinned in `tests/fir/golden/` |
+| structs, `match`, `fg`, list literals, annotations, a top-level `return` | `Unsupported`, with the line |
+
+`cargo test --release` at the root (the language's own suite) passes unchanged.
+
+### 14.3 Measurements
+
+Release build, verifier and checks off, this machine under load (load average ≈ 5), FIR and
+JIT measured in the same minutes; microseconds, minimum of 500 runs (FIR) and of 12 runs
+(`fogu --jit-debug`).
+
+| Unit | ops | values | blocks | bytes/op | bytes/value | bytes/unit | AST → core | passes | core → num | **FIR total** | JIT compile today | ratio |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `fib` | 14 | 12 | 3 | 16 | 12 | 659 | 2.5 | 8.4 | 3.3 | **14.7** | 846 | **1.7%** |
+| `loop.fg` loop | 16 | 16 | 5 | 16 | 12 | 879 | 3.5 | 10.2 | 3.2 | **17.8** | 481 | **3.7%** |
+| `mandel.fg` loop | 66 | 62 | 18 | 16 | 12 | 3,474 | 16.0 | 42.6 | 15.9 | **76.1** | 668 | **11.4%** |
+
+- The 16-byte op record and the 12-byte value hold for `fir.core` and `fir.num` alike. The
+  **whole unit** costs 47–55 bytes per op once the value table, the side tables, the names and
+  the constants are counted — the figure that matters (fir.md §4).
+- Layout B (a results table) costs 4 bytes per result more and no measurable time; layout A
+  is kept. Nothing depends on neighbouring ids: the suite passes on B, which numbers the
+  results of an op in reverse.
+- The passes are the largest part (each step copies the unit into a draft and back). They are
+  within budget; making a step edit in place is the obvious saving if step 1 needs it.
+
+### 14.4 Duplication that remains, and why
+
+| Duplication | Reason | Removed by |
+| --- | --- | --- |
+| `sem::neg` repeats the int / float arms of `Interpreter::eval_unary` (8 lines) | `eval_unary` takes an expression; splitting it touches the interpreter's hot path, which the prototype must not change | step 1: one shared function, measured |
+| `propagate` (the rules of `?`) is written again in the evaluator | the interpreter's version returns through its own control sentinel | step 1, or it stays in the evaluator only (a test tool) |
+| two forms of a unit (`Draft` and the flat `Unit`) | the flat form is what engines read and what is measured; the draft is what a pass edits | kept if measurements stay within budget; otherwise passes edit in place |
+| AST and FIR of the same function exist together | the interpreter remains the reference and runs the AST; FIR lives for one compilation | by design (fir.md §7) |
+
+What the prototype does **not** duplicate: lexing, parsing, name and type diagnostics,
+arithmetic and comparisons, destructuring, truthiness, the natives, method dispatch.
+
+### 14.5 Acceptance (§13)
+
+| Criterion | Result |
+| --- | --- |
+| 1. building + passes + conversion ≤ 20% of the JIT's compile time | 1.7%, 3.7%, 11.4% — **met** |
+| 2. the size hypothesis | 16-byte op, 12-byte value confirmed; 47–55 bytes per op for the whole unit recorded — **met** |
+| 3. the evaluator agrees with the interpreter on every input | **met** (16 programs, 5 modes) |
+| 4. the verifier passes at every boundary; every negative test fails as expected | **met** |
+| 5. no AST node or pointer in a unit; no consumer reads the AST | **met**: a unit holds numbers and text only; the evaluator and the printer take a group |
+| 6. no new dependency; the `fogu` binary unchanged | **met**: `fogu-fir` depends on `fogu-core` only and is not a default member of the workspace |
+
+**Decision: go on to step 1** (the JIT compiles from `fir.num`) when the stabilization phase
+allows it. What step 1 has to settle first: columns in the AST; deoptimization and the JIT's
+range facts as `fir.num` ops (§5.1); sharing `neg` and `propagate` with the interpreter;
+and whether the passes edit in place.

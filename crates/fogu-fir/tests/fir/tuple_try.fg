@@ -1,0 +1,41 @@
+// return a, b; const v, err = f(); f()?
+fn parse(s) {
+    if s == "" {
+        return nil, error("empty")
+    }
+    return len(s), nil
+}
+fn twice(s) {
+    const n = parse(s)?
+    return n * 2, nil
+}
+fn three() {
+    return 1, 2, nil
+}
+fn sum3() {
+    const t = three()?
+    const a, b = t
+    return a + b
+}
+fn plain() {
+    const v = 7
+    return v
+}
+fn through() {
+    const v = plain()?
+    return v + 1
+}
+const v, err = parse("abcd")
+print(v, err)
+const v2, err2 = parse("")
+print(v2, err2)
+const t, e = twice("abc")
+print(t, e)
+const t2, e2 = twice("")
+print(t2, e2)
+print(sum3(), through())
+const a, b, c = three()
+print(a, b, c)
+const only = 5
+const x, y = only
+print(x, y)

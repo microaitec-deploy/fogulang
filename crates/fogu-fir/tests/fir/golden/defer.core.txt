@@ -1,0 +1,18 @@
+func @early(%0: any) -> any  // fir.core, defers
+^b0:
+  %1 = global.get @log  @14
+  defer.push %1(%0)  @14
+  %2 = const.int 100  @15
+  %3 = add %0, %2  @15
+  %4 = const.int 0  @16
+  %5 = gt %0, %4  @16
+  cond_br %5, ^b1, ^b2  @16
+^b1:
+  %6 = const.str "early"  @17
+  ret %6  @17
+^b2:
+  %7 = global.get @log  @19
+  %8 = const.str "late"  @19
+  defer.push %7(%8)  @19
+  %9 = const.str "end"  @20
+  ret %9  @20

@@ -1,0 +1,19 @@
+loop @loop.fg:3(%0: int) -> (int)  // fir.num
+^b0:
+  %1 = i.const 0  @3
+  %2 = i.const 20000000  @3
+  br ^b1(%1, %0)  @3
+^b1(%3: int, %4: int):
+  %5 = i.cmp.lt %3, %2  @3
+  cond_br %5, ^b2, ^b3  @3
+^b2:
+  %6 = i.const 7  @4
+  %7 = i.rem %3, %6  @4
+  %8 = i.const 3  @4
+  %9 = i.mul.ovf %7, %8  @4
+  %10 = i.add.ovf %4, %9  @4
+  %11 = i.const 1  @4
+  %12 = i.add.ovf %3, %11  @4
+  br ^b1(%12, %10)  @4
+^b3:
+  ret %4  @4

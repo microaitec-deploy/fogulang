@@ -1,0 +1,9 @@
+fn count(n) {
+    let s = 0
+    for i in 0..n {
+        s = s + i
+    }
+    return s
+}
+print(count(4))
+print(count(2.5))
