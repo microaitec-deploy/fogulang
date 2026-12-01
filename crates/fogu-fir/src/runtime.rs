@@ -141,7 +141,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
         LoopKind::While { cond, body } => (RuntimeLoop::While { cond, body }, false),
         LoopKind::For { var, body, .. } => (RuntimeLoop::For { var, body }, true),
         LoopKind::ForList { var, body, .. } => (RuntimeLoop::ForList { var, body }, true),
-        _ => return None,
+        _ => return why("loop", Err("a walk over a sized list")),
     };
     let names: Vec<String> = a.slots.iter().map(|s| s.0.clone()).collect();
     let slot_ty = |code: u8| match code {
@@ -149,7 +149,9 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
         5 => Some(Ty::Map),
         c => ty_of(c),
     };
-    let mut params: Vec<Ty> = a.slots.iter().map(|s| slot_ty(s.1)).collect::<Option<_>>()?;
+    let Some(mut params) = a.slots.iter().map(|s| slot_ty(s.1)).collect::<Option<Vec<Ty>>>() else {
+        return why("loop", Err("a slot that is not a number, a bool, a list or a map"));
+    };
     // the element type the loop speculates for each list slot
     let mut elems: Vec<Option<Ty>> = a.slots.iter().map(|s| a.spec.iter().find(|(n, _)| *n == s.0).and_then(|(_, t)| ty_of(*t))).collect();
     let mut ranges: Vec<Option<(i64, i64)>> = vec![None; params.len()];
@@ -166,7 +168,9 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
             params.extend([Ty::List, Ty::Int]);
             ranges.extend([None, Some((0, i64::MAX))]);
             // (a walk over texts: each element is a text of the snapshot)
-            let elem = if a.elem == 6 { Ty::Str } else { ty_of(a.elem)? };
+            let Some(elem) = (if a.elem == 6 { Some(Ty::Str) } else { ty_of(a.elem) }) else {
+                return why("loop", Err("a walk over elements that are not numbers, bools or texts"));
+            };
             elems.extend([Some(elem), None]);
         }
         _ => {}
@@ -210,7 +214,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     let unit = why("loop", num::specialize(&group, 0, &Facts { params, self_stable: false, ranges, elems }, check))?;
     let t = unit.terminator(0);
     if t.kind() != crate::ir::Kind::Cf(crate::ir::Cf::Br) {
-        return None;
+        return why("loop", Err("a loop that does not start with its header"));
     }
     // an op that restarts hands the iteration back to the interpreter, which redoes
     // it: nothing the iteration did before may be visible (a `print`, a `push`)
@@ -231,7 +235,9 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
 
 /// A hot function called with numbers.
 fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> Option<(usize, u8)> {
-    let env = f.closure.as_ref()?;
+    let Some(env) = f.closure.as_ref() else {
+        return why(&f.name, Err("a function without an environment"));
+    };
     // a call of the function through its own name is a call of itself only
     // while that binding holds it (the JIT forgets everything when it changes)
     let self_stable = matches!(env.borrow().get(&f.name), Some(Value::Fn(g)) if Rc::ptr_eq(&g, f));
@@ -245,13 +251,15 @@ fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> 
         crate::verify::group(&group).ok()?;
     }
     let group = passes::optimize(&group, check).ok()?;
-    let params: Vec<Ty> = tys.iter().map(|t| ty_of(*t)).collect::<Option<_>>()?;
+    let Some(params) = tys.iter().map(|t| ty_of(*t)).collect::<Option<Vec<Ty>>>() else {
+        return why(&f.name, Err("an argument that is not a number or a bool"));
+    };
     let unit = why(&f.name, num::specialize(&group, 0, &Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new() }, check))?;
     let ret = match unit.results.first()? {
         Ty::Int => 1,
         Ty::Float => 2,
         Ty::Bool => 3,
-        _ => return None,
+        other => return why(&f.name, Err(format!("a function whose result is a {}", other.name()))),
     };
     NATIVE.with(|n| {
         let mut n = n.borrow_mut();
