@@ -57,7 +57,7 @@ pub fn constant(u: &Unit, op: &Op) -> Option<Value> {
     Some(match op.kind() {
         Kind::Core(Core::ConstNil) => Value::Nil,
         Kind::Core(Core::ConstBool) | Kind::Num(Num::BConst) => Value::Bool(op.a != 0),
-        Kind::Core(Core::ConstInt | Core::ConstFloat | Core::ConstStr) | Kind::Num(Num::IConst | Num::FConst) => match &u.consts[op.a as usize] {
+        Kind::Core(Core::ConstInt | Core::ConstFloat | Core::ConstStr) | Kind::Num(Num::IConst | Num::FConst | Num::SConst) => match &u.consts[op.a as usize] {
             Const::Int(n) => Value::Int(*n),
             Const::Float(x) => Value::Float(*x),
             Const::Str(s) => Value::str(&**s),

@@ -451,7 +451,7 @@ fn frame_states_say_what_an_op_hands_over() {
     assert_eq!(u.live_out.iter().map(|n| u.name_of(*n)).collect::<Vec<_>>(), ["a", "b"]);
     // the three ops of the body that may fail have a state; the condition has none
     assert_eq!(u.states.len(), 3);
-    assert!(u.state_of(op_at(u, Kind::Core(Core::Lt))).is_empty());
+    assert!(!u.stops(op_at(u, Kind::Core(Core::Lt))));
     assert!(print::group(&g).contains(" state [%"));
     // at the division `a` is already the new `a`, and `b` still the one the iteration began with
     let header = u.args_of(1).to_vec();
@@ -464,7 +464,7 @@ fn frame_states_say_what_an_op_hands_over() {
     let g = passes::optimize(&g, true).unwrap();
     let facts = Facts { params: vec![Ty::Int; 3], self_stable: false, ranges: vec![None; 3], elems: vec![None; 3] };
     let n = num::specialize(&g, 0, &facts, true).unwrap();
-    assert!(n.state_of(op_at(&n, Kind::Num(Num::IAdd))).is_empty(), "`a + 1` cannot overflow under `a < 100`");
+    assert!(!n.stops(op_at(&n, Kind::Num(Num::IAdd))), "`a + 1` cannot overflow under `a < 100`");
     for kind in [Num::IDiv, Num::IAddOvf] {
         let st = n.state_of(op_at(&n, Kind::Num(kind)));
         assert_eq!(st.len(), 2);
@@ -490,6 +490,7 @@ fn a_broken_frame_state_is_rejected() {
             let (b, i) = at(d, Core::Div);
             let st = d.blocks[b].ops[i].state.clone();
             let (b, i) = at(d, Core::Lt);
+            d.blocks[b].ops[i].stops = true;
             d.blocks[b].ops[i].state = st;
         }),
         "state.op"
@@ -530,7 +531,10 @@ fn a_broken_frame_state_is_rejected() {
     // a pass that forgets a state, and one that hands over a stale variable
     let before = &n.units[0];
     let mut d = Draft::from_unit(before);
-    edit(&mut d, &|o| o.state.clear());
+    edit(&mut d, &|o| {
+        o.stops = false;
+        o.state.clear();
+    });
     let (after, maps) = d.finish();
     assert_eq!(rule_of(passes::check_step(before, &after, &maps, Step::Dce)), "pass.state");
     let stale = before.args_of(1)[0];
@@ -538,4 +542,68 @@ fn a_broken_frame_state_is_rejected() {
     edit(&mut d, &|o| o.state[0] = stale);
     let (after, maps) = d.finish();
     assert_eq!(rule_of(passes::check_step(before, &after, &maps, Step::Dce)), "pass.state");
+}
+
+// ---------- texts and maps (§16.6) ----------
+
+/// A text is an expression: it has ops, no storage, and exists where an op consumes it.
+#[test]
+fn a_text_is_an_expression() {
+    let facts = |tys: &[Ty]| Facts { params: tys.to_vec(), self_stable: false, ranges: vec![None; tys.len()], elems: vec![None; tys.len()] };
+    let src = "let k = 0\nwhile k < 9 {\n    let key = \"k\" + str(k)\n    xs.push(key)\n    m[key + `-${k}`] = k\n    k = k + m.len()\n}\n";
+    let g = runtime_while(src, &["k", "m", "xs"]);
+    let g = passes::optimize(&g, true).unwrap();
+    let n = Group { units: vec![num::specialize(&g, 0, &facts(&[Ty::Int, Ty::Map, Ty::List]), true).unwrap()] };
+    let u = &n.units[0];
+    let text = print::group(&n);
+    for want in ["s.const", "s.from.i", "s.cat", "list.push.s", "map.set.i", "map.len"] {
+        assert!(text.contains(want), "no {} in:\n{}", want, text);
+    }
+    // one text, two consumers: both read the same expression
+    let push = &u.ops[op_at(u, Kind::Num(Num::ListPushS)) as usize];
+    let first_cat = u.result(&u.ops[op_at(u, Kind::Num(Num::SCat)) as usize], 0);
+    assert_eq!(push.b, first_cat);
+    assert_eq!(broken(&n, |_| {}), "accepted");
+    // a text that goes around the loop is not an expression any more
+    assert_eq!(
+        broken(&n, |d| {
+            let v = d.block_arg(1, Ty::Str);
+            let _ = v;
+            for b in &mut d.blocks {
+                for o in &mut b.ops {
+                    for s in &mut o.succs {
+                        if s.block == 1 {
+                            s.args.push(first_cat);
+                        }
+                    }
+                }
+            }
+        }),
+        "text.expression"
+    );
+    // a map that an op would make
+    assert_eq!(
+        broken(&n, |d| {
+            for b in &d.blocks {
+                for o in &b.ops {
+                    if o.kind == Kind::Num(Num::MapLen) {
+                        d.values[o.res[0] as usize].ty = Ty::Map;
+                    }
+                }
+            }
+        }),
+        "object.identity"
+    );
+
+    // not taken: a text carried by a variable, a text joined with a number, a slot printed
+    let declined = |src: &str, slots: &[&str], tys: &[Ty]| -> String {
+        let g = passes::optimize(&runtime_while(src, slots), true).unwrap();
+        num::specialize(&g, 0, &facts(tys), true).unwrap_err().construct
+    };
+    let e = declined("let k = 0\nlet s = \"\"\nwhile k < 9 {\n    k = k + 1\n    s = \"a\" + str(k)\n    xs.push(s)\n}\n", &["k", "s", "xs"], &[Ty::Int, Ty::Str, Ty::List]);
+    assert!(e.contains("a text held by a variable"), "{}", e);
+    let e = declined("let k = 0\nwhile k < 9 {\n    k = k + 1\n    xs.push(\"a\" + k)\n}\n", &["k", "xs"], &[Ty::Int, Ty::List]);
+    assert!(e.contains("whose types are not known"), "{}", e);
+    let e = declined("let k = 0\nwhile k < 9 {\n    k = k + 1\n    print(xs)\n}\n", &["k", "xs"], &[Ty::Int, Ty::List]);
+    assert!(e.contains("a print of something"), "{}", e);
 }

@@ -24,7 +24,7 @@ impl std::fmt::Display for Unsupported {
 }
 
 /// The natives a unit may call by name (`call.native`); any other goes through `call`.
-pub const NATIVES: [&str; 3] = ["print", "error", "len"];
+pub const NATIVES: [&str; 4] = ["print", "error", "len", "str"];
 
 /// What the lowering knows about the module besides the unit: a function of
 /// the module's own AST (§2.3, §2.6).
@@ -417,6 +417,7 @@ impl<'a, 'm> Fx<'a, 'm> {
         // an op that may fail for good, in the loop of the unit: the loop's variables as they are here
         if self.no_state == 0 && matches!(kind, Kind::Core(Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg)) {
             if let Some(vars) = &self.frame_vars {
+                op.stops = true;
                 op.state = self.values_of(vars);
             }
         }
@@ -1019,6 +1020,7 @@ impl<'a, 'm> Fx<'a, 'm> {
                         let ty = match n.as_str() {
                             "print" => Ty::Nil,
                             "error" => Ty::Error,
+                            "str" => Ty::Str,
                             _ => Ty::Int,
                         };
                         return Ok(self.emit(Kind::Core(Core::CallNative), NONE, NONE, wide, &[ty]));
@@ -1039,6 +1041,14 @@ impl<'a, 'm> Fx<'a, 'm> {
                 self.emit(Kind::Core(Core::Call), NONE, NONE, wide, &[Ty::Any])
             }
             Expr::Assign { target, op, value } => {
+                // `target[index] = value`: the target, the index, then the value
+                if let (Expr::Index { target: t, index }, None) = (&**target, op) {
+                    let t = self.expr(t)?;
+                    let i = self.expr(index)?;
+                    let v = self.expr(value)?;
+                    self.emit(Kind::Core(Core::IndexSet), NONE, NONE, vec![t, i, v], &[]);
+                    return Ok(v);
+                }
                 let Expr::Ident(n) = &**target else {
                     return unsupported("assignment to a field or an element", self.line);
                 };
@@ -1081,7 +1091,13 @@ impl<'a, 'm> Fx<'a, 'm> {
                 self.emit(Kind::Core(Core::Index), t, i, Vec::new(), &[Ty::Any])
             }
             Expr::Access { .. } | Expr::OptAccess { .. } | Expr::OptChain(_) => return unsupported("field access", self.line),
-            Expr::Template(_) => return unsupported("string template", self.line),
+            Expr::Template(parts) => {
+                let mut wide = Vec::with_capacity(parts.len());
+                for p in parts {
+                    wide.push(self.expr(p)?);
+                }
+                self.emit(Kind::Core(Core::Template), NONE, NONE, wide, &[Ty::Str])
+            }
             Expr::Duration(_) => return unsupported("duration literal", self.line),
             Expr::DynImport(_) => return unsupported("import", self.line),
             Expr::New { .. } => return unsupported("struct", self.line),

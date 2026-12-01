@@ -1,0 +1,105 @@
+// texts in compiled loops: literals, `+`, `str`, templates, the elements of a
+// list of texts; pushed, printed, used as keys
+fn build(n) {
+    let out = []
+    for i in 0..n {
+        out.push("item-" + str(i))
+        out.push(`${i}: ${i * 1.5} ${i % 2 == 0}`)
+        out.push("")
+        out.push("ção €" + str(i) + " 日本" + "")
+    }
+    return out
+}
+const a = build(40)
+print(a.len(), a[0], a[1], a[2] == "", a[3])
+print(a[156], "|", a[157], "|", a[159])
+
+// printed: a literal, a text made in the loop, numbers between them
+fn show(n) {
+    let k = 0
+    for i in 0..n {
+        k = k + i
+        if i % 25 == 0 { print("at", i, "sum=" + str(k), `[${k}]`, 1.0 * i, i > 30) }
+    }
+    return k
+}
+print(show(80))
+
+// a walk over texts: their length (in characters), copied into new texts
+fn walk(words) {
+    let total = 0
+    let out = []
+    for w in words {
+        total = total + w.len()
+        out.push(w + "!" + w)
+        out.push(`<${w}> ${w.len()}`)
+    }
+    print(total, out.len(), out[0], out[1], out[out.len() - 2], out[out.len() - 1])
+    return out
+}
+let words = []
+for i in 0..60 { words.push("w" + str(i)) }
+words[7] = "maçã"
+words[8] = ""
+words[9] = "日本語"
+const doubled = walk(words)
+print(doubled[14], doubled[15], doubled[16], doubled[17], doubled[18], doubled[19])
+
+// repeated joins: the same text used by several ops of one iteration
+fn repeat(n) {
+    let xs = []
+    let ys = []
+    for i in 0..n {
+        let key = "k" + str(i) + "-" + str(i * i)
+        xs.push(key)
+        ys.push(key + key)
+        xs.push(key + "/" + key + "/" + key)
+    }
+    print(xs.len(), ys.len(), xs[2 * n - 1], ys[n - 1])
+}
+repeat(50)
+
+// a walk that meets something that is not a text: the interpreter goes on,
+// with the texts already pushed
+fn mixed(items) {
+    let out = []
+    let n = 0
+    for w in items {
+        n = n + 1
+        out.push(`${n}:${w}`)
+    }
+    print(n, out.len(), out[29], out[30], out[31], out[59])
+}
+let items = []
+for i in 0..60 { items.push("t" + str(i)) }
+items[30] = 30
+items[31] = 3.5
+mixed(items)
+
+// a text held by a variable that goes around the loop, a text chosen in a
+// branch, a list printed in a loop: not compiled by FIR, same result
+fn carried(n) {
+    let acc = ""
+    let tag = "even"
+    let xs = [1, 2]
+    let out = []
+    for i in 0..n {
+        acc = acc + str(i % 10)
+        if i % 2 == 1 { tag = "odd" } else { tag = "even" }
+        out.push(tag + ":" + str(i))
+        if i % 40 == 0 { print(xs, tag) }
+    }
+    print(acc.len(), tag, out[n - 1], out.len())
+}
+carried(90)
+
+// a text and a number joined with `+` is an error, reported at its line
+fn bad(n) {
+    let out = []
+    defer { print("bad", out.len()) }
+    for i in 0..n {
+        out.push("a" + str(i))
+        if i == 70 { out.push("n" + i) }
+    }
+}
+bad(100)

@@ -359,7 +359,18 @@ impl<'g> Machine<'g> {
                             }
                             _ => return Err(fail("range '..' requires integers".into())),
                         },
-                        Core::Index | Core::CallMethod | Core::Elem => return harness("lists are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)"),
+                        // the text of each part as `str` gives it, joined
+                        Core::Template => {
+                            let mut text = String::new();
+                            for v in u.wide(op) {
+                                match plain(&self.native("str", &[get(vals, *v)], line)?)? {
+                                    Value::Str(s) => text.push_str(s.as_str()),
+                                    _ => return harness("'str' gave something that is not a text"),
+                                }
+                            }
+                            vals[res[0] as usize] = Some(EV::V(Value::Str(text.into())));
+                        }
+                        Core::Index | Core::CallMethod | Core::Elem | Core::IndexSet => return harness("lists are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)"),
                         _ => {
                             let a = plain(&get(vals, op.a))?;
                             let b = if kind.shape() == Shape::Fixed(2) { Some(plain(&get(vals, op.b))?) } else { None };
@@ -377,6 +388,13 @@ impl<'g> Machine<'g> {
                             Num::ListLen | Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB => {
                                 return harness("lists are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)");
                             }
+                            Num::SnapGetS | Num::SLen | Num::ListPushS | Num::MapLen | Num::MapGetI | Num::MapGetF | Num::MapGetB | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS => {
+                                return harness("lists and maps are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)");
+                            }
+                            // texts: what the interpreter's own `str` and `+` give
+                            Num::SConst => EV::V(sem::constant(u, op).unwrap()),
+                            Num::SCat => bin(vals, B::Add)?,
+                            Num::SFromI | Num::SFromF | Num::SFromB => self.native("str", &[get(vals, op.a)], line)?,
                             Num::IConst | Num::FConst | Num::BConst => EV::V(sem::constant(u, op).unwrap()),
                             Num::IAddOvf | Num::FAdd => bin(vals, B::Add)?,
                             Num::ISubOvf | Num::FSub => bin(vals, B::Sub)?,

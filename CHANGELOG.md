@@ -23,6 +23,9 @@ be incompatible changes (spec §75).
   the pass check), so a loop that prints or pushes before such an op is compiled too.
   A list in a compiled unit is only ever the program's own object in its slot (`object.identity`); a loop that
   reassigns a list variable is no longer taken (with `FOGU_FIR=1` it left the variable `nil`).
+  Texts and maps go through FIR too: a text is an expression (literals, `+`, `str`, templates, the elements of
+  a list of texts) built only where it is pushed, printed or used as a key; a map in a slot is read, written and
+  measured with the JIT's own helpers. `FOGU_FIR_DEBUG=1` says why FIR did not take a unit.
 - The spec suite runs every program a fourth time, with `FOGU_FIR=1`.
 
 ### Fixed

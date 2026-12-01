@@ -15,6 +15,10 @@ pub enum L {
     Float,
     /// a list a loop holds in a slot
     List,
+    /// a map a loop holds in a slot
+    Map,
+    /// a text: an expression of texts, or an element of the snapshot
+    Str,
     Top,
 }
 
@@ -33,6 +37,8 @@ impl L {
             Ty::Int => L::Int,
             Ty::Float => L::Float,
             Ty::List => L::List,
+            Ty::Map => L::Map,
+            Ty::Str => L::Str,
             _ => L::Top,
         }
     }
@@ -43,6 +49,8 @@ impl L {
             L::Int => Some(Ty::Int),
             L::Float => Some(Ty::Float),
             L::List => Some(Ty::List),
+            L::Map => Some(Ty::Map),
+            L::Str => Some(Ty::Str),
             _ => None,
         }
     }
@@ -72,6 +80,12 @@ fn arith(a: L, b: L) -> L {
         (x, y) if x.num() && y.num() => L::Float,
         _ => L::Top,
     }
+}
+
+/// The text of a value of this type is known without running anything: a
+/// number, a bool, a text.
+fn has_text(a: L) -> bool {
+    matches!(a, L::Int | L::Float | L::Bool | L::Str)
 }
 
 fn compare(a: L, b: L, eq: bool) -> L {
@@ -108,7 +122,7 @@ impl Infer<'_> {
     /// (a list that went through anything else is not known to be one).
     fn elem_of(&self, v: ValueId) -> Option<L> {
         let i = self.u.params.iter().position(|p| *p == v)?;
-        if self.lat[v as usize] != L::List {
+        if !matches!(self.lat[v as usize], L::List | L::Map) {
             return None;
         }
         self.facts.elems.get(i).copied().flatten().map(L::of)
@@ -137,12 +151,35 @@ impl Infer<'_> {
                             Core::ConstInt => vec![L::Int],
                             Core::ConstFloat => vec![L::Float],
                             Core::ConstBool => vec![L::Bool],
+                            Core::ConstStr => vec![L::Str],
+                            // two texts joined (a text and a number is the interpreter's error)
+                            Core::Add if l(op.a) == L::Str && l(op.b) == L::Str => vec![L::Str],
+                            Core::Template => {
+                                let w = u.wide(op);
+                                vec![if w.iter().any(|v| l(*v) == L::Bot) {
+                                    L::Bot
+                                } else if w.iter().all(|v| has_text(l(*v))) {
+                                    L::Str
+                                } else {
+                                    L::Top
+                                }]
+                            }
+                            Core::CallNative if u.name_of(u.wide(op)[0]) == "str" && u.wide(op).len() == 2 => {
+                                let a = l(u.wide(op)[1]);
+                                vec![if a == L::Bot {
+                                    L::Bot
+                                } else if has_text(a) {
+                                    L::Str
+                                } else {
+                                    L::Top
+                                }]
+                            }
                             Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow => vec![arith(l(op.a), l(op.b))],
                             Core::Lt | Core::Le | Core::Gt | Core::Ge => vec![compare(l(op.a), l(op.b), false)],
                             Core::Eq | Core::Ne => vec![compare(l(op.a), l(op.b), true)],
                             Core::Neg => vec![match l(op.a) {
-                                L::Bool => L::Top,
-                                x => x,
+                                x if x.num() || x == L::Bot => x,
+                                _ => L::Top,
                             }],
                             Core::Not | Core::Truthy => vec![match l(op.a) {
                                 L::Bot => L::Bot,
@@ -156,12 +193,17 @@ impl Infer<'_> {
                             },
                             Core::Call if self.self_call(op) => vec![self.ret.first().copied().unwrap_or(L::Top)],
                             // a read of a list slot: the element type the loop speculates
-                            Core::Index if l(op.b) == L::Int => vec![self.elem_of(op.a).unwrap_or(L::Top)],
+                            Core::Index if l(op.a) == L::Map => vec![match l(op.b) {
+                                L::Bot => L::Bot,
+                                L::Str => self.elem_of(op.a).filter(|e| *e != L::Str).unwrap_or(L::Top),
+                                _ => L::Top,
+                            }],
+                            Core::Index if l(op.b) == L::Int && l(op.a) == L::List => vec![self.elem_of(op.a).filter(|e| *e != L::Str).unwrap_or(L::Top)],
                             Core::Index if l(op.b) == L::Bot => vec![L::Bot],
                             Core::Elem => vec![self.elem_of(op.a).unwrap_or(L::Top)],
                             Core::CallMethod => {
                                 let w = u.wide(op);
-                                vec![if u.name_of(w[0]) == "len" && w.len() == 2 && l(w[1]) == L::List { L::Int } else { L::Top }]
+                                vec![if u.name_of(w[0]) == "len" && w.len() == 2 && matches!(l(w[1]), L::List | L::Map | L::Str) { L::Int } else { L::Top }]
                             }
                             _ => vec![L::Top; op.nres as usize],
                         },
@@ -263,8 +305,14 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
     // through its slot. A variable that changes list, a list chosen where paths
     // meet or one an op makes would be another thing than a slot: not taken
     for (v, x) in lat.iter().enumerate() {
-        if *x == L::List && !u.params.contains(&(v as ValueId)) {
-            return Err(no("a list that is not one of the loop's own slots (a variable that changes list)", 0));
+        let param = u.params.contains(&(v as ValueId));
+        if matches!(x, L::List | L::Map) && !param {
+            return Err(no("a list or a map that is not one of the loop's own slots (a variable that changes list)", 0));
+        }
+        // a text is an expression, made where it is used: not a variable that
+        // goes around the loop or is chosen where paths meet
+        if *x == L::Str && (param || u.values[v].origin != Origin::Result) {
+            return Err(no("a text held by a variable across paths", 0));
         }
     }
     // plan every value first: blocks are not in dominance order
@@ -293,7 +341,7 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                 plan[res[0] as usize] = Plan::Alias(op.a);
                 plan[res[1] as usize] = Plan::Alias(op.b);
             }
-            Kind::Core(Core::CallNative) => plan[res[0] as usize] = Plan::New(d.value(Ty::Nil, Origin::Result)),
+            Kind::Core(Core::CallNative) if u.name_of(u.wide(op)[0]) == "print" => plan[res[0] as usize] = Plan::New(d.value(Ty::Nil, Origin::Result)),
             // `xs.push(v)`: no value in fir.num
             Kind::Core(Core::CallMethod) if u.name_of(u.wide(op)[0]) == "push" => {}
             _ => {
@@ -332,7 +380,8 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                 o.b = b;
                 o.wide = wide;
                 o.res = res;
-                if may_stop(Kind::Num(kind)) {
+                if may_stop(Kind::Num(kind)) && u.stops(oi) {
+                    o.stops = true;
                     o.state = state.clone();
                 }
                 d.blocks[bi].ops.push(o);
@@ -350,6 +399,32 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                 d.blocks[bi].ops.push(o);
                 Ok(f)
             };
+            // an operand as a text: itself, or the text of the number it is
+            let as_text = |d: &mut Draft, v: ValueId| -> Result<ValueId, Unsupported> {
+                let n = resolve(v, line)?;
+                let kind = match lat[v as usize] {
+                    L::Str => return Ok(n),
+                    L::Int => Num::SFromI,
+                    L::Float => Num::SFromF,
+                    L::Bool => Num::SFromB,
+                    _ => return Err(no("the text of a value whose type is not known", line)),
+                };
+                let t = d.value(Ty::Str, Origin::Result);
+                let mut o = DOp::new(Kind::Num(kind), line);
+                o.a = n;
+                o.res = vec![t];
+                d.blocks[bi].ops.push(o);
+                Ok(t)
+            };
+            let empty = |d: &mut Draft| -> ValueId {
+                let k = d.konst(Const::Str("".into()));
+                let t = d.value(Ty::Str, Origin::Result);
+                let mut o = DOp::new(Kind::Num(Num::SConst), line);
+                o.a = k;
+                o.res = vec![t];
+                d.blocks[bi].ops.push(o);
+                t
+            };
             let new_res = |i: usize| -> Result<ValueId, Unsupported> {
                 match &plan[res[i] as usize] {
                     Plan::New(n) => Ok(*n),
@@ -364,6 +439,69 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                         out(&mut d, kind, k, NONE, Vec::new(), vec![new_res(0)?]);
                     }
                     Core::ConstBool => out(&mut d, Num::BConst, op.a, NONE, Vec::new(), vec![new_res(0)?]),
+                    Core::ConstStr => {
+                        let k = d.konst(u.consts[op.a as usize].clone());
+                        out(&mut d, Num::SConst, k, NONE, Vec::new(), vec![new_res(0)?]);
+                    }
+                    Core::Add if l(op.a) == L::Str && l(op.b) == L::Str => out(&mut d, Num::SCat, resolve(op.a, line)?, resolve(op.b, line)?, Vec::new(), vec![new_res(0)?]),
+                    // the parts joined left to right; the last join is the template's value
+                    Core::Template => {
+                        let r = new_res(0)?;
+                        let mut parts = Vec::new();
+                        for v in u.wide(op) {
+                            parts.push(as_text(&mut d, *v)?);
+                        }
+                        while parts.len() < 2 {
+                            let e = empty(&mut d);
+                            parts.push(e);
+                        }
+                        let mut acc = parts[0];
+                        for (i, p) in parts[1..].iter().enumerate() {
+                            let t = if i + 2 == parts.len() { r } else { d.value(Ty::Str, Origin::Result) };
+                            out(&mut d, Num::SCat, acc, *p, Vec::new(), vec![t]);
+                            acc = t;
+                        }
+                    }
+                    Core::CallNative if u.name_of(u.wide(op)[0]) == "str" && u.wide(op).len() == 2 => {
+                        let (r, a) = (new_res(0)?, u.wide(op)[1]);
+                        match l(a) {
+                            L::Int => out(&mut d, Num::SFromI, resolve(a, line)?, NONE, Vec::new(), vec![r]),
+                            L::Float => out(&mut d, Num::SFromF, resolve(a, line)?, NONE, Vec::new(), vec![r]),
+                            L::Bool => out(&mut d, Num::SFromB, resolve(a, line)?, NONE, Vec::new(), vec![r]),
+                            // the text of a text is that text
+                            _ => {
+                                let e = empty(&mut d);
+                                out(&mut d, Num::SCat, resolve(a, line)?, e, Vec::new(), vec![r]);
+                            }
+                        }
+                    }
+                    Core::IndexSet => {
+                        let w = u.wide(op);
+                        let (t, k, v) = (w[0], w[1], w[2]);
+                        if l(t) != L::Map || !u.params.contains(&t) || l(k) != L::Str {
+                            return Err(no("an element assigned to something that is not a map slot under a text key", line));
+                        }
+                        let kind = match l(v) {
+                            L::Int => Num::MapSetI,
+                            L::Float => Num::MapSetF,
+                            L::Bool => Num::MapSetB,
+                            L::Str => Num::MapSetS,
+                            _ => return Err(no("a map value that is not a number, a bool or a text", line)),
+                        };
+                        out(&mut d, kind, NONE, NONE, vec![resolve(t, line)?, resolve(k, line)?, resolve(v, line)?], Vec::new());
+                    }
+                    Core::Index if l(op.a) == L::Map => {
+                        let kind = match inf.elem_of(op.a).and_then(|e| e.ty()) {
+                            Some(Ty::Int) => Num::MapGetI,
+                            Some(Ty::Float) => Num::MapGetF,
+                            Some(Ty::Bool) => Num::MapGetB,
+                            _ => return Err(no("a read of a map whose values have no speculated number type", line)),
+                        };
+                        if l(op.b) != L::Str || !u.params.contains(&op.a) {
+                            return Err(no("a map read under a key that is not a text", line));
+                        }
+                        out(&mut d, kind, resolve(op.a, line)?, resolve(op.b, line)?, Vec::new(), vec![new_res(0)?]);
+                    }
                     Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow => {
                         let r = new_res(0)?;
                         if l(op.a) == L::Int && l(op.b) == L::Int {
@@ -445,6 +583,10 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                         let w = u.wide(op);
                         let mut wide = vec![w[0]];
                         for a in &w[1..] {
+                            // what is printed is a number, a bool or a text: never a slot's address
+                            if !has_text(l(*a)) {
+                                return Err(no("a print of something that is not a number, a bool or a text", line));
+                            }
                             wide.push(resolve(*a, line)?);
                         }
                         out(&mut d, Num::CallNative, NONE, NONE, wide, vec![new_res(0)?]);
@@ -456,10 +598,12 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                         let kind = match (o, t) {
                             (Core::Index, Ty::Int) => Num::ListGetI,
                             (Core::Index, Ty::Float) => Num::ListGetF,
-                            (Core::Index, _) => Num::ListGetB,
-                            (_, Ty::Int) => Num::SnapGetI,
-                            (_, Ty::Float) => Num::SnapGetF,
-                            _ => Num::SnapGetB,
+                            (Core::Index, Ty::Bool) => Num::ListGetB,
+                            (Core::Elem, Ty::Int) => Num::SnapGetI,
+                            (Core::Elem, Ty::Float) => Num::SnapGetF,
+                            (Core::Elem, Ty::Bool) => Num::SnapGetB,
+                            (Core::Elem, Ty::Str) => Num::SnapGetS,
+                            _ => return Err(no("a read of an element that is not a number, a bool or (in a walk) a text", line)),
                         };
                         if l(op.b) != L::Int {
                             return Err(no("an index that is not an int", line));
@@ -469,21 +613,29 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                     Core::CallMethod => {
                         let w = u.wide(op);
                         let (name, recv) = (u.name_of(w[0]), w[1]);
-                        if l(recv) != L::List || !u.params.contains(&recv) {
-                            return Err(no("a method of something that is not a list slot", line));
-                        }
-                        match (name, &w[2..]) {
-                            ("len", []) => out(&mut d, Num::ListLen, resolve(recv, line)?, NONE, Vec::new(), vec![new_res(0)?]),
-                            ("push", [v]) => {
+                        let slot = u.params.contains(&recv);
+                        match (l(recv), name, &w[2..]) {
+                            (L::List, "len", []) if slot => out(&mut d, Num::ListLen, resolve(recv, line)?, NONE, Vec::new(), vec![new_res(0)?]),
+                            (L::Map, "len", []) if slot => out(&mut d, Num::MapLen, resolve(recv, line)?, NONE, Vec::new(), vec![new_res(0)?]),
+                            // the length of a text that exists: an element of the snapshot
+                            (L::Str, "len", []) => {
+                                let from = &u.values[recv as usize];
+                                if from.origin != Origin::Result || u.ops[from.producer as usize].kind() != Kind::Core(Core::Elem) {
+                                    return Err(no("the length of a text made in the loop", line));
+                                }
+                                out(&mut d, Num::SLen, resolve(recv, line)?, NONE, Vec::new(), vec![new_res(0)?]);
+                            }
+                            (L::List, "push", [v]) if slot => {
                                 let kind = match l(*v) {
                                     L::Int => Num::ListPushI,
                                     L::Float => Num::ListPushF,
                                     L::Bool => Num::ListPushB,
-                                    _ => return Err(no("a push of something that is not a number or a bool", line)),
+                                    L::Str => Num::ListPushS,
+                                    _ => return Err(no("a push of something that is not a number, a bool or a text", line)),
                                 };
                                 out(&mut d, kind, resolve(recv, line)?, resolve(*v, line)?, Vec::new(), Vec::new());
                             }
-                            _ => return Err(no(&format!("the list method '{}'", name), line)),
+                            _ => return Err(no(&format!("the method '{}' of something that is not a slot that has it", name), line)),
                         }
                     }
                     other => return Err(no(&format!("'{}' has no fir.num form here", other.text()), line)),

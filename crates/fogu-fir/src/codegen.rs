@@ -65,6 +65,31 @@ extern "C" fn h_arg_f(v: f64) {
 extern "C" fn h_arg_b(v: i64) {
     ARGS.with(|a| a.borrow_mut().push(Value::Bool(v != 0)));
 }
+/// A text built by compiled code (a builder of the runtime's JIT, consumed here).
+extern "C" fn h_arg_sb(b: i64) {
+    let text = fogu_core::runtime::jit::sb_take(b);
+    ARGS.with(|a| a.borrow_mut().push(Value::str(&text)));
+}
+
+thread_local! {
+    static TEXTS: RefCell<std::collections::HashSet<&'static str>> = RefCell::new(std::collections::HashSet::new());
+}
+
+/// A literal of a compiled unit, kept for the life of the program (compiled
+/// code holds its address), once per distinct text.
+fn intern(s: &str) -> &'static str {
+    TEXTS.with(|t| {
+        let mut t = t.borrow_mut();
+        match t.get(s) {
+            Some(x) => x,
+            None => {
+                let x: &'static str = Box::leak(s.to_string().into_boxed_str());
+                t.insert(x);
+                x
+            }
+        }
+    })
+}
 /// `print` of the collected arguments: the native itself, so the text is the interpreter's.
 extern "C" fn h_print() {
     let args = ARGS.with(|a| std::mem::take(&mut *a.borrow_mut()));
@@ -84,6 +109,7 @@ const HELPERS: &[(&str, &[ir::Type], Option<ir::Type>)] = &[
     ("h_arg_i", &[types::I64], None),
     ("h_arg_f", &[types::F64], None),
     ("h_arg_b", &[types::I64], None),
+    ("h_arg_sb", &[types::I64], None),
     ("h_print", &[], None),
 ];
 
@@ -97,6 +123,7 @@ fn helper_addr(name: &str) -> *const u8 {
         "h_arg_i" => h_arg_i as *const u8,
         "h_arg_f" => h_arg_f as *const u8,
         "h_arg_b" => h_arg_b as *const u8,
+        "h_arg_sb" => h_arg_sb as *const u8,
         _ => h_print as *const u8,
     }
 }
@@ -284,7 +311,7 @@ impl Native {
         let dom = u.dominators();
         for (bi, b) in u.blocks.iter().enumerate() {
             for oi in b.first..b.end {
-                let fallible = crate::runtime::may_leave(u.ops[oi as usize].kind()) && u.state_of(oi).is_empty();
+                let fallible = crate::runtime::may_leave(u.ops[oi as usize].kind()) && !u.stops(oi);
                 if fallible && !dom[bi][header as usize] {
                     return Err("an op that may fail outside the loop".into());
                 }
@@ -561,7 +588,7 @@ impl Gen<'_> {
     fn loop_exit(&mut self, failed: ir::Value, code: Option<i64>, line: u32, op: OpId) {
         let state = self.u.state_of(op).to_vec();
         let cont = self.b.create_block();
-        if state.is_empty() {
+        if !self.u.stops(op) {
             let eb = self.deopt_block();
             self.b.ins().brif(failed, eb, &[], cont, &[]);
         } else {
@@ -719,6 +746,59 @@ impl Gen<'_> {
         Ok(())
     }
 
+    /// A text as an object: a builder of the runtime's JIT that holds it, to be
+    /// handed to exactly one helper, which takes it. A text is an expression
+    /// (`s.const`, `s.cat` …): it is built here, where an op consumes it, from
+    /// values that already exist — so nothing can leave between the builder's
+    /// creation and its consumption, and no builder is ever left behind.
+    fn text(&mut self, v: ValueId) -> Result<ir::Value, String> {
+        let b = self.helper("fogu_sb_new", &[]).unwrap();
+        self.text_parts(v, b)?;
+        Ok(b)
+    }
+
+    fn text_parts(&mut self, v: ValueId, b: ir::Value) -> Result<(), String> {
+        let u = self.u;
+        let info = &u.values[v as usize];
+        if info.origin != Origin::Result {
+            return Err("a text that no op makes".into());
+        }
+        let op = &u.ops[info.producer as usize];
+        match op.kind() {
+            Kind::Num(Num::SConst) => {
+                let Some(Const::Str(s)) = u.consts.get(op.a as usize) else { return Err("s.const without a text".into()) };
+                let st = intern(s);
+                let p = self.b.ins().iconst(types::I64, st.as_ptr() as i64);
+                let n = self.b.ins().iconst(types::I64, st.len() as i64);
+                self.helper("fogu_sb_bytes", &[b, p, n]);
+            }
+            Kind::Num(Num::SCat) => {
+                self.text_parts(op.a, b)?;
+                self.text_parts(op.b, b)?;
+            }
+            Kind::Num(Num::SFromI) => {
+                let x = self.v(op.a);
+                self.helper("fogu_sb_i64", &[b, x]);
+            }
+            Kind::Num(Num::SFromF) => {
+                let x = self.v(op.a);
+                self.helper("fogu_sb_f64", &[b, x]);
+            }
+            Kind::Num(Num::SFromB) => {
+                let x = self.v(op.a);
+                let w = self.b.ins().uextend(types::I64, x);
+                self.helper("fogu_sb_bool", &[b, w]);
+            }
+            // an element of the snapshot: its text is copied
+            Kind::Num(Num::SnapGetS) => {
+                let p = self.v(v);
+                self.helper("fogu_sb_str", &[b, p]);
+            }
+            other => return Err(format!("'{}' does not make a text", other.text())),
+        }
+        Ok(())
+    }
+
     fn helper(&mut self, name: &'static str, args: &[ir::Value]) -> Option<ir::Value> {
         let fr = self.module.declare_func_in_func(self.helpers[name], self.b.func);
         let inst = self.b.ins().call(fr, args);
@@ -797,9 +877,10 @@ impl Gen<'_> {
                 };
                 let res = u.results(op).next();
                 // the operands of an op with one or two of them
+                // (a text has no value of its own: it is built where it is consumed)
                 let (x, y) = match op.kind().shape() {
-                    Shape::Fixed(1) => (Some(self.v(op.a)), None),
-                    Shape::Fixed(_) => (Some(self.v(op.a)), Some(self.v(op.b))),
+                    Shape::Fixed(1) => (self.vals[op.a as usize], None),
+                    Shape::Fixed(_) => (self.vals[op.a as usize], self.vals[op.b as usize]),
                     _ => (None, None),
                 };
                 let out: Option<ir::Value> = match o {
@@ -830,6 +911,62 @@ impl Gen<'_> {
                         Some(r)
                     }
                     Num::ListLen => self.helper("fogu_list_len", &[x.unwrap()]),
+                    // texts: nothing to do until an op consumes them
+                    Num::SConst | Num::SCat | Num::SFromI | Num::SFromF | Num::SFromB => None,
+                    Num::SnapGetS => {
+                        let args = [self.ctx_ptr.unwrap(), x.unwrap(), y.unwrap()];
+                        let r = self.helper("fogu_elem_str", &args);
+                        self.check_guard()?;
+                        r
+                    }
+                    Num::SLen => self.helper("fogu_str_len", &[x.unwrap()]),
+                    Num::ListPushS => {
+                        let t = self.text(op.b)?;
+                        self.helper("fogu_list_push_sb", &[x.unwrap(), t])
+                    }
+                    Num::MapLen => {
+                        let args = [self.ctx_ptr.unwrap(), x.unwrap()];
+                        let r = self.helper("fogu_map_len", &args);
+                        self.check_guard()?;
+                        r
+                    }
+                    Num::MapGetI | Num::MapGetF | Num::MapGetB => {
+                        let name = match o {
+                            Num::MapGetI => "fogu_map_get_i64",
+                            Num::MapGetF => "fogu_map_get_f64",
+                            _ => "fogu_map_get_bool",
+                        };
+                        // (the helper takes the key before it can leave)
+                        let key = self.text(op.b)?;
+                        let args = [self.ctx_ptr.unwrap(), x.unwrap(), key];
+                        let r = self.helper(name, &args).unwrap();
+                        self.check_guard()?;
+                        Some(if o == Num::MapGetB { self.b.ins().ireduce(types::I8, r) } else { r })
+                    }
+                    Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS => {
+                        let w = u.wide(op).to_vec();
+                        let map = self.v(w[0]);
+                        let key = self.text(w[1])?;
+                        match o {
+                            Num::MapSetS => {
+                                let t = self.text(w[2])?;
+                                self.helper("fogu_map_set_sb", &[map, key, t])
+                            }
+                            Num::MapSetB => {
+                                let x = self.v(w[2]);
+                                let x = self.b.ins().uextend(types::I64, x);
+                                self.helper("fogu_map_set_bool", &[map, key, x])
+                            }
+                            Num::MapSetF => {
+                                let x = self.v(w[2]);
+                                self.helper("fogu_map_set_f64", &[map, key, x])
+                            }
+                            _ => {
+                                let x = self.v(w[2]);
+                                self.helper("fogu_map_set_i64", &[map, key, x])
+                            }
+                        }
+                    }
                     Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB => {
                         let name = match o {
                             Num::ListGetI => "fogu_list_get_i64",
@@ -903,6 +1040,11 @@ impl Gen<'_> {
                     }
                     Num::CallNative => {
                         for a in &u.wide(op)[1..] {
+                            if u.values[*a as usize].ty == Ty::Str {
+                                let t = self.text(*a)?;
+                                self.helper("h_arg_sb", &[t]);
+                                continue;
+                            }
                             let v = self.v(*a);
                             match u.values[*a as usize].ty {
                                 Ty::Float => self.helper("h_arg_f", &[v]),

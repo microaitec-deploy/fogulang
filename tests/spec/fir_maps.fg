@@ -1,0 +1,116 @@
+// maps in compiled loops: read, write and length through a slot; keys are texts
+fn count(n) {
+    let m = {"a": 0, "b": 0}
+    let other = m
+    let total = 0
+    for i in 0..n {
+        m["a"] = m["a"] + 1
+        other["b"] = other["b"] + m["a"]
+        total = total + other["a"] + m.len()
+    }
+    print("count", m["a"], other["b"], total, m.len())
+}
+count(200)
+
+// keys made in the loop; values of each kind; a key written twice
+fn fill(n) {
+    let m = {}
+    let f = {"x": 0.5}
+    let b = {"on": true}
+    let t = {}
+    for i in 0..n {
+        m["k" + str(i % 10)] = i
+        m[`n${i}`] = i * 2
+        f["x"] = f["x"] * 1.01
+        f["y" + str(i % 3)] = 1.0 * i
+        b["on"] = !b["on"]
+        t["last"] = "i=" + str(i)
+        t[`t${i % 4}`] = `${i}/${n}`
+        t["ç€"] = ""
+    }
+    print("fill", m.len(), m["k3"], m["n99"], f.len(), f["y2"], b["on"], t.len(), t["last"], t["t1"], t["ç€"] == "")
+}
+fill(100)
+
+// a missing key: the interpreter's error, after the writes that came before
+fn missing(n) {
+    let m = {"k0": 1}
+    let seen = 0
+    defer { print("missing", seen, m.len(), m["w49"]) }
+    for i in 0..n {
+        seen = seen + m["k" + str(i / 50)]
+        m["w" + str(i)] = i
+    }
+}
+fg fn() { missing(200) }()
+Fogu.sleep(20ms)
+
+// a value of another type under a key the loop reads as a number
+fn retyped(n) {
+    let m = {"v": 1}
+    let sum = 0
+    for i in 0..n {
+        sum = sum + m["v"]
+        if i == 60 { m["v"] = 2.5 }
+        if i == 120 { m["v"] = 7 }
+    }
+    print("retyped", sum, m["v"])
+}
+retyped(200)
+
+// `len` as a key: `m.len()` calls what is stored there, when it is a function
+fn lens(n) {
+    let m = {"a": 1}
+    let total = 0
+    for i in 0..n {
+        total = total + m.len()
+        m["k" + str(i % 5)] = i
+    }
+    print("lens", total, m.len())
+    m["len"] = fn() { return 1000 }
+    let again = 0
+    for i in 0..n {
+        again = again + m.len()
+    }
+    print("lens", again)
+    m["len"] = 3
+    let third = 0
+    for i in 0..n {
+        third = third + m.len() + m["len"]
+    }
+    print("lens", third)
+}
+lens(100)
+
+// an error at an op after a write: the write stays, through both names
+fn fails(d) {
+    let m = {"n": 0}
+    let alias = m
+    defer { print("fails", m["n"], alias["last"], alias.len()) }
+    for i in 0..500 {
+        m["n"] = m["n"] + 1
+        alias["last"] = "i" + str(i)
+        d = d - 1
+        m["q"] = 1000 / d
+    }
+}
+fg fn() { fails(40) }()
+Fogu.sleep(20ms)
+
+// a map and a list filled together; a walk over texts that writes a map
+fn index(words) {
+    let at = {}
+    let order = []
+    let n = 0
+    for w in words {
+        at[w] = n
+        at[w + "#"] = w.len()
+        order.push(`${n}=${w}`)
+        n = n + 1
+    }
+    print("index", at.len(), at["w7"], at["maçã#"], order[3], order.len())
+}
+let words = []
+for i in 0..40 { words.push("w" + str(i)) }
+words[5] = "maçã"
+index(words)

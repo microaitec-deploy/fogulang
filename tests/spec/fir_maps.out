@@ -1,0 +1,9 @@
+count 200 20100 20500 2
+fill 110 93 198 4 98.0 true 6 i=99 97/100 true
+missing 50 51 49
+retyped 764.0 7
+lens 585 6
+lens 100000
+lens 1000
+fails 40 i39 3
+index 80 7 4 3=w3 40

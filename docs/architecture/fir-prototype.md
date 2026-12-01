@@ -733,7 +733,9 @@ has a name, used in `VerifyError` and in the negative tests (§12).
 | | `state.complete` | a state is in a loop unit and has one value per variable the loop carries |
 | | `state.types` | in `fir.num`, each value of a state has the type of its variable |
 | | (`ssa.dominance`, `ssa.cross_block`, `value.exists`) | the values of a state are uses of the op: defined before it, in a block that dominates it |
-| Objects (§16.5) | `object.identity` | in `fir.num`, a list is a parameter of the unit: no op makes one, no block receives one, the unit hands none back |
+| Objects (§16.5) | `object.identity` | in `fir.num`, a list or a map is a parameter of the unit: no op makes one, no block receives one, the unit hands none back |
+| Texts (§16.6) | `text.expression` | in `fir.num`, a text is the result of an op of texts (`s.const`, `s.cat`, `s.from.*`, `snap.get.s`): never a parameter or a block argument |
+| | `text.reference` | `s.len` reads an element of the snapshot (`snap.get.s`) |
 
 ### 9.2 Pass check
 
@@ -1264,7 +1266,7 @@ How it is built, and what keeps it true:
 | Step | What happens to a state |
 | --- | --- |
 | lowering (`lower_runtime_loop`) | when an arithmetic op is emitted in the body of the unit's loop, the current value of each variable the loop carries is read from the variable map — **before** the op's result exists — in the order of the header's arguments (`Unit::live_out`). One place decides which variables: the same list that makes the header's arguments. An op of a loop's condition or step gets none: it restarts |
-| in the unit | `Unit::states` / `state_vals`, a side table by op (the 16-byte op is unchanged; a unit without states pays nothing). Printed after the op: `%9 = div %7, %3 state [%6, %2]` |
+| in the unit | `Unit::states` / `state_vals`, a side table by op (the 16-byte op is unchanged; a unit without states pays nothing). Printed after the op: `%9 = div %7, %3 state [%6, %2]`. An op that stops in a loop that carries no variable has an entry with no values (`state []`): stopping is the entry, not the values |
 | passes | the values of a state are uses (`DOp::for_each_use`): kept alive by `dce`, renamed by `cleanup`. The pass check has its own rule, `pass.state` (§9.2) |
 | `fir.num` | the state follows the op when its typed form may still stop (`i.add.ovf`, `i.div` …); a float form, or an op `ranges` proves cannot overflow, has none |
 | verifier | `state.shape`, `state.op`, `state.complete`, `state.types`, and dominance of the state's values (§9.1) |
@@ -1341,7 +1343,63 @@ was done as done; a restart is allowed only where nothing was.
 unknown code is visible and may stop; until calls are compiled (stage 4) it makes FIR
 decline.
 
-### 16.6 The stages of the migration
+### 16.6 Texts and maps (stage 2, second part)
+
+**A text is an expression, not an object.** In `fir.num` a text has ops and no storage:
+
+| Op | The text it is |
+| --- | --- |
+| `s.const "…"` | a literal |
+| `s.from.i %n`, `s.from.f`, `s.from.b` | the text of a number or a bool, as `str` and a template show it |
+| `s.cat %a, %b` | two texts joined (`a + b`, the parts of a template in order, `str(text)`) |
+| `snap.get.s %items, %i` | the one text that exists: an element of the snapshot a `for` walks (a reference; another type there restarts the iteration) |
+
+The ops that make a text generate no code. A text is built where an op **consumes** it —
+`list.push.s`, the key of `map.get.*` / `map.set.*`, the value of `map.set.s`, an argument
+of `print` — by walking its expression into one of the JIT's own builders (`fogu_sb_new`,
+`fogu_sb_bytes`, `fogu_sb_i64` …), which the consuming helper takes. `s.len` reads the
+length of an element of the snapshot (in characters), the only text with a length to read.
+
+| Property | Why it holds |
+| --- | --- |
+| order of evaluation | the numbers a text is made of are values of their own ops, computed (and failing, if they fail) where the program wrote them; the text only reads them |
+| built only when needed | a text nobody consumes costs nothing; one consumed twice is built twice, from the same values |
+| nothing left behind | a builder is created and handed over inside the code of one consuming op, from values that already exist: there is no exit between the two, so no restart or stop can leave a builder alive |
+| no effect twice | making a text has no effect; the consumer is the effect, and follows contract 3 like a `push` of a number |
+| one behaviour | the text of a number is the helper the JIT uses; what `print` prints goes through the native `print` itself |
+
+What makes a text something else is declined by the conversion and refused by the verifier
+(`text.expression`): a text held by a variable that goes around the loop (`acc = acc + s`),
+a text chosen where two paths meet. A text and a number joined with `+` has no `fir.num`
+form: the interpreter reports it.
+
+**Maps** follow contract 2 exactly as lists do — a map is the program's own object in its
+slot (`object.identity` covers both) — with texts as keys:
+
+| Op | What it does | Leaving |
+| --- | --- | --- |
+| `map.get.{i,f,b} %m, %key` | the value under the key, of the type the loop speculates (the type of the map's first value when the loop was compiled) | a missing key or another type: restart, and the interpreter gives its own answer or error |
+| `map.set.{i,f,b,s} %m, %key, %v` | writes; a new key, or over the old value | never; a visible effect |
+| `map.len %m` | the number of keys | a function stored under the key `len` is what `m.len()` calls: restart |
+
+In `fir.core` these are `index`, `index.set` (new: `target[index] = value`; a compound
+`m[k] += v` is not lowered) and `call.method @len`; a template is `template`, and `str` is
+one of the natives a unit calls by name.
+
+| Program | What it pins |
+| --- | --- |
+| `fir_texts.fg` | literals, `+`, `str`, templates with ints, floats and bools; empty texts; accents, `€`, CJK (lengths in characters); texts printed with numbers; a walk over texts that copies them; one text consumed by several ops; a walk that meets an int and a float after 30 texts were pushed; a text carried by a variable, chosen in a branch, a list printed (declined, same result); `"n" + i` reported at its line after 71 pushes |
+| `fir_maps.fg` | two names of one map; keys made in the loop; values of each kind; a key written twice; a missing key after 50 writes; a value that changes type under the loop; `m.len()` with a function, then a number, under the key `len`; a division by zero after writes through two names; a map and a list filled by a walk over texts |
+| `fir_identity.fg` | the map cases of contract 2, now compiled by FIR where the JIT compiled them |
+
+`FOGU_FIR_DEBUG=1` prints on stderr why FIR did not take a unit (the JIT then compiles it,
+or says with `--jit-debug` why it does not either).
+
+Not in this step, and still compiled by the JIT: a list or a map **literal** pushed or
+stored (`xs.push([i, i])`, `m[k] = {…}`), `xs[i] = v`, sized lists, lists of texts read by
+index.
+
+### 16.7 The stages of the migration
 
 The work for 0.8.8 is done when one understanding of the language feeds the engines: FIR
 takes everything the JIT compiles, and the part of `jit.rs` that walks the AST is removed.
@@ -1350,7 +1408,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | --- | --- | --- |
 | functions of numbers | lowering, facts, code, the hook | done (§16.1) |
 | 1. loops | `while`, `for a..b` over number slots | done (§16.3) |
-| 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5). To do: sized lists, lists of texts, maps (with their keys built from texts), texts | in progress |
+| 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5); texts and maps: done (§16.6). To do: list and map literals as values, `xs[i] = v`, sized lists | in progress |
 | 3. more of the language | `match`, the `math` and typed natives, sized numbers and annotations | to do |
 | 4. calls | between different compiled functions; mutual recursion | to do |
 | 5. deadlines | the checks of a run with a time limit (`fogu:vm`) | to do |
@@ -1361,7 +1419,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 must be compiled with FIR too (by FIR or, until then, by the JIT behind it); the comparison
 is a test, not an impression.
 
-### 16.7 What it does not do yet
+### 16.8 What it does not do yet
 
 
 - **The rest of the JIT's subset** (§15.4) is still compiled by the JIT from the AST. So the

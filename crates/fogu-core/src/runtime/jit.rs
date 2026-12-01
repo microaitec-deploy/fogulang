@@ -389,6 +389,13 @@ fn sb<'a>(p: i64) -> &'a mut String {
     // SAFETY: `p` comes from `h_sb_new` and is used by one builder at a time
     unsafe { &mut *(p as *mut String) }
 }
+/// Takes the text of a builder made by `fogu_sb_new`: for a consumer outside
+/// this module (`crates/fogu-fir`, which hands the text to `print`).
+#[doc(hidden)]
+pub fn sb_take(b: i64) -> String {
+    // SAFETY: `b` comes from `h_sb_new` and is consumed exactly once here
+    *unsafe { Box::from_raw(b as *mut String) }
+}
 extern "C" fn h_sb_bytes(b: i64, p: i64, n: i64) {
     // SAFETY: (p, n) is a string literal interned for the life of the program
     let s = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(p as *const u8, n as usize)) };

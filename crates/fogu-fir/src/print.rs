@@ -140,7 +140,7 @@ pub fn op_text(g: &Group, u: &Unit, op: &Op) -> String {
 /// The frame state of an op, as printed after it: ` state [%1, %2]`.
 pub fn state_text(u: &Unit, op: OpId) -> String {
     let st = u.state_of(op);
-    if st.is_empty() {
+    if !u.stops(op) {
         String::new()
     } else {
         format!(" state [{}]", vals(st))

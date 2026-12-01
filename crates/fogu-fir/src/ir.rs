@@ -28,6 +28,8 @@ pub enum Ty {
     Cell,
     /// a list a loop holds in a slot (never made, never reassigned by the unit)
     List,
+    /// a map a loop holds in a slot (the same rule)
+    Map,
 }
 
 impl Ty {
@@ -44,6 +46,7 @@ impl Ty {
             Ty::Error => "error",
             Ty::Cell => "cell",
             Ty::List => "list",
+            Ty::Map => "map",
         }
     }
 }
@@ -145,6 +148,10 @@ opcodes!(Core {
     CallMethod = "call.method",
     // the element of a list snapshot a `for x in list` walks
     Elem = "elem",
+    // a text made of the texts of its parts, in order
+    Template = "template",
+    // `target[index] = value`
+    IndexSet = "index.set",
 });
 
 // fir.num: what the JIT compiles.
@@ -200,6 +207,28 @@ opcodes!(Num {
     SnapGetI = "snap.get.i",
     SnapGetF = "snap.get.f",
     SnapGetB = "snap.get.b",
+    // texts: expressions, not objects. A text is what its op says (a literal,
+    // the text of a number, two texts joined) and exists only where an op
+    // consumes it; `snap.get.s` is the one text that is a reference, to an
+    // element of the snapshot a `for` walks
+    SConst = "s.const",
+    SCat = "s.cat",
+    SFromI = "s.from.i",
+    SFromF = "s.from.f",
+    SFromB = "s.from.b",
+    SnapGetS = "snap.get.s",
+    SLen = "s.len",
+    ListPushS = "list.push.s",
+    // a map held by a loop slot: a read speculates the type of the value (a
+    // missing key, another type: back to the interpreter); the key is a text
+    MapLen = "map.len",
+    MapGetI = "map.get.i",
+    MapGetF = "map.get.f",
+    MapGetB = "map.get.b",
+    MapSetI = "map.set.i",
+    MapSetF = "map.set.f",
+    MapSetB = "map.set.b",
+    MapSetS = "map.set.s",
 });
 
 /// The kind of an op: its dialect and opcode.
@@ -258,13 +287,14 @@ impl Kind {
                 Core::Closure => Wide(Lead::Unit),
                 Core::Call | Core::DeferPush => Wide(Lead::Value),
                 Core::CallNative | Core::DeferPushMethod | Core::CallMethod => Wide(Lead::Name),
-                Core::TupleMake => Wide(Lead::None),
+                Core::TupleMake | Core::Template | Core::IndexSet => Wide(Lead::None),
                 Core::Unpack => Unpack,
                 _ => Fixed(2),
             },
             Kind::Num(o) => match o {
-                Num::IConst | Num::FConst | Num::BConst => Imm,
-                Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot | Num::ListLen => Fixed(1),
+                Num::IConst | Num::FConst | Num::BConst | Num::SConst => Imm,
+                Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot | Num::ListLen | Num::SFromI | Num::SFromF | Num::SFromB | Num::SLen | Num::MapLen => Fixed(1),
+                Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS => Wide(Lead::None),
                 Num::CallSelf => Wide(Lead::None),
                 Num::CallNative => Wide(Lead::Name),
                 _ => Fixed(2),
@@ -421,7 +451,13 @@ pub struct State {
 }
 
 impl Unit {
-    /// The frame state of an op (empty: it has none — if it leaves, the iteration restarts).
+    /// Does the op leave at the op when it fails ("stop"), with its frame
+    /// state? Otherwise, if it leaves, the iteration restarts.
+    pub fn stops(&self, op: OpId) -> bool {
+        self.states.binary_search_by_key(&op, |s| s.op).is_ok()
+    }
+
+    /// The frame state of an op that stops (empty too when the loop carries no variable).
     pub fn state_of(&self, op: OpId) -> &[ValueId] {
         match self.states.binary_search_by_key(&op, |s| s.op) {
             Ok(i) => {
@@ -622,7 +658,9 @@ pub struct DOp {
     pub wide: Vec<u32>,
     pub succs: Vec<DSucc>,
     pub res: Vec<ValueId>,
-    /// the frame state (§16.5): empty, or the value of each variable the loop carries
+    /// the op leaves at the op when it fails, handing over its frame state (§16.5)
+    pub stops: bool,
+    /// the frame state: the value of each variable the loop carries (none when it carries none)
     pub state: Vec<ValueId>,
     pub line: u32,
     /// the op of the unit this draft was made from (`NONE` for a new op)
@@ -631,7 +669,7 @@ pub struct DOp {
 
 impl DOp {
     pub fn new(kind: Kind, line: u32) -> Self {
-        DOp { kind, a: NONE, b: NONE, wide: Vec::new(), succs: Vec::new(), res: Vec::new(), state: Vec::new(), line, origin: NONE }
+        DOp { kind, a: NONE, b: NONE, wide: Vec::new(), succs: Vec::new(), res: Vec::new(), stops: false, state: Vec::new(), line, origin: NONE }
     }
 
     /// Calls `f` on every value the op uses (operands, successor arguments, then its frame state).
@@ -798,6 +836,7 @@ impl Draft {
                     }
                 }
                 o.succs = u.op_succs(op).iter().map(|s| DSucc { block: s.block as usize, args: u.succ_values(s).to_vec() }).collect();
+                o.stops = u.stops(oi);
                 o.state = u.state_of(oi).to_vec();
                 db.ops.push(o);
             }
@@ -910,7 +949,7 @@ impl Draft {
                     }
                     _ => {}
                 }
-                if !o.state.is_empty() {
+                if o.stops {
                     u.states.push(State { op: u.ops.len() as u32, at: u.state_vals.len() as u32, n: o.state.len() as u32 });
                     u.state_vals.extend_from_slice(&o.state);
                 }

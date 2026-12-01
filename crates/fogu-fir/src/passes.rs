@@ -281,9 +281,10 @@ pub fn check_step(before: &Unit, after: &Unit, maps: &Maps, step: Step) -> Resul
         }
         // the frame state: the same values while the op may stop, gone only with the op's check
         let (bs, ast) = (before.state_of(old), after.state_of(*new));
-        let kept = nop.kind() == op.kind() && bs.len() == ast.len() && bs.iter().zip(ast).all(|(b, a)| expected(*b) == Some(*a));
-        let dropped = nop.kind() != op.kind() && ast.is_empty() && !crate::num::may_stop(nop.kind());
-        if !bs.is_empty() && !kept && !dropped || bs.is_empty() && !ast.is_empty() {
+        let (b_stops, a_stops) = (before.stops(old), after.stops(*new));
+        let kept = nop.kind() == op.kind() && a_stops && bs.len() == ast.len() && bs.iter().zip(ast).all(|(b, a)| expected(*b) == Some(*a));
+        let dropped = nop.kind() != op.kind() && !a_stops && !crate::num::may_stop(nop.kind());
+        if b_stops && !kept && !dropped || !b_stops && a_stops {
             return fail(before, "pass.state", Some(old), format!("the frame state of '{}' was lost or changed", op.kind().text()));
         }
         if nop.kind() == op.kind() {

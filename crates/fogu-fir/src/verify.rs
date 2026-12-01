@@ -42,8 +42,8 @@ fn nres_of(kind: Kind) -> Option<u8> {
         Kind::Cf(_) => 0,
         Kind::Core(Core::Unpack) => return None,
         Kind::Core(Core::RangeBounds) => 2,
-        Kind::Core(Core::GlobalSet | Core::CellSet | Core::DeferPush | Core::DeferPushMethod) => 0,
-        Kind::Num(Num::ListPushI | Num::ListPushF | Num::ListPushB) => 0,
+        Kind::Core(Core::GlobalSet | Core::CellSet | Core::DeferPush | Core::DeferPushMethod | Core::IndexSet) => 0,
+        Kind::Num(Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS) => 0,
         _ => 1,
     })
 }
@@ -64,6 +64,18 @@ fn operand_tys(kind: Kind) -> Option<&'static [Ty]> {
             Num::BCmpEq | Num::BCmpNe => &[Bool, Bool],
             Num::INegOvf | Num::IToF => &[Int],
             Num::ListLen => &[List],
+            Num::SCat => &[Str, Str],
+            Num::SFromI => &[Int],
+            Num::SFromF => &[Float],
+            Num::SFromB => &[Bool],
+            Num::SLen => &[Str],
+            Num::ListPushS => &[List, Str],
+            Num::MapLen => &[Map],
+            Num::MapGetI | Num::MapGetF | Num::MapGetB => &[Map, Str],
+            Num::MapSetI => &[Map, Str, Int],
+            Num::MapSetF => &[Map, Str, Float],
+            Num::MapSetB => &[Map, Str, Bool],
+            Num::MapSetS => &[Map, Str, Str],
             Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB | Num::ListPushI => &[List, Int],
             Num::ListPushF => &[List, Float],
             Num::ListPushB => &[List, Bool],
@@ -174,13 +186,30 @@ impl V<'_> {
             return Ok(());
         }
         for (v, info) in u.values.iter().enumerate() {
-            if info.ty == Ty::List && info.origin != Origin::Param {
-                let op = (info.origin == Origin::Result).then_some(info.producer);
-                return self.err("object.identity", op, format!("%{} is a list that is not a parameter of the unit", v));
+            let op = (info.origin == Origin::Result).then_some(info.producer);
+            if matches!(info.ty, Ty::List | Ty::Map) && info.origin != Origin::Param {
+                return self.err("object.identity", op, format!("%{} is a {} that is not a parameter of the unit", v, info.ty.name()));
+            }
+            // a text is an expression: what an op of texts says, never a variable
+            // that goes around (a parameter, an argument of a block)
+            if info.ty == Ty::Str {
+                let made = info.origin == Origin::Result && matches!(u.ops[info.producer as usize].kind(), Kind::Num(Num::SConst | Num::SCat | Num::SFromI | Num::SFromF | Num::SFromB | Num::SnapGetS));
+                if !made {
+                    return self.err("text.expression", op, format!("%{} is a text that no op of texts makes", v));
+                }
             }
         }
-        if u.results.contains(&Ty::List) {
-            return self.err("object.identity", None, "a unit that hands a list back".into());
+        if u.results.iter().any(|t| matches!(t, Ty::List | Ty::Map | Ty::Str)) {
+            return self.err("object.identity", None, "a unit that hands a list, a map or a text back".into());
+        }
+        // the length of a text is read from a text that exists: an element of the snapshot
+        for (oi, op) in u.ops.iter().enumerate() {
+            if op.kind() == Kind::Num(Num::SLen) {
+                let from = u.values.get(op.a as usize).filter(|i| i.origin == Origin::Result).map(|i| u.ops[i.producer as usize].kind());
+                if from != Some(Kind::Num(Num::SnapGetS)) {
+                    return self.err("text.reference", Some(oi as OpId), "'s.len' of a text that is not an element of the snapshot".into());
+                }
+            }
         }
         Ok(())
     }
@@ -191,7 +220,7 @@ impl V<'_> {
         let u = self.u;
         let mut last: Option<OpId> = None;
         for s in &u.states {
-            if s.op as usize >= u.ops.len() || last.is_some_and(|l| l >= s.op) || (s.at + s.n) as usize > u.state_vals.len() || s.n == 0 {
+            if s.op as usize >= u.ops.len() || last.is_some_and(|l| l >= s.op) || (s.at + s.n) as usize > u.state_vals.len() {
                 return self.err("state.shape", None, "the table of frame states is not ordered by op, or reaches outside the unit".into());
             }
             last = Some(s.op);
@@ -264,7 +293,7 @@ impl V<'_> {
                         let ok = match (kind, u.consts.get(op.a as usize)) {
                             (Kind::Core(Core::ConstInt) | Kind::Num(Num::IConst), Some(Const::Int(_))) => true,
                             (Kind::Core(Core::ConstFloat) | Kind::Num(Num::FConst), Some(Const::Float(_))) => true,
-                            (Kind::Core(Core::ConstStr), Some(Const::Str(_))) => true,
+                            (Kind::Core(Core::ConstStr) | Kind::Num(Num::SConst), Some(Const::Str(_))) => true,
                             _ => false,
                         };
                         if !ok {

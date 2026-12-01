@@ -287,6 +287,7 @@ pub fn run(u: &Unit) -> (Unit, Maps) {
                     _ => Kind::Num(Num::IMul),
                 };
                 // it cannot stop any more: no state to hand over
+                o.stops = false;
                 o.state.clear();
             }
         }

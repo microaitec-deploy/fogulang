@@ -19,6 +19,20 @@ thread_local! {
     static NATIVE: RefCell<Option<(usize, Native)>> = const { RefCell::new(None) };
 }
 
+/// Why FIR did not take a unit, on stderr when `FOGU_FIR_DEBUG` is set (the
+/// runtime's JIT then compiles it as before, and says so with `--jit-debug`).
+fn why<T, E: std::fmt::Display>(what: &str, r: Result<T, E>) -> Option<T> {
+    match r {
+        Ok(v) => Some(v),
+        Err(e) => {
+            if std::env::var_os("FOGU_FIR_DEBUG").is_some() {
+                eprintln!("[fir] {} not taken: {}", what, e);
+            }
+            None
+        }
+    }
+}
+
 /// Installs FIR as the first compiler of the runtime's JIT.
 pub fn install() {
     fogu_core::runtime::jit::set_alt_compiler(compile);
@@ -29,7 +43,7 @@ pub fn install() {
 fn shadowed(env: &Rc<RefCell<fogu_core::runtime::environment::Environment>>) -> HashSet<String> {
     let mut names = HashSet::new();
     for n in NATIVES {
-        if !matches!(env.borrow().get(n), Some(Value::NativeFn(_))) {
+        if !matches!(env.borrow().get(n), Some(Value::NativeFn(f)) if f.name == n) {
             names.insert(n.to_string());
         }
     }
@@ -51,14 +65,33 @@ pub fn may_leave(kind: crate::ir::Kind) -> bool {
     use crate::ir::{Kind, Num};
     matches!(
         kind,
-        Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB)
+        Kind::Num(
+            Num::IAddOvf
+                | Num::ISubOvf
+                | Num::IMulOvf
+                | Num::INegOvf
+                | Num::IDiv
+                | Num::IRem
+                | Num::IPow
+                | Num::ListGetI
+                | Num::ListGetF
+                | Num::ListGetB
+                | Num::SnapGetI
+                | Num::SnapGetF
+                | Num::SnapGetB
+                | Num::SnapGetS
+                | Num::MapLen
+                | Num::MapGetI
+                | Num::MapGetF
+                | Num::MapGetB
+        )
     )
 }
 
 /// Something an iteration does that redoing it would do again.
 fn visible(kind: crate::ir::Kind) -> bool {
     use crate::ir::{Kind, Num};
-    matches!(kind, Kind::Num(Num::CallNative | Num::ListPushI | Num::ListPushF | Num::ListPushB))
+    matches!(kind, Kind::Num(Num::CallNative | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS))
 }
 
 /// Can an op that restarts the iteration run after a visible effect of the
@@ -83,7 +116,7 @@ fn leaves_after_effect(u: &crate::ir::Unit, header: u32) -> bool {
             let blk = u.blocks[b];
             for oi in blk.first..blk.end {
                 let k = u.ops[oi as usize].kind();
-                if state && may_leave(k) && u.state_of(oi).is_empty() {
+                if state && may_leave(k) && !u.stops(oi) {
                     return true;
                 }
                 state |= visible(k);
@@ -113,6 +146,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     let names: Vec<String> = a.slots.iter().map(|s| s.0.clone()).collect();
     let slot_ty = |code: u8| match code {
         4 => Some(Ty::List),
+        5 => Some(Ty::Map),
         c => ty_of(c),
     };
     let mut params: Vec<Ty> = a.slots.iter().map(|s| slot_ty(s.1)).collect::<Option<_>>()?;
@@ -131,7 +165,9 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
         LoopKind::ForList { .. } => {
             params.extend([Ty::List, Ty::Int]);
             ranges.extend([None, Some((0, i64::MAX))]);
-            elems.extend([Some(ty_of(a.elem)?), None]);
+            // (a walk over texts: each element is a text of the snapshot)
+            let elem = if a.elem == 6 { Ty::Str } else { ty_of(a.elem)? };
+            elems.extend([Some(elem), None]);
         }
         _ => {}
     }
@@ -165,13 +201,13 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
         }
     }
     let ctx = ModuleContext { file: "<loop>".to_string(), names: shadowed(a.env) };
-    let group = lower::lower_runtime_loop(&rt, &names, &consts, &ctx).ok()?;
+    let group = why("loop", lower::lower_runtime_loop(&rt, &names, &consts, &ctx))?;
     let check = cfg!(debug_assertions);
     if check {
         crate::verify::group(&group).ok()?;
     }
     let group = passes::optimize(&group, check).ok()?;
-    let unit = num::specialize(&group, 0, &Facts { params, self_stable: false, ranges, elems }, check).ok()?;
+    let unit = why("loop", num::specialize(&group, 0, &Facts { params, self_stable: false, ranges, elems }, check))?;
     let t = unit.terminator(0);
     if t.kind() != crate::ir::Kind::Cf(crate::ir::Cf::Br) {
         return None;
@@ -179,7 +215,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     // an op that restarts hands the iteration back to the interpreter, which redoes
     // it: nothing the iteration did before may be visible (a `print`, a `push`)
     if leaves_after_effect(&unit, unit.op_succs(t)[0].block) {
-        return None;
+        return why("loop", Err("an op that restarts the iteration after a visible effect of it"));
     }
     let out_index: Vec<u32> = unit.live_out.iter().map(|n| names.iter().position(|s| s == unit.name_of(*n)).map(|i| i as u32)).collect::<Option<_>>()?;
     let assigned: Vec<bool> = (0..names.len() as u32).map(|i| out_index.contains(&i)).collect();
@@ -188,7 +224,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
         if !matches!(&*n, Some((at, _)) if *at == a.limit_addr) {
             *n = Some((a.limit_addr, Native::for_runtime(a.limit_addr, a.line_offset).ok()?));
         }
-        let addr = n.as_mut()?.1.compile_runtime_loop(&unit, &out_index, counter, a.resume_offset, a.deopt_offset).ok()?;
+        let addr = n.as_mut()?.1.compile_runtime_loop(&unit, &out_index, counter, a.resume_offset, a.deopt_offset).map_err(|e| why::<(), _>("loop", Err(e))).ok()?;
         Some((addr, assigned))
     })
 }
@@ -203,14 +239,14 @@ fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> 
     // (the natives a unit calls by name must be the natives: a program that
     // redefines `print` makes the name its own)
     let ctx = ModuleContext { file, names: shadowed(env) };
-    let group = lower::lower_body(&f.name, &f.params, &f.body, &ctx).ok()?;
+    let group = why(&f.name, lower::lower_body(&f.name, &f.params, &f.body, &ctx))?;
     let check = cfg!(debug_assertions);
     if check {
         crate::verify::group(&group).ok()?;
     }
     let group = passes::optimize(&group, check).ok()?;
     let params: Vec<Ty> = tys.iter().map(|t| ty_of(*t)).collect::<Option<_>>()?;
-    let unit = num::specialize(&group, 0, &Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new() }, check).ok()?;
+    let unit = why(&f.name, num::specialize(&group, 0, &Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new() }, check))?;
     let ret = match unit.results.first()? {
         Ty::Int => 1,
         Ty::Float => 2,
