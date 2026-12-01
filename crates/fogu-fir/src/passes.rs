@@ -147,7 +147,10 @@ fn cleanup(mut d: Draft) -> (Unit, Maps) {
                 return None;
             }
             let target = t.succs[0].block;
-            (target != p && target != 0 && preds[target] == 1).then_some((p, target))
+            // (the entry of a loop unit stays what it is — the way into the loop's header —
+            // even when the loop turns out to have no way back: whoever compiles it finds the header there)
+            let into_loop_entry = d.kind == UnitKind::Loop && p == 0;
+            (target != p && target != 0 && preds[target] == 1 && !into_loop_entry).then_some((p, target))
         });
         let Some((p, b)) = found else { break };
         let br = d.blocks[p].ops.pop().unwrap();
