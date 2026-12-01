@@ -30,6 +30,11 @@ struct Session {
     building: Vec<(usize, Vec<Ty>)>,
     /// the functions `fns` is keyed by, kept alive: the address of a body is never another function's
     keep: Vec<Rc<FnValue>>,
+    /// a function being compiled was called again from below (a cycle of calls):
+    /// the outermost such function, where the cycle is compiled as a whole
+    cycle: Option<(usize, Vec<Ty>)>,
+    /// code was left half made (an internal failure): the session is not kept
+    broken: bool,
 }
 
 thread_local! {
@@ -42,11 +47,15 @@ fn with_session<T>(limit_addr: usize, line_offset: i32, f: impl FnOnce(&mut Sess
     let epoch = fogu_core::runtime::environment::redefine_epoch();
     let mut s = SESSION.with(|s| s.borrow_mut().take());
     if !matches!(&s, Some(x) if x.limit_addr == limit_addr && x.epoch == epoch) {
-        s = Some(Session { limit_addr, epoch, native: Native::for_runtime(limit_addr, line_offset).ok()?, fns: HashMap::new(), building: Vec::new(), keep: Vec::new() });
+        s = Some(Session { limit_addr, epoch, native: Native::for_runtime(limit_addr, line_offset).ok()?, fns: HashMap::new(), building: Vec::new(), keep: Vec::new(), cycle: None, broken: false });
     }
     let mut sess = s?;
     let r = f(&mut sess);
-    SESSION.with(|s| *s.borrow_mut() = Some(sess));
+    sess.building.clear();
+    sess.cycle = None;
+    if !sess.broken {
+        SESSION.with(|s| *s.borrow_mut() = Some(sess));
+    }
     r
 }
 
@@ -356,7 +365,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     let facts = Facts { params, self_stable: false, ranges, elems, packed, natives };
     with_session(a.limit_addr, a.line_offset, |sess| {
         // (the functions the loop calls are compiled first, for the types it calls them with)
-        let unit = why("loop", num::specialize_with(&group, 0, &facts, check, &mut |f, tys| function(sess, &callees[f as usize], tys)))?;
+        let unit = why("loop", num::specialize_with(&group, 0, &facts, check, &mut |f, tys| function(sess, &callees[f as usize], tys).map(|(s, t)| (s, num::L::of(t)))))?;
         let t = unit.terminator(0);
         if t.kind() != crate::ir::Kind::Cf(crate::ir::Cf::Br) {
             return why("loop", Err("a loop that does not start with its header"));
@@ -391,25 +400,151 @@ fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> 
 }
 
 /// A function of the program compiled for these argument types — asked for by
-/// the runtime, or by a unit that calls it. Compiled once; a function that
-/// (directly or not) calls back one that is being compiled is not taken.
+/// the runtime, or by a unit that calls it. Compiled once. Functions that
+/// call each other in a cycle are compiled together, at the outermost of them.
 fn function(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
     let key = (Rc::as_ptr(&f.body) as usize, tys.to_vec());
     if let Some(known) = sess.fns.get(&key) {
         return *known;
     }
-    if sess.building.contains(&key) {
-        return why(&f.name, Err("a cycle of calls between functions"));
+    if let Some(at) = sess.building.iter().position(|k| *k == key) {
+        // a cycle: it is decided where its outermost function is being compiled
+        let outer = sess.cycle.as_ref().and_then(|c| sess.building.iter().position(|k| k == c));
+        if outer.is_none_or(|o| at < o) {
+            sess.cycle = Some(key);
+        }
+        return None;
     }
     sess.building.push(key.clone());
-    let got = build(sess, f, tys);
+    let mut got = build(sess, f, tys);
     sess.building.pop();
+    match &sess.cycle {
+        Some(root) if *root == key => {
+            sess.cycle = None;
+            got = cycle(sess, f, tys);
+        }
+        // (inside a cycle: nothing is known of this function until the cycle is compiled)
+        Some(_) => return None,
+        None => {}
+    }
+    if got.is_none() && sess.fns.contains_key(&key) {
+        return sess.fns[&key];
+    }
     sess.fns.insert(key, got);
     sess.keep.push(Rc::clone(f));
     got
 }
 
-fn build(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
+/// One function of a cycle of calls being compiled together.
+struct Member {
+    f: Rc<FnValue>,
+    tys: Vec<Ty>,
+    group: crate::ir::Group,
+    facts: Facts,
+    callees: Vec<Rc<FnValue>>,
+    /// the type of its result, as far as the functions of the cycle say so far
+    ret: num::L,
+    spec: u32,
+}
+
+/// The functions of a cycle of calls (and what they call that is not compiled
+/// yet), compiled together, from the outermost. In three steps, so that
+/// nothing is left half made: (1) the types of their results, each depending
+/// on the others', by inference alone until nothing changes; (2) every unit
+/// converted, calling the others by names declared for those types; (3) the
+/// code of each. A function that cannot be converted makes none of them compiled.
+fn cycle(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
+    fn member(members: &mut Vec<Member>, f: &Rc<FnValue>, tys: &[Ty]) -> Option<usize> {
+        if let Some(i) = members.iter().position(|m| Rc::ptr_eq(&m.f.body, &f.body) && m.tys == tys) {
+            return Some(i);
+        }
+        let (group, facts, callees) = prepare(f, tys)?;
+        members.push(Member { f: Rc::clone(f), tys: tys.to_vec(), group, facts, callees, ret: num::L::Bot, spec: 0 });
+        Some(members.len() - 1)
+    }
+    // (1) what the result of member `i` is, with what is known of the others so far
+    fn infer(sess: &Session, members: &mut Vec<Member>, i: usize, seen: &mut Vec<usize>, changed: &mut bool) -> num::L {
+        if seen.contains(&i) {
+            return members[i].ret;
+        }
+        seen.push(i);
+        let (group, facts, callees) = (members[i].group.clone(), members[i].facts.clone(), members[i].callees.clone());
+        let ret = num::results_of(&group, 0, &facts, &mut |g, tys| {
+            let callee = &callees[g as usize];
+            let key = (Rc::as_ptr(&callee.body) as usize, tys.to_vec());
+            if let Some(known) = sess.fns.get(&key) {
+                return known.map(|(s, t)| (s, num::L::of(t)));
+            }
+            let j = member(members, callee, tys)?;
+            Some((0, infer(sess, members, j, seen, changed)))
+        });
+        let new = match ret.as_deref() {
+            Some([r]) => members[i].ret.join(*r),
+            _ => num::L::Top,
+        };
+        if new != members[i].ret {
+            members[i].ret = new;
+            *changed = true;
+        }
+        new
+    }
+    let mut members: Vec<Member> = Vec::new();
+    let root = member(&mut members, f, tys)?;
+    for _ in 0..16 {
+        let (mut seen, mut changed) = (Vec::new(), false);
+        infer(sess, &mut members, root, &mut seen, &mut changed);
+        if !changed {
+            break;
+        }
+    }
+    let ty = |l: num::L| match l {
+        num::L::Int => Some(Ty::Int),
+        num::L::Float => Some(Ty::Float),
+        num::L::Bool => Some(Ty::Bool),
+        _ => None,
+    };
+    if members.iter().any(|m| ty(m.ret).is_none()) {
+        return why(&f.name, Err("a cycle of calls in which a function's result is not a number or a bool"));
+    }
+    // (2) every unit, calling the others by the names declared for them
+    for m in &mut members {
+        m.spec = sess.native.declare(&m.tys, ty(m.ret)?).ok()?;
+    }
+    let check = cfg!(debug_assertions);
+    let mut units = Vec::new();
+    for i in 0..members.len() {
+        let m = &members[i];
+        let unit = num::specialize_with(&m.group, 0, &m.facts, check, &mut |g, tys| {
+            let callee = &m.callees[g as usize];
+            let key = (Rc::as_ptr(&callee.body) as usize, tys.to_vec());
+            if let Some(known) = sess.fns.get(&key) {
+                return known.map(|(s, t)| (s, num::L::of(t)));
+            }
+            members.iter().find(|x| Rc::ptr_eq(&x.f.body, &callee.body) && x.tys == tys).map(|x| (x.spec, x.ret))
+        });
+        let unit = why(&m.f.name, unit)?;
+        if unit.results.first().copied() != ty(m.ret) {
+            return why(&m.f.name, Err("a cycle of calls whose result types do not settle"));
+        }
+        units.push(unit);
+    }
+    // (3) the code of each: from here a failure leaves names without code
+    for (m, unit) in members.iter().zip(&units) {
+        if let Err(e) = sess.native.define(m.spec, unit) {
+            sess.broken = true;
+            return why(&m.f.name, Err(e));
+        }
+    }
+    for m in &members {
+        sess.fns.insert((Rc::as_ptr(&m.f.body) as usize, m.tys.clone()), Some((m.spec, ty(m.ret)?)));
+        sess.keep.push(Rc::clone(&m.f));
+    }
+    Some((members[root].spec, ty(members[root].ret)?))
+}
+
+/// A function lowered for these argument types: its unit, the facts of the
+/// requester, the functions it calls.
+fn prepare(f: &Rc<FnValue>, tys: &[Ty]) -> Option<(crate::ir::Group, Facts, Vec<Rc<FnValue>>)> {
     if f.params.len() != tys.len() {
         return why(&f.name, Err("a call with another number of arguments"));
     }
@@ -432,7 +567,13 @@ fn build(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
     let mut callees = Vec::new();
     let natives = natives_of(&group.units[0], env, Some(f), &mut callees);
     let facts = Facts { params: tys.to_vec(), self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives };
-    let unit = why(&f.name, num::specialize_with(&group, 0, &facts, check, &mut |g, tys| function(sess, &callees[g as usize], tys)))?;
+    Some((group, facts, callees))
+}
+
+fn build(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
+    let (group, facts, callees) = prepare(f, tys)?;
+    let check = cfg!(debug_assertions);
+    let unit = why(&f.name, num::specialize_with(&group, 0, &facts, check, &mut |g, tys| function(sess, &callees[g as usize], tys).map(|(s, t)| (s, num::L::of(t)))))?;
     let ret = match unit.results.first()? {
         t @ (Ty::Int | Ty::Float | Ty::Bool) => *t,
         other => return why(&f.name, Err(format!("a function whose result is a {}", other.name()))),

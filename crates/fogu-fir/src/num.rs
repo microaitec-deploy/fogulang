@@ -33,7 +33,7 @@ impl L {
         }
     }
 
-    fn of(t: Ty) -> L {
+    pub fn of(t: Ty) -> L {
         match t {
             Ty::Bool => L::Bool,
             Ty::Int => L::Int,
@@ -105,11 +105,14 @@ pub enum Known {
 /// ([`Known::Fn`]) and the types of the arguments, the name of its code for
 /// the code generator and the type of its result — or `None` when that
 /// function is not one compiled code can call (then the unit is not taken).
-pub type Resolve<'a> = dyn FnMut(u32, &[Ty]) -> Option<(u32, Ty)> + 'a;
+/// The type is a point of the lattice: while the functions of a cycle of
+/// calls are being typed together ([`results_of`]), a result may not be known
+/// yet (`Bot`).
+pub type Resolve<'a> = dyn FnMut(u32, &[Ty]) -> Option<(u32, L)> + 'a;
 
 /// The code and result of a call of a function of the program with arguments
 /// of these types, when they are all numbers or bools.
-fn fn_call(resolve: &std::cell::RefCell<&mut Resolve>, f: u32, a: &[L]) -> Option<(u32, Ty)> {
+fn fn_call(resolve: &std::cell::RefCell<&mut Resolve>, f: u32, a: &[L]) -> Option<(u32, L)> {
     let tys: Vec<Ty> = a.iter().map(|x| matches!(x, L::Int | L::Float | L::Bool).then(|| x.ty()).flatten()).collect::<Option<_>>()?;
     (resolve.borrow_mut())(f, &tys)
 }
@@ -203,7 +206,8 @@ fn has_text(a: L) -> bool {
 fn compare(a: L, b: L, eq: bool) -> L {
     match (a, b) {
         (L::Bot, _) | (_, L::Bot) => L::Bot,
-        (L::Int, L::Int) | (L::Float, L::Float) => L::Bool,
+        // (an int and a float: the int as a float, as the interpreter compares them)
+        (x, y) if x.num() && y.num() => L::Bool,
         (L::Bool, L::Bool) if eq => L::Bool,
         _ => L::Top,
     }
@@ -352,7 +356,7 @@ impl Infer<'_, '_> {
                                 vec![match k {
                                     // another function: what its code gives for these types
                                     Known::Fn(_) if tys.contains(&L::Bot) => L::Bot,
-                                    Known::Fn(f) => fn_call(self.resolve, f, &tys).map_or(L::Top, |(_, ret)| L::of(ret)),
+                                    Known::Fn(f) => fn_call(self.resolve, f, &tys).map_or(L::Top, |(_, ret)| ret),
                                     k => known_ty(&k, &tys),
                                 }]
                             }
@@ -470,6 +474,23 @@ enum Plan {
 /// The specialization of unit `idx` of the group for the facts.
 pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported> {
     convert_with(g, idx, facts, &mut |_, _| None)
+}
+
+/// The types of the unit's results for the facts, by inference alone (nothing
+/// is converted): what a cycle of calls needs first — the type of each
+/// function's result depends on the others'. `None`: not a unit FIR converts.
+pub fn results_of<'r>(g: &Group, idx: usize, facts: &Facts, resolve: &'r mut Resolve<'r>) -> Option<Vec<L>> {
+    let u = &g.units[idx];
+    if u.dialect != Dialect::Core || u.defers || u.n_captures != 0 || facts.params.len() != u.n_params as usize {
+        return None;
+    }
+    let resolve = std::cell::RefCell::new(resolve);
+    let mut inf = Infer { u, facts, resolve: &resolve, lat: vec![L::Bot; u.values.len()], ret: vec![L::Bot; u.results.len()] };
+    for (p, t) in u.params.iter().zip(&facts.params) {
+        inf.lat[*p as usize] = L::of(*t);
+    }
+    inf.run();
+    Some(inf.ret)
 }
 
 /// [`convert`], with the requester compiling the functions the unit calls.
@@ -790,6 +811,20 @@ fn convert_in<'r>(g: &Group, idx: usize, facts: &Facts, callee: &std::cell::RefC
                     }
                     Core::Lt | Core::Le | Core::Gt | Core::Ge | Core::Eq | Core::Ne => {
                         let r = new_res(0)?;
+                        // two numbers one of which is a float: both as floats
+                        if l(op.a).num() && l(op.b).num() && (l(op.a), l(op.b)) != (L::Int, L::Int) {
+                            let kind = match o {
+                                Core::Eq => Num::FCmpEq,
+                                Core::Ne => Num::FCmpNe,
+                                Core::Lt => Num::FCmpLt,
+                                Core::Le => Num::FCmpLe,
+                                Core::Gt => Num::FCmpGt,
+                                _ => Num::FCmpGe,
+                            };
+                            let (a, b) = (as_float(&mut d, op.a)?, as_float(&mut d, op.b)?);
+                            out(&mut d, kind, a, b, Vec::new(), vec![r]);
+                            continue;
+                        }
                         let kind = match (l(op.a), o) {
                             (L::Int, Core::Eq) => Num::ICmpEq,
                             (L::Int, Core::Ne) => Num::ICmpNe,
@@ -856,7 +891,7 @@ fn convert_in<'r>(g: &Group, idx: usize, facts: &Facts, callee: &std::cell::RefC
                         let tys: Vec<L> = args.iter().map(|v| l(*v)).collect();
                         // another function of the program, compiled for these types
                         if let Known::Fn(f) = k {
-                            let Some((spec, ret)) = fn_call(callee, f, &tys) else {
+                            let Some((spec, ret)) = fn_call(callee, f, &tys).and_then(|(s, r)| r.ty().map(|t| (s, t))) else {
                                 return Err(no("a call of a function compiled code cannot call with these arguments", line));
                             };
                             let key = facts.natives.iter().find(|(_, x)| *x == Known::Fn(f)).map(|(n, _)| n.as_str()).unwrap_or("?");

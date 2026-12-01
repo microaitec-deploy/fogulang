@@ -1630,7 +1630,36 @@ migration).
 | --- | --- | --- |
 | 1 | calls without recursion between functions FIR compiles, from functions and from loops; chains of calls | done |
 | 2 | a function that calls itself (`call.self`, since step 1 of the prototype), called from another unit | done |
-| 3 | functions that call each other in a cycle | to do: such a cycle is declined (`a cycle of calls between functions`) and the JIT compiles it |
+| 3 | functions that call each other in a cycle | done (below) |
+
+**A cycle of calls** (`even_p` calls `odd_p`, which calls `even_p`). The type of each
+function's result depends on the others', and a function cannot be converted before the
+ones it calls have a type. The JIT guesses a result type and tries again; FIR does not
+guess. When a function being compiled is asked for again from below, the cycle is compiled
+as a whole at its outermost function (`runtime::cycle`), in three steps, so that nothing
+is ever left half made:
+
+1. **types** — the result of each function by inference alone (`num::results_of`), taking
+   what is known so far of the others (nothing, at first: `Bot`), repeated until nothing
+   changes. The paths that do not go through the cycle (`if n == 0 { return true }`) say
+   enough; a cycle with no such path has no type and is not taken;
+2. **units** — a name is declared for each function with its types (`Native::declare`),
+   and every unit is converted, calling the others by those names. If one cannot be
+   converted, or its result is not the type found in step 1, none is compiled — and
+   nothing refers to the names, which are never given code;
+3. **code** — each unit's code under its name (`Native::define`). A failure here (an
+   internal one) would leave names without code: the session is thrown away.
+
+What the cycle calls that is not compiled yet is compiled with it. `fir_calls_mutual.fg`:
+two and three functions in a cycle, with a function outside it; the cycle entered from
+each of its functions; one cycle with ints and with floats; an error inside the cycle, at
+its line, after pushes of the caller; a cycle that goes too deep (the interpreter's error;
+the line it gives depends on which function's frame reaches the limit, and is not
+pinned); a cycle one function of which makes a text (none of it is compiled).
+
+That program also showed that FIR did not compare an int with a float (`x < 1` with a
+float `x`), which the JIT compiles: both are numbers, compared as floats, as the
+interpreter does (`f.cmp.*` after `i.to_f`).
 
 | Program | What it pins |
 | --- | --- |
@@ -1651,7 +1680,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | 1. loops | `while`, `for a..b` over number slots | done (§16.3) |
 | 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5); texts and maps: done (§16.6); list and map literals as values: done (§16.7); sized lists: done (§16.8). Not needed for parity: `xs[i] = v` and lists of texts read by index (the JIT compiles neither) | done |
 | 3. more of the language | bit operators, `match`, `??`, `math`, `int` / `float`, sized conversions, annotations, typed natives (§16.10) | done |
-| 4. calls | between different compiled functions: done (§16.11). To do: mutual recursion | in progress |
+| 4. calls | between different compiled functions, a function that calls itself, functions that call each other in a cycle (§16.11) | done |
 | 5. deadlines | the checks of a run with a time limit (`fogu:vm`) | to do |
 | 6. consolidation | FIR the default; the AST front of `jit.rs` removed; everything validated again | to do |
 

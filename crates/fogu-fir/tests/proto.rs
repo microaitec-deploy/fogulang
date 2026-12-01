@@ -800,7 +800,7 @@ fn a_call_asks_the_requester_for_the_callee() {
         if !asked.contains(&(f, tys.to_vec())) {
             asked.push((f, tys.to_vec()));
         }
-        Some((40 + f, Ty::Int))
+        Some((40 + f, L::Int))
     })
     .unwrap();
     assert_eq!(asked, [(0, vec![Ty::Int, Ty::Int]), (1, vec![Ty::Float])]);
@@ -823,4 +823,35 @@ fn a_call_asks_the_requester_for_the_callee() {
         }),
         "call.signature"
     );
+}
+
+/// The result of a function of a cycle is typed before anything is converted:
+/// what the other function gives is not known yet, and the paths that do not
+/// go through it say enough.
+#[test]
+fn a_cycle_is_typed_by_inference_alone() {
+    use fogu_fir::num::Known;
+    let program = fogu_fir::parse("fn even_p(n) {\n    if n == 0 { return true }\n    return odd_p(n - 1)\n}\n").unwrap();
+    let ctx = ModuleContext::of("cycle.fg", &program);
+    let g = passes::optimize(&lower::lower_function(&program, "even_p", &ctx).unwrap(), true).unwrap();
+    let facts = Facts { params: vec![Ty::Int], self_stable: true, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: vec![("odd_p".to_string(), Known::Fn(0))] };
+    // nothing known of `odd_p`: the result is what `return true` says
+    assert_eq!(num::results_of(&g, 0, &facts, &mut |_, _| Some((0, L::Bot))), Some(vec![L::Bool]));
+    // `odd_p` gives a bool too: the same; an int: no type that holds both
+    assert_eq!(num::results_of(&g, 0, &facts, &mut |_, _| Some((0, L::Bool))), Some(vec![L::Bool]));
+    assert_eq!(num::results_of(&g, 0, &facts, &mut |_, _| Some((0, L::Int))), Some(vec![L::Top]));
+    // converted once the cycle is typed, it calls the other by its declared name
+    let u = num::specialize_with(&g, 0, &facts, true, &mut |_, tys| Some((9, if tys == [Ty::Int] { L::Bool } else { L::Top }))).unwrap();
+    assert_eq!(u.results, [Ty::Bool]);
+    assert!(print::group(&Group { units: vec![u] }).contains("call.fn @odd_p(int)("));
+}
+
+/// An int compared with a float is compared as a float (the interpreter's rule).
+#[test]
+fn an_int_and_a_float_compare_as_floats() {
+    let src = "let k = 0\nlet x = 0.5\nwhile k < 9 {\n    if x < k { x = x + 1.5 }\n    if k == x { x = x + 1 }\n    k = k + 1\n}\n";
+    let g = passes::optimize(&runtime_while(src, &["k", "x"]), true).unwrap();
+    let facts = Facts { params: vec![Ty::Int, Ty::Float], self_stable: false, ranges: vec![None; 2], elems: vec![None; 2], packed: Vec::new(), natives: Vec::new() };
+    let text = print::group(&Group { units: vec![num::specialize(&g, 0, &facts, true).unwrap()] });
+    assert!(text.contains("f.cmp.lt") && text.contains("f.cmp.eq") && text.contains("i.to_f"), "{}", text);
 }

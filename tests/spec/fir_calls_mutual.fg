@@ -1,0 +1,93 @@
+// functions that call each other in a cycle are compiled together
+fn even_p(n) { if n == 0 { return true }
+    return odd_p(n - 1) }
+fn odd_p(n) { if n == 0 { return false }
+    return even_p(n - 1) }
+fn parity(n) {
+    let k = 0
+    for i in 0..n { if even_p(i % 40) { k = k + 1 } }
+    return k
+}
+print("parity", parity(400), even_p(10), odd_p(7))
+
+// three in a cycle, with a function outside it; ints and floats
+fn scale(x) { return x * 0.5 }
+fn a3(n, acc) {
+    if n <= 0 { return acc }
+    return b3(n - 1, acc + scale(n))
+}
+fn b3(n, acc) {
+    if n <= 0 { return acc * 2.0 }
+    return c3(n - 1, acc + 1.0)
+}
+fn c3(n, acc) {
+    if n % 7 == 0 { return a3(n - 2, acc) }
+    return a3(n - 1, acc - 0.25)
+}
+fn three(n) {
+    let t = 0.0
+    for i in 0..n { t = t + a3(i % 30, 1.0) + b3(i % 9, 2.0) }
+    return t
+}
+print("three", three(600))
+
+// the cycle is entered from each of its functions, in any order
+fn ping(n) { if n <= 0 { return 0 }
+    return 1 + pong(n - 1) }
+fn pong(n) { if n <= 0 { return 0 }
+    return 2 + ping(n - 1) }
+let p = 0
+for i in 0..300 { p = p + pong(i % 20) }
+for i in 0..300 { p = p + ping(i % 20) }
+print("ping", p)
+
+// one function of the cycle with ints, then with floats
+fn down(x) { if x < 1 { return x }
+    return up(x - 1) }
+fn up(x) { if x < 1 { return x + 1 }
+    return down(x - 2) }
+let d = 0.0
+for i in 0..300 { d = d + down(i % 25) + down((i % 25) * 0.5) }
+print("down", d)
+
+// an error inside the cycle: its line, and the caller's variables as they were
+fn count_a(n, d) {
+    if n == 0 { return 100 / d }
+    return count_b(n - 1, d)
+}
+fn count_b(n, d) {
+    if n == 0 { return 1 }
+    return count_a(n - 1, d - 1)
+}
+fn fails(n) {
+    let out = []
+    let s = 0
+    defer { print("fails", out.len(), s) }
+    for i in 0..n {
+        out.push(i)
+        s = s + count_a(i % 8, 3)
+    }
+}
+fg fn() { fails(200) }()
+Fogu.sleep(20ms)
+
+// a cycle that goes too deep: the interpreter's error, not a crash
+fn sink_a(n) { return sink_b(n + 1) + 1 }
+fn sink_b(n) { if n > 100000000 { return 0 }
+    return sink_a(n + 1) + 1 }
+fn deep() {
+    let s = 0
+    defer { print("deep", s) }
+    for i in 0..50 { s = s + sink_a(i) }
+}
+fg fn() { deep() }()
+Fogu.sleep(50ms)
+
+// a cycle one function of which makes a text: none of it is compiled
+fn tag(n) { if n == 0 { return "" }
+    return "x" + untag(n - 1) }
+fn untag(n) { if n == 0 { return "" }
+    return tag(n - 1) }
+let chars = 0
+for i in 0..200 { chars = chars + tag(i % 12).len() }
+print("tag", chars)

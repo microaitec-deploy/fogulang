@@ -375,22 +375,33 @@ impl Native {
         if u.dialect != Dialect::Num {
             return Err("only fir.num units are compiled".into());
         }
-        self.count += 1;
         let is_loop = u.kind == UnitKind::Loop;
         let params: Vec<Ty> = u.params.iter().map(|p| u.values[*p as usize].ty).collect();
-        // the body: (ctx, [out,] params…) -> [result]
+        let body = self.declare_body(&params, (!is_loop).then(|| u.results[0]), is_loop)?;
+        self.define_body(body, u)?;
+        Ok(body)
+    }
+
+    /// The name and shape of a body: `(ctx, [out,] params…) -> [result]`.
+    fn declare_body(&mut self, params: &[Ty], ret: Option<Ty>, is_loop: bool) -> Result<FuncId, String> {
+        self.count += 1;
         let mut sig = self.module.make_signature();
         sig.params.push(AbiParam::new(types::I64));
         if is_loop {
             sig.params.push(AbiParam::new(types::I64));
         }
-        for t in &params {
+        for t in params {
             sig.params.push(AbiParam::new(clif(*t)));
         }
-        if !is_loop {
-            sig.returns.push(AbiParam::new(clif(u.results[0])));
+        if let Some(r) = ret {
+            sig.returns.push(AbiParam::new(clif(r)));
         }
-        let body = self.module.declare_function(&format!("fir_{}", self.count), Linkage::Local, &sig).map_err(|e| e.to_string())?;
+        self.module.declare_function(&format!("fir_{}", self.count), Linkage::Local, &sig).map_err(|e| e.to_string())
+    }
+
+    /// The code of a declared body, from its unit.
+    fn define_body(&mut self, body: FuncId, u: &Unit) -> Result<(), String> {
+        let sig = self.module.declarations().get_function_decl(body).signature.clone();
         let mut ctx = self.module.make_context();
         ctx.func.signature = sig;
         ctx.func.name = UserFuncName::user(0, body.as_u32());
@@ -405,7 +416,28 @@ impl Native {
         fogu_core::runtime::jit::order_branches(&mut ctx.func);
         self.module.define_function(body, &mut ctx).map_err(|e| format!("{:?}", e))?;
         self.module.clear_context(&mut ctx);
-        Ok(body)
+        Ok(())
+    }
+
+    /// A function others will call, named before its code exists: the
+    /// functions of a cycle of calls call each other's names
+    /// ([`Native::define`] gives each its code).
+    pub fn declare(&mut self, params: &[Ty], ret: Ty) -> Result<u32, String> {
+        let body = self.declare_body(params, Some(ret), false)?;
+        self.specs.push((body, params.to_vec(), ret));
+        Ok(self.specs.len() as u32 - 1)
+    }
+
+    pub fn define(&mut self, spec: u32, u: &Unit) -> Result<(), String> {
+        if u.dialect != Dialect::Num || u.kind != UnitKind::Function {
+            return Err("only a fir.num function is called".into());
+        }
+        let (body, params, ret) = self.specs.get(spec as usize).cloned().ok_or("no such function")?;
+        let got: Vec<Ty> = u.params.iter().map(|p| u.values[*p as usize].ty).collect();
+        if got != params || u.results.first() != Some(&ret) {
+            return Err("a function that is not what its callers were compiled for".into());
+        }
+        self.define_body(body, u)
     }
 
     /// The entry `(ctx, args*, out*)`: loads the arguments, calls the body, stores the result.
