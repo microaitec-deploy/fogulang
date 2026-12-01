@@ -4,7 +4,7 @@
 | --- | --- |
 | **Implements** | step 0 of [fir.md](fir.md) (§11) |
 | **Status** | Specification in progress. No code until the stabilization phase ends |
-| **Sections** | §1–§3 written; the five decisions needed before implementation taken (§3.8); §4–§13 drafts, refined one at a time |
+| **Sections** | §1–§3, §7 and §10 written; §9.3 (passes) written; decisions in §3.8; §4–§6, §8, §9.1–§9.2, §11–§13 drafts, refined one at a time |
 | **Written** | 2026-12-01 |
 
 ## How to read this document
@@ -160,10 +160,18 @@ print(unit: &Unit<D>)                                 -> String
 
 - A unit is **owned by the requester** and lives for one request; it is dropped as a whole
   when the consumer is done.
-- **Caching** is allowed and optional: a `fir.core` unit per body, a target unit per body and
-  facts. A cache entry must not outlive the AST body it came from — the JIT's existing rule
-  (a `Weak` to the body, so a new body at the same address never inherits an old entry).
-  Whether caching pays is measured (§12), not assumed.
+- **Caching** is allowed and optional. A cache entry must not outlive the AST body it came
+  from — the JIT's existing rule (a `Weak` to the body, so a new body at the same address
+  never inherits an old entry). Whether caching pays is measured (§12), not assumed.
+- **Cache keys.** The key holds everything the cached unit depends on:
+
+  | Unit | Depends on | Key |
+  | --- | --- | --- |
+  | `fir.core` | the body, and the static module context (§2.3) | the body's identity — valid because the static module context is, by contract, a function of the module's own AST (its top-level declarations) and of the runtime's set of native globals, both fixed for the life of that AST |
+  | target dialect | the `fir.core` unit and the facts | the body's identity + the facts, including the redefinition epoch |
+
+  If the static module context ever comes to depend on anything else, that thing joins the
+  key.
 - *Implementation note:* the prototype may skip caching entirely; its measurements build each
   unit from scratch.
 
@@ -226,8 +234,9 @@ A unit (§2) contains:
 
 | Part | What it is |
 | --- | --- |
+| **kind** | `Function` or `Loop` (§2, §6) |
 | **parameters** | values with origin `Param`, then values with origin `Capture`, in order |
-| **signature** | the types of the parameters and captures, and of **one** result (§3.5) |
+| **signature** | the types of the parameters and captures, and of the results — by kind (§3.5): a `Function` has **exactly one** result (which may be a tuple); a `Loop` has **zero or more**, one per live-out variable |
 | **blocks** | the first is the entry; the order of the others is the printing order and nothing more |
 | **ops** | each in exactly one block |
 | **values** | each defined exactly once (§3.3) |
@@ -273,7 +282,8 @@ Every value has:
 
 The mapping is total and reversible: from a value, its producer and index; from an op or a
 block, its values (§3.4). **Nothing else identifies a value** — not its position in a table,
-not its neighbours.
+not its neighbours. The value's own type is **the** type of that value: a copy kept anywhere
+else (§3.7, `Op::ty`) is a cache that must equal it, and the verifier checks that it does.
 
 ### 3.4 Results of an op
 
@@ -295,17 +305,26 @@ Which ops have several results follows the interpreter's semantics, not the IR's
 | `unpack %v, n` | `n` | `const a, b = v` binds several names from one value (`destructure`) |
 | every other op of the prototype | 0 or 1 | a call returns one value; `return a, b` returns one tuple (§3.5) |
 
+**Limit:** an op has at most **255** results in the prototype. `const a, b, … = v` with more
+names gives `Unsupported` (§2.4). The limit is part of this specification, not of the layout:
+a later version may raise it with a wider count.
+
 ### 3.5 What a unit returns
 
-**One value**, as the interpreter returns one `Value`:
+By kind:
+
+| Kind | Results | `ret` |
+| --- | --- | --- |
+| `Function` | exactly one value, as the interpreter returns one `Value` | `ret %v` |
+| `Loop` | zero or more: its live-out variables, in the order of its signature | `ret %a, %b, …` (or `ret` with none) |
+
+For a `Function`:
 
 - `return x` → `ret %x`;
 - `return a, b` → `%t = tuple.make %a, %b` and `ret %t` — the interpreter builds a
   `Value::Tuple` (spec §8.4);
 - `return` → `ret` of `nil`;
-- a loop unit returns its live-out variables written back: its `ret` lists them, one per
-  live-out, in the order of its signature. This is the only `ret` with several values, and it
-  appears only in loop units.
+- a `ret` with several values appears only in a `Loop` unit.
 
 So a call has one result, and `const v, err = f()` is `%t = call …` followed by
 `%v, %err = unpack %t, 2` — `unpack` is a real operation with the semantics of
@@ -313,6 +332,12 @@ So a call has one result, and `const v, err = f()` is `%t = call …` followed b
 written as a literal in the declaration, anything else itself; missing values are `nil`; it
 never fails). Returning several values directly between specialized units, without a tuple,
 is a possible optimization of step 1, not part of this model.
+
+**Parameters and captures.** A `Function` unit's parameters are its explicit parameters, in
+order, then its captures, in the order its `closure` op lists them. A `call` passes only the
+explicit parameters; the captures come from the function value, bound when `closure` made it.
+The arity a call is checked against counts explicit parameters only. A `Loop` unit has no
+captures: everything it reads from outside is a live-in parameter.
 
 ### 3.6 Types
 
@@ -359,8 +384,8 @@ pub struct Succ  { pub block: BlockId, pub args: u32, pub nargs: u32 }          
 #[repr(C)]
 pub struct Op {            // 16 bytes
     pub kind: u16,         // dialect (4 bits) | opcode (12 bits)
-    pub ty: Ty,            // u8: type of the first result
-    pub nres: u8,          // number of results
+    pub ty: Ty,            // u8: cache of the first result's type (ValueInfo.ty is the truth)
+    pub nres: u8,          // number of results (≤ 255, §3.4)
     pub a: u32,            // operand 0 — or start in `operands` (wide), or start in `succs` (terminator)
     pub b: u32,            // operand 1 — or count, or an immediate
     pub res: u32,          // layout A: first result id; layout B: start in `results`
@@ -382,6 +407,13 @@ stored; a pass that needs them computes them and drops them.
 | 3 | `defer` and errors | the interpreter's rules, written out | §8.5 |
 | 4 | missing effects; aliasing | every op of §4 has its effects; only cells have a known identity; everything else that may alias is `Unknown` | §7 |
 | 5 | consecutive result ids, or a results table | the contract is `results(op)`; **both layouts are built** behind a build option, the whole test suite runs on both, and the cheaper is kept by measurement | §3.4, §3.7, §12 |
+| 6 | one result, or the live-outs of a loop | the signature depends on the kind: `Function` one result, `Loop` zero or more | §3.1, §3.5 |
+| 7 | how many results an op may have | at most 255 in the prototype; more is `Unsupported` | §3.4 |
+| 8 | where a value's type lives | in the value; copies are caches the verifier checks | §3.3 |
+| 9 | parameters and captures | explicit parameters, then captures; calls pass explicit ones only | §3.5 |
+| 10 | unreachable blocks | never produced by the lowering; a pass that may orphan blocks forms one step with `cleanup`; the verifier rejects them at every boundary | §8.1, §9.3 |
+| 11 | effects of deferred actions | conservative call effects at every exit of a unit with `defers` | §7 |
+| 12 | the cache key of `fir.core` | the body, since the static context is a function of the module's AST and the native set | §2.6 |
 
 ## 4. `fir.core` *(draft)*
 
@@ -442,7 +474,7 @@ operand types, or without a typed form, gives `Unsupported` with its name and po
   **loop** unit (parameters: the live-in variables; results: the live-out variables written
   back) — the JIT's slot array made explicit.
 
-## 7. Effect system *(draft)*
+## 7. Effect system
 
 Effects: `Read`, `Write`, `Alloc`, `MayFail`, `Sync`, `Io`, each on a resource.
 
@@ -479,16 +511,38 @@ Every op of §4 and §5:
 | `try` | control only: it inspects its operand and branches; the effects of propagation are those of the ops in `^err` (`error.trace`, `tuple.make`) |
 | `defer.push`, `defer.push.method` | none: registration is a construct (fir.md §5); evaluating the callee and arguments is done by the ops before it |
 
+**Deferred actions.** Registering an action has no effect of its own; running it does. In a
+unit with `defers`, the actions run at every exit, so every exit carries their effects:
+
+| Exit | Carries |
+| --- | --- |
+| each `ret` | the **exit effects** of the unit |
+| the `^err` path of a `try` (it ends in a `ret`) | the exit effects, through that `ret` |
+| the failure of an op with `MayFail` (a run-time error leaves the unit) | the exit effects, on its failure path |
+
+The **exit effects** of a unit with `defers` are those of a call — `Read(Unknown)`,
+`Write(Unknown)`, `Io(Unknown)`, `MayFail` — since the prototype knows nothing of what the
+actions do. A unit without `defers` has no exit effects. The order in which the actions run
+(last first) and which error is reported are semantics (§8.5), not effects.
+
 **Conflicts:** two effects conflict when one is a `Write` and the other a `Read` or `Write` of
 resources that may be the same (equal, or either `Unknown`); or both are `Io` on the same or an
 unknown resource; or both are `Sync`. `MayFail` conflicts with every effect that is not pure:
-an error must happen after the effects before it and before the ones after it.
+an error must happen after the effects before it and before the ones after it. **Exit effects
+take part in conflicts like any other**: in a unit with `defers`, an op whose effects conflict
+with them stays before every `ret` and every failing op that follows it, as it already must.
 
 ## 8. Lowering *(draft)*
 
 One walk per unit, building SSA directly (variables tracked per block; a variable read in a
 block with several predecessors becomes a block argument). Every op takes the position of the
 AST node it comes from.
+
+**8.1 No unreachable blocks.** Once the current block ends with a terminator (`return`,
+`break`, `continue`, a `?` whose both paths are already closed), the lowering emits nothing
+for the statements that follow it in the same block: they can never run (the resolver already
+warns about them, W0003). So the lowering never produces an unreachable block, and the
+verifier can reject one at every boundary.
 
 | AST | `fir.core` |
 | --- | --- |
@@ -551,30 +605,99 @@ conflicting effects keep their order; data dependences are kept (a use refers to
 the same producer now defines, or an equal constant); every surviving op stays in the block
 corresponding to its original one; every removed op is one the pass may remove.
 
-**9.3 Passes of the prototype and their contracts.** None moves an op between blocks.
+**9.3 Passes of the prototype and their contracts.**
+
+**Steps and boundaries.** The pipeline is a sequence of *steps*; the verifier (§9.1) and the
+pass check (§9.2) run at the boundary after each step. A step is one pass, or a pass that may
+leave blocks unreachable followed at once by `cleanup` — so no boundary ever sees an
+unreachable block.
+
+| Step | Pass(es) |
+| --- | --- |
+| 1 | `dce` |
+| 2 | `fold` + `cleanup` (fold may turn a `cond_br` on a constant into a `br`) |
+| 3 | `to-num` (when a target unit is asked for) |
+
+**`cleanup`** — the only edits it may make:
+
+1. **Delete an unreachable block**, with all its ops.
+2. **Merge a block `B` into a block `P`** when all of these hold: `P` ends with an
+   unconditional `br ^B(%x₀ … %xₙ)`; `P` is the **only** predecessor of `B`; `B` is not the
+   entry. The merge:
+   - removes that `br`;
+   - replaces every use of `B`'s argument *i* by `%xᵢ`, everywhere in the unit;
+   - appends `B`'s ops to `P` in their order, keeping each op's position and origin; `P`'s
+     terminator becomes `B`'s;
+   - deletes `B` (and its arguments) and records the block mapping `B → P`.
+
+Nothing else changes. `B`'s ops run exactly when `P`'s did (an unconditional branch, a single
+predecessor), so the conditions and the number of times each op runs are unchanged.
+
+**The other passes:**
 
 | Pass | May | Must not |
 | --- | --- | --- |
-| cleanup | remove unreachable blocks; merge a block into its single predecessor with a single successor | change any op |
-| dce | remove an op whose effects are pure or `Alloc` and whose results are unused | remove `MayFail`, `Write`, `Io`, `Sync` |
-| fold | replace a pure op on constants by a constant at its position; a `MayFail` op only if it does not fail | fold away an operation that would fail |
-| to-num | the conversion of §5 | keep a `fir.core` op |
+| `dce` | remove an op whose effects are pure or `Alloc` and whose results are unused | remove an op with `MayFail`, `Write`, `Io`, `Sync`; remove a terminator |
+| `fold` | replace a pure op whose operands are constants by a constant at its position; replace a `MayFail` op by a constant **only if it does not fail** for those operands; replace `cond_br` on a constant condition by a `br` to the taken successor, with its arguments | fold away an operation that would fail (it stays, and fails at run time with the interpreter's message and line) |
+| `to-num` | the conversion of §5, producing a new unit; the `fir.core` unit it reads is unchanged, whether the conversion succeeds or gives `Unsupported` | keep a `fir.core` op |
 
-## 10. Text form *(draft)*
+**What the pass check validates for each** (beyond §9.2's general rules):
 
-The format `fogu check --ir` will print; in the prototype, `fir-proto print`. Printing only;
-tests build units through the API.
+| Pass | Check |
+| --- | --- |
+| `cleanup` | every op of the result is an op of the input with the same kind and operands, except uses of a merged block's arguments, now the values its predecessor passed; the removed ops are exactly the merged `br`s and the ops of deleted unreachable blocks; the block mapping accounts for every block |
+| `dce` | every removed op had only pure or `Alloc` effects and no used result |
+| `fold` | every new constant **equals the result of evaluating the original op on its constant operands** with the interpreter's own functions (`eval_binary`, `ops.rs`) — the origin link alone proves nothing; every op that would fail is still there; every rewritten `cond_br` took the successor its constant selects |
+
+## 10. Text form
+
+The format `fogu check --ir` will print; in the prototype, `fir-proto print`. Printing only:
+tests build units through the API. The format must show, without ambiguity, everything a unit
+holds.
 
 ```ebnf
-unit      = ("func" | "loop") "@" name "(" [ param { "," param } ] ")" "->" types
-            [ "//" dialect ] NL { block } ;
-param     = [ "capture" ] value ":" type ;
-block     = "^b" INT [ "(" value ":" type { "," value ":" type } ")" ] ":" NL { op NL } ;
-op        = [ value { "," value } "=" ] opname [ operands ] [ succs ] [ "@" INT ":" INT ] ;
-operand   = value | "@" name | literal | "[" [ value { "," value } ] "]" ;
-succ      = "^b" INT [ "(" [ value { "," value } ] ")" ] ;
-value     = "%" INT ;
+unit       = header NL { block } ;
+header     = kind "@" name "(" [ param { "," param } ] ")" "->" results [ "//" dialect ] ;
+kind       = "func" | "loop" ;
+name       = NAMECHAR { NAMECHAR } ;                 (* no space and no "(": "fib", "counter.0", "loop.fg:3" *)
+param      = [ "capture" ] value ":" type ;
+results    = type                                    (* a func: exactly one *)
+           | "(" [ type { "," type } ] ")" ;         (* a loop: zero or more *)
+dialect    = "fir.core" | "fir.num" ;
+
+block      = blockref [ "(" value ":" type { "," value ":" type } ")" ] ":" NL { "  " op NL } ;
+
+op         = [ defs "=" ] opname [ operands ] [ succs ] [ pos ] ;
+defs       = value { "," value } ;                   (* several results: "%4, %5 = unpack %3, 2" *)
+operands   = operand { "," operand } ;
+operand    = value
+           | "@" name                                (* a global, a native, a unit *)
+           | literal
+           | "[" [ value { "," value } ] "]" ;       (* the captures of "closure" *)
+call_args  = "(" [ value { "," value } ] ")" ;       (* "call %f(%1, %2)", "call.self(%4)" *)
+succs      = succ { "," succ } ;
+succ       = blockref [ "(" [ value { "," value } ] ")" ] ;
+pos        = "@" INT ":" INT ;                        (* line:column *)
+
+blockref   = "^b" INT ;
+value      = "%" INT ;
+literal    = INT | FLOAT | "true" | "false" | "nil" | STRING ;
+type       = "any" | "nil" | "bool" | "int" | "float" | "str" | "tuple" | "fn" | "error" | "cell" ;
 ```
+
+Rules the printer follows:
+
+| Construct | Printed as |
+| --- | --- |
+| an op with no result | no `defs`: `cell.set %0, %3 @3:19` |
+| an op with several results | all of them, in order: `%4, %5 = unpack %3, 2 @5:11` |
+| an immediate (the `n` of `unpack`, a constant's value) | a literal operand: `%1 = i.const 2` |
+| wide operands (stored apart) | printed in place, like any operand |
+| a call | the callee, then `call_args`: `%7 = call %6(%5)`, `%5 = call.self(%4)`, `call.native @print(%9)` |
+| a terminator | its operands, then its successors with their arguments: `cond_br %3, ^b1, ^b2(%4)`, `br ^b1(%13, %11)`, `try %7, ^b2(%8), ^b3(%9)`, `ret %4`, `ret %a, %b` |
+| a block's arguments | after its name: `^b1(%3: any, %4: any):` |
+| a constant too wide for an op | its value, as a literal |
+| positions | every op ends with `@line:column` |
 
 ```text
 func @fib(%0: int) -> int                       // fir.num
@@ -593,7 +716,30 @@ func @fib(%0: int) -> int                       // fir.num
   %8 = call.self(%7)              @4:23
   %9 = i.add.ovf %5, %8           @4:21
   ret %9                          @4:5
+
+loop @loop.fg:3(%0: any) -> (any)               // fir.core
+^b0:
+  %1 = const.int 0                @3:15
+  %2 = const.int 20000000         @3:18
+  br ^b1(%1, %0)                  @3:1
+^b1(%3: any, %4: any):
+  %5 = lt %3, %2                  @3:1
+  %6 = truthy %5                  @3:1
+  cond_br %6, ^b2, ^b3            @3:1
+^b2:
+  %7 = const.int 7                @4:20
+  %8 = rem %3, %7                 @4:18
+  %9 = const.int 3                @4:26
+  %10 = mul %8, %9                @4:24
+  %11 = add %4, %10               @4:15
+  %12 = const.int 1               @3:1
+  %13 = add %3, %12               @3:1
+  br ^b1(%13, %11)                @3:1
+^b3:
+  ret %4                          @3:1
 ```
+
+(The columns are illustrative; the printer writes the parser's.)
 
 ## 11. Experimental integration *(draft)*
 
