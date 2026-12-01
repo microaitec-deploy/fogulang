@@ -179,17 +179,19 @@ Each value has its own identity, independent of where it is stored:
 
 | Origin | Example in Fogu |
 | --- | --- |
-| op result *n* | `const v, err = f()`: one call, two results (the value and the error) |
+| op result *n* | `const v, err = f()`: the call has one result (a tuple, as the interpreter returns one value); `unpack` gives two (the value and the error) |
 | block argument *n* | the variables a loop carries between iterations; the merge of `if` branches |
 | function parameter *n* | `fn f(a, b)` |
 | captured value *n* | a closure's upvalue; a method's `this` |
 
 The results of an op are **references to that op's results** in the value table, not new
-ops: nothing is added to extract them, so a frequent call stays one op. The text form names
-them on their own:
+ops: nothing is added to extract them. Which ops have several results follows the
+interpreter: a call returns one value (`return a, b` is one tuple), and `const v, err = f()`
+destructures it with `unpack`, an op with the semantics of `destructure`:
 
 ```text
-%4, %5 = call @f()         // one op, two results: the value (%4) and the error (%5)
+%3 = call %f()             // one result: the tuple
+%4, %5 = unpack %3, 2      // one op, two results: the value (%4) and the error (%5)
 ```
 
 The implementation may reserve consecutive entries for the results of one op; that is a

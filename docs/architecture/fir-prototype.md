@@ -4,7 +4,7 @@
 | --- | --- |
 | **Implements** | step 0 of [fir.md](fir.md) (§11) |
 | **Status** | Specification in progress. No code until the stabilization phase ends |
-| **Sections** | §1–§2 written; §3–§13 drafts, refined one at a time |
+| **Sections** | §1–§3 written; the five decisions needed before implementation taken (§3.8); §4–§13 drafts, refined one at a time |
 | **Written** | 2026-12-01 |
 
 ## How to read this document
@@ -215,45 +215,173 @@ never build FIR. §11 specifies the experimental link to the JIT.
 *§3–§13 below are drafts carried over from the first version of this specification. Each will
 be refined in its turn, with the same separation between contracts and implementation notes.*
 
-## 3. Data model *(draft)*
+## 3. Data model
 
-**Contracts:**
+This section fixes the identities and relations of a unit. How they are stored is an
+implementation choice (§3.7), measured in §12.
 
-- A unit has blocks, ops and values. Identifiers (`ValueId`, `BlockId`, `OpId`) are unique
-  within their unit and mean nothing outside it.
-- Every value has: an id, a type, an origin (op result, block argument, parameter, capture),
-  its producer (the op or the block) and its index (which result, argument, parameter or
-  capture). Its identity does not depend on where it is stored (fir.md §5).
-- An op has a kind (dialect + opcode), operands (values), zero or more results, successors if
-  it is a terminator, and a source position (file, line, column).
-- A block has arguments (values) and a list of ops whose last one is its only terminator.
-- Uses are derivable from the ops; a component that needs them computes them.
+### 3.1 A unit
 
-*Implementation note* (a hypothesis to measure, §12):
+A unit (§2) contains:
+
+| Part | What it is |
+| --- | --- |
+| **parameters** | values with origin `Param`, then values with origin `Capture`, in order |
+| **signature** | the types of the parameters and captures, and of **one** result (§3.5) |
+| **blocks** | the first is the entry; the order of the others is the printing order and nothing more |
+| **ops** | each in exactly one block |
+| **values** | each defined exactly once (§3.3) |
+| **positions** | a file for the unit, a line and column per op |
+| **flags** | `defers`: the unit registers deferred actions (§8.5) |
+
+Identifiers — `ValueId` (`%n`), `BlockId` (`^bn`), `OpId` — are unique within their unit and
+mean nothing outside it. They are dense (`0..n`), so a component can keep side tables
+indexed by them.
+
+### 3.2 Blocks
+
+A block has:
+
+- its **arguments**: an ordered list of values, each with origin `BlockArg`, defined by the
+  block itself (they are the φ of the block);
+- its **ops**, in order; the last is its only terminator.
+
+The **entry block has no arguments**: the unit's parameters and captures are not block
+arguments; they are values of origin `Param` / `Capture`, available in every block they
+dominate (all of them).
+
+A **successor** is a pair: a target block and the ordered list of values passed to it. The
+values passed by a branch are **uses**; the target's arguments are **definitions**. A branch
+passes exactly as many values as the target has arguments, of matching types (§9).
+
+| | Defined by | Stored as |
+| --- | --- | --- |
+| a block's arguments | the block | the block's argument list |
+| the values a branch passes | (uses) | the successor's argument list |
+
+### 3.3 Values
+
+Every value has:
+
+| Field | Meaning |
+| --- | --- |
+| id | its `ValueId` |
+| type | its type (§3.6) |
+| origin | `Result`, `BlockArg`, `Param` or `Capture` |
+| producer | the op (for `Result`) or the block (for `BlockArg`); none for `Param` / `Capture` |
+| index | which result of the op, which argument of the block, which parameter or capture |
+
+The mapping is total and reversible: from a value, its producer and index; from an op or a
+block, its values (§3.4). **Nothing else identifies a value** — not its position in a table,
+not its neighbours.
+
+### 3.4 Results of an op
+
+An op has an ordered list of zero or more results. The contract is the accessor:
+
+```text
+results(op) -> ordered list of ValueId
+```
+
+Every component reads results through it. **No component computes a result's id by
+arithmetic** (`first + i`), and none assumes that the results of one op have neighbouring ids.
+§3.7 gives two layouts that satisfy this; the prototype builds both and measures them
+(§3.8, decision 5).
+
+Which ops have several results follows the interpreter's semantics, not the IR's convenience:
+
+| Op | Results | Why |
+| --- | --- | --- |
+| `unpack %v, n` | `n` | `const a, b = v` binds several names from one value (`destructure`) |
+| every other op of the prototype | 0 or 1 | a call returns one value; `return a, b` returns one tuple (§3.5) |
+
+### 3.5 What a unit returns
+
+**One value**, as the interpreter returns one `Value`:
+
+- `return x` → `ret %x`;
+- `return a, b` → `%t = tuple.make %a, %b` and `ret %t` — the interpreter builds a
+  `Value::Tuple` (spec §8.4);
+- `return` → `ret` of `nil`;
+- a loop unit returns its live-out variables written back: its `ret` lists them, one per
+  live-out, in the order of its signature. This is the only `ret` with several values, and it
+  appears only in loop units.
+
+So a call has one result, and `const v, err = f()` is `%t = call …` followed by
+`%v, %err = unpack %t, 2` — `unpack` is a real operation with the semantics of
+`destructure` (a tuple gives its items, an `error` gives `nil` and the error, a list only when
+written as a literal in the declaration, anything else itself; missing values are `nil`; it
+never fails). Returning several values directly between specialized units, without a tuple,
+is a possible optimization of step 1, not part of this model.
+
+### 3.6 Types
+
+The types of the prototype form a small finite set:
+
+`any`, `nil`, `bool`, `int`, `float`, `str`, `tuple`, `fn`, `error`, `cell`.
+
+In `fir.core` most values are `any`; literals and some ops give a precise type (`const.int`
+→ `int`, `truthy` → `bool`, `cell.new` → `cell`, `closure` → `fn`). `fir.num` uses only
+`int`, `float` and `bool` for values, plus `fn` for the callee of a call. The order of these
+types and the inference over them are §5.
+
+### 3.7 Storage
+
+*Implementation note* — two layouts, both satisfying §3.2–§3.4:
+
+| | Layout A — consecutive results | Layout B — results table |
+| --- | --- | --- |
+| an op's results | ids `res .. res + nres` in the value table | `results[res .. res + nres]`, any ids |
+| cost | nothing extra | one `u32` per result |
+| `results(op)` | a range of ids | a slice of a side vector |
+
+Common to both:
 
 ```rust
+pub struct Unit {
+    pub params: Vec<ValueId>,          // Param values, then Capture values
+    pub blocks: Vec<Block>,            // blocks[0] is the entry
+    pub ops: Vec<Op>,                  // block by block, in order
+    pub values: Vec<ValueInfo>,        // indexed by ValueId
+    pub operands: Vec<ValueId>,        // operands beyond two ("wide" ops)
+    pub block_args: Vec<ValueId>,      // the arguments of every block, block by block
+    pub succs: Vec<Succ>,              // the successors of every terminator
+    pub succ_args: Vec<ValueId>,       // the values every successor passes
+    pub results: Vec<ValueId>,         // layout B only
+    pub consts: Vec<Const>,            // literals too wide for an op
+    pub pos: Vec<Pos>,                 // indexed by OpId
+    // file, signature, flags …
+}
+
+pub struct Block { pub first: OpId, pub end: OpId, pub args: u32, pub nargs: u32 } // args: start in block_args
+pub struct Succ  { pub block: BlockId, pub args: u32, pub nargs: u32 }              // args: start in succ_args
+
 #[repr(C)]
 pub struct Op {            // 16 bytes
     pub kind: u16,         // dialect (4 bits) | opcode (12 bits)
     pub ty: Ty,            // u8: type of the first result
     pub nres: u8,          // number of results
-    pub a: u32,            // operand 0 — or start in a side `operands` vector for wide ops
+    pub a: u32,            // operand 0 — or start in `operands` (wide), or start in `succs` (terminator)
     pub b: u32,            // operand 1 — or count, or an immediate
-    pub res: u32,          // ValueId of the first result
+    pub res: u32,          // layout A: first result id; layout B: start in `results`
 }
 
 #[repr(C)]
-pub struct ValueInfo {     // 12 bytes
-    pub ty: Ty, pub origin: Origin, pub _pad: u16,
-    pub producer: u32,     // OpId or BlockId
-    pub index: u32,
-}
+pub struct ValueInfo { pub ty: Ty, pub origin: Origin, pub _pad: u16, pub producer: u32, pub index: u32 } // 12 bytes
 ```
 
-Ops of a unit in one vector, block by block; blocks as ranges; positions in a side vector
-indexed by op; one Rust `enum` of opcodes per dialect, decoded with `match`.
+One Rust `enum` of opcodes per dialect, decoded from `Op::kind` with a `match`. Uses are not
+stored; a pass that needs them computes them and drops them.
 
-Types: `any`, `nil`, `bool`, `int`, `float`, `str`, `tuple`, `fn`, `error`, `cell`.
+### 3.8 Decisions taken before implementation
+
+| # | Question | Decision | Where |
+| --- | --- | --- | --- |
+| 1 | how block arguments are stored and told apart from the values a branch passes | a block's arguments are definitions (origin `BlockArg`) in its own list; a successor's values are uses in the successor's list; the entry block has none | §3.2 |
+| 2 | several return values, or one tuple | **one value**, as the interpreter: `return a, b` is a tuple; `unpack` gives several results; only a loop unit's `ret` writes back several live-outs | §3.5 |
+| 3 | `defer` and errors | the interpreter's rules, written out | §8.5 |
+| 4 | missing effects; aliasing | every op of §4 has its effects; only cells have a known identity; everything else that may alias is `Unknown` | §7 |
+| 5 | consecutive result ids, or a results table | the contract is `results(op)`; **both layouts are built** behind a build option, the whole test suite runs on both, and the cheaper is kept by measurement | §3.4, §3.7, §12 |
 
 ## 4. `fir.core` *(draft)*
 
@@ -263,7 +391,7 @@ Control flow, shared by every dialect:
 | --- | --- |
 | `br ^b(args)` | jump, passing block arguments |
 | `cond_br %c, ^t(args), ^f(args)` | branch on a `bool` (never on `any`) |
-| `ret %v…` | return; in a loop unit, leave and write back the live-outs |
+| `ret %v` / `ret %v…` | return one value (§3.5); only a loop unit's `ret` lists its live-outs |
 | `try %v, ^ok(%x), ^err(%e)` | `expr?`, with the semantics of `Interpreter::propagate` (§8.3) |
 
 `fir.core` ops:
@@ -276,11 +404,11 @@ Control flow, shared by every dialect:
 | `global.get @name` / `global.set @name` | a module-level binding |
 | `cell.new` / `cell.get` / `cell.set` | a captured local that is assigned (§8.4) |
 | `closure @unit [captures]` | `Expr::Fn`, a nested `FnDecl` |
-| `call %f(args)` / `call.native @name(args)` | a call through a value / to a native global not shadowed |
+| `call %f(args)` / `call.native @name(args)` | a call through a value / to `print`, `error` or `len` when not shadowed (any other native goes through `call`) |
 | `tuple.make` | `return a, b` |
 | `unpack %v, n` → n results | `const a, b = v` (`destructure`) |
 | `error.trace %e` | the `file:line` added to an error that `?` propagates |
-| `defer.push %f(args)` | `defer f(x)`: callee and arguments evaluated now (§8.5) |
+| `defer.push %f(args)` / `defer.push.method %recv, "name"(args)` | `defer f(x)` / `defer obj.m(x)`: callee (or receiver) and arguments evaluated now (§8.5) |
 
 ## 5. `fir.num` *(draft)*
 
@@ -316,24 +444,45 @@ operand types, or without a typed form, gives `Unsupported` with its name and po
 
 ## 7. Effect system *(draft)*
 
-Effects: `Read`, `Write`, `Alloc`, `MayFail`, `Sync`, `Io`, each on a resource: a value (a
-cell, a container), a global, the console, the scheduler, or `Unknown`.
+Effects: `Read`, `Write`, `Alloc`, `MayFail`, `Sync`, `Io`, each on a resource.
+
+**Resources and aliasing.** A resource is one of:
+
+| Resource | Identity is known when |
+| --- | --- |
+| `Cell(%c)` | `%c` is the result of a `cell.new` in this unit, or a capture parameter of type `cell`. Two such values are **different cells**: each captured variable has its own cell, and a `closure` lists each capture once (the verifier checks it) |
+| `Global(name)` | always: a module binding is named (the binding, not the value it holds) |
+| `Console` | always |
+| `Scheduler` | always (reserved: no op of the prototype uses it) |
+| `Unknown` | anything else that may alias: containers, values returned by calls, values read from globals |
+
+Every op of §4 and §5:
 
 | Op | Effects |
 | --- | --- |
-| constants, typed arithmetic that cannot fail, comparisons, `truthy` | pure |
-| `tuple.make`, `closure`, `unpack`, `error.trace` | `Alloc` (cannot fail) |
-| `add` … on `any` | `MayFail`, `Alloc` (string `+`) |
-| `i.add.ovf` … `i.pow` | `MayFail` |
-| `global.get` / `global.set` | `Read` / `Write` of that global |
-| `cell.get` / `cell.set` | `Read` / `Write` of that cell |
-| `call`, `call.direct`, `call.self` | `Read(Unknown)`, `Write(Unknown)`, `Io(Unknown)`, `MayFail` (no summaries in the prototype) |
-| `call.native @print` | `Io(Console)`, `MayFail` |
-| `defer.push` | none: registration is a construct (fir.md §5) |
+| `const.*`, `i.const` … `b.const` | pure |
+| `eq ne lt le gt ge`, `truthy`, `not` (core) | `MayFail` (a comparison of incompatible values) except `truthy`, which is pure |
+| `add sub mul div rem pow`, `neg`, `band` … `shr` (core) | `MayFail`, `Alloc` (string `+`) |
+| `i.add.ovf` `i.sub.ovf` `i.mul.ovf` `i.div` `i.rem` `i.pow` | `MayFail` |
+| `f.*`, `i.cmp.*`, `f.cmp.*`, `i.to_f`, `b.not` | pure |
+| `global.get @g` / `global.set @g` | `Read(Global g)` / `Write(Global g)` |
+| `cell.new` | `Alloc` (cannot fail) |
+| `cell.get %c` / `cell.set %c` | `Read(Cell c)` / `Write(Cell c)` |
+| `closure`, `tuple.make` | `Alloc` (cannot fail) |
+| `unpack` | pure: `destructure` neither fails nor changes its operand (it copies references) |
+| `error.trace` | `Alloc`: it builds a **new** error value with the longer trace; the original is unchanged (as `propagate` does) |
+| `call`, `call.direct`, `call.self` | `Read(Unknown)`, `Write(Unknown)`, `Io(Unknown)`, `MayFail` — no summaries in the prototype |
+| `call.native @print` | `Io(Console)`; returns `nil` |
+| `call.native @error` | `Alloc`, `MayFail` (a wrong argument stops the program, as natives do) |
+| `call.native @len` | `Read(Unknown)`, `MayFail` (a value without a length) |
+| `br`, `cond_br`, `ret` | control only |
+| `try` | control only: it inspects its operand and branches; the effects of propagation are those of the ops in `^err` (`error.trace`, `tuple.make`) |
+| `defer.push`, `defer.push.method` | none: registration is a construct (fir.md §5); evaluating the callee and arguments is done by the ops before it |
 
-Conflicts: a `Write` with a `Read` or `Write` of a resource that may be the same (equal, or
-either `Unknown`); two `Io` on the same or an unknown resource; two `Sync`; `MayFail` with
-every non-pure effect.
+**Conflicts:** two effects conflict when one is a `Write` and the other a `Read` or `Write` of
+resources that may be the same (equal, or either `Unknown`); or both are `Io` on the same or an
+unknown resource; or both are `Sync`. `MayFail` conflicts with every effect that is not pure:
+an error must happen after the effects before it and before the ones after it.
 
 ## 8. Lowering *(draft)*
 
@@ -364,17 +513,30 @@ and holds this function.
 **8.3 `?`.** `try` sends an `error`, or a tuple ending in an `error`, to `^err` with that
 error; a 2-tuple ending in `nil` to `^ok` with its first value; a longer tuple ending in `nil`
 to `^ok` with a tuple of the others; anything else to `^ok` as it is. `^err` does
-`error.trace` and returns what `propagated_return` builds.
+`error.trace` and returns what `propagated_return` builds; with no return annotation (they are
+outside the prototype) that is the tuple `(nil, error)`: `tuple.make` of `const.nil` and the
+traced error, then `ret`.
 
 **8.4 Closures.** A captured local only read after capture is passed by value; one assigned
 after capture lives in a cell (`cell.new` / `cell.get` / `cell.set`, in both units). The inner
 unit receives its captures after its parameters; `closure @inner [%c…]` lists them in order —
 the VM's upvalue model, as FIR.
 
-**8.5 `defer`.** `defer.push` records what runs (callee and arguments evaluated now). A unit
-with deferred actions runs them at every exit — each `ret`, the `^err` path of a `try`, and a
-run-time error — last first; the first error wins. `fir.num` rejects such a unit, as the JIT
-and the VM leave `defer` to the tree-walker today.
+**8.5 `defer`.** The rules of `exec_defer` and `exec_deferring`, written out:
+
+| Moment | Rule |
+| --- | --- |
+| registration | `defer f(x)`: the callee, then the arguments left to right, are evaluated by ordinary ops; `defer.push` takes their values. `defer obj.m(x)`: the receiver and the method's **name** are taken (`defer.push.method`); the method is looked up when the action runs |
+| a failed registration | if evaluating the callee, the receiver or an argument fails, that error leaves the function as any run-time error, and **the action is not registered** (`defer.push` is never reached) |
+| when actions run | at every exit of the unit: each `ret`, the `^err` path of a `try`, and a run-time error raised by any op |
+| order | last registered, first run; **every** registered action runs, even after one of them fails |
+| the result | if the body ended with an error — a run-time error or a `?` propagation — that outcome stands, and errors of the actions are not reported; if the body ended normally, the **first action that fails** (in running order) makes the function end with that error, and later failures are not reported; the values the actions return are discarded |
+| the line | the current line after the actions is the line where the body ended |
+
+`fir.core` records registrations (`defer.push`) and the unit's `defers` flag; the exit rules
+above are part of the semantics of every exit of such a unit, and the reference evaluator
+implements them. `fir.num` rejects a unit with `defers`, as the JIT and the VM leave `defer`
+to the tree-walker today.
 
 ## 9. Verifier *(draft)*
 
