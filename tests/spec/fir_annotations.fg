@@ -1,0 +1,76 @@
+// type annotations in compiled code: a declaration, a parameter, a result
+fn scaled(x: int, k: float): float {
+    let half: float = x          // an int under a float annotation is that float
+    let n: int = x * 2
+    let ok: bool = n > 10
+    if ok { return half * k + n }
+    return half / 2
+}
+// (a loop that assigns an element is not compiled: the functions it calls are
+// compiled on their own)
+let marks = [0]
+let s = 0.0
+for i in 0..400 {
+    marks[0] = i
+    s = s + scaled(i, 1.5)
+}
+print(s)
+
+// sized integers are ranges: checked where the value is bound
+fn clamp8(x: int): int8 {
+    let low: int8 = x % 100
+    let b: uint8 = x % 256
+    let wide: int32 = x * 1000
+    return low + b % 20 - wide % 7
+}
+let t = 0
+for i in 0..500 {
+    marks[0] = i
+    t = t + clamp8(i)
+}
+print(t, marks[0])
+
+// in a loop: declarations of every kind, an optional and a union that a number satisfies
+fn loop_decls(n) {
+    let a = 0
+    let b = 0.0
+    for i in 0..n {
+        let x: int16 = i * 3 - 500
+        let y: float = i
+        let z: float64 = i * 0.5
+        let w: int? = i % 9
+        let u: int | str = i % 4
+        let q: uint32 = i * i
+        a = a + x + w + u + q % 11
+        b = b + y + z
+    }
+    print("loop_decls", a, b)
+}
+loop_decls(600)
+
+// out of the range of the declared type: the interpreter's error at its line,
+// with what the iteration had done
+fn narrow(n) {
+    let out = []
+    let last = 0
+    defer { print("narrow", out.len(), last) }
+    for i in 0..n {
+        out.push(i)
+        let v: int8 = i * 2 - 60
+        last = v
+    }
+}
+fg fn() { narrow(500) }()
+Fogu.sleep(20ms)
+
+// a parameter out of the range of its type
+fn takes8(x: uint8): int { return x + 1 }
+fn params(n) {
+    let r = 0
+    defer { print("params", r) }
+    for i in 0..n {
+        marks[0] = i
+        r = r + takes8(i * 2)
+    }
+}
+params(500)

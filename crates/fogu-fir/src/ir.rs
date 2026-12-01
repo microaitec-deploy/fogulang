@@ -160,6 +160,8 @@ opcodes!(Core {
     Template = "template",
     // `target[index] = value`
     IndexSet = "index.set",
+    // a value under a type annotation (`side`): itself, the float an int becomes, or an error
+    Annot = "annot",
     // a list literal: a new list of its items
     ListMake = "list.make",
     // a map literal: a new map; the operands are key, value, key, value …
@@ -220,6 +222,17 @@ opcodes!(Num {
     IAbs = "i.abs",
     IMin = "i.min",
     IMax = "i.max",
+    // a sized integer annotation (`side`): the int is in its range, or the unit fails
+    IRange = "i.range",
+    // `int8(x)` … `uint64(x)`, by the name of the type: the low bits, sign- or
+    // zero-extended (Go's conversion); `uint64` of a negative int fails
+    IConv = "i.conv",
+    // a float as an int, toward zero, without an error (out of range: the nearest int)
+    FToISat = "f.to_i.sat",
+    // a float rounded to a 32-bit float
+    FF32 = "f.f32",
+    // a native with a typed entry (`side`): called directly, an effect
+    CallTyped = "call.typed",
     // a float function of `math`, by name: one float, two floats
     FCall1 = "f.call1",
     FCall2 = "f.call2",
@@ -341,6 +354,7 @@ impl Kind {
                 Core::ConstInt | Core::ConstFloat | Core::ConstBool | Core::ConstNil | Core::ConstStr => Imm,
                 Core::Neg | Core::Not | Core::BitNot | Core::Truthy | Core::IsNil | Core::CellNew | Core::CellGet | Core::ErrorTrace => Fixed(1),
                 Core::GlobalGet => Name,
+                Core::Annot => NameValue,
                 Core::GlobalSet => NameValue,
                 Core::Closure => Wide(Lead::Unit),
                 Core::Call | Core::DeferPush => Wide(Lead::Value),
@@ -351,10 +365,10 @@ impl Kind {
             },
             Kind::Num(o) => match o {
                 Num::IConst | Num::FConst | Num::BConst | Num::SConst => Imm,
-                Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot | Num::INot | Num::FSqrt | Num::FAbs | Num::FFloor | Num::FCeil | Num::FTrunc | Num::FRound | Num::FToI | Num::BToI | Num::IAbs | Num::ListLen | Num::SFromI | Num::SFromF | Num::SFromB | Num::SLen | Num::MapLen => Fixed(1),
+                Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot | Num::INot | Num::FSqrt | Num::FAbs | Num::FFloor | Num::FCeil | Num::FTrunc | Num::FRound | Num::FToI | Num::BToI | Num::IAbs | Num::FToISat | Num::FF32 | Num::ListLen | Num::SFromI | Num::SFromF | Num::SFromB | Num::SLen | Num::MapLen => Fixed(1),
                 Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV | Num::VList | Num::VMap | Num::FRandom => Wide(Lead::None),
-                Num::FCall1 => NameValue,
-                Num::FCall2 => Wide(Lead::Name),
+                Num::FCall1 | Num::IRange | Num::IConv => NameValue,
+                Num::FCall2 | Num::CallTyped => Wide(Lead::Name),
                 Num::CallSelf => Wide(Lead::None),
                 Num::CallNative => Wide(Lead::Name),
                 _ => Fixed(2),
@@ -495,9 +509,21 @@ pub struct Unit {
     pub defers: bool,
     /// what the requester knows of each parameter's range (a fact of a `fir.num` unit; empty: nothing)
     pub param_ranges: Vec<Option<(i64, i64)>>,
+    /// what some names of the unit stand for beyond their text (an annotation, a typed native)
+    pub side: Vec<(u32, Side)>,
     /// the frame states (§16.5), by op: where the state of an op that may stop starts in `state_vals`
     pub states: Vec<State>,
     pub state_vals: Vec<ValueId>,
+}
+
+/// What a name of the unit stands for, when an op needs more than its text.
+#[derive(Clone, Debug)]
+pub enum Side {
+    /// a type annotation: the type, where it stands (0 a declaration, 1 a
+    /// parameter, 2 the result of a function) and the name the error gives
+    Annot { ty: fogu_core::runtime::ast::TypeExpr, site: u8, name: String },
+    /// a native with a typed entry, called directly (`runtime::value::TypedNative`)
+    Typed { entry: usize, params: Vec<Ty>, ret: Ty, fallible: bool },
 }
 
 /// The frame state of one op: the value, at that op, of each variable the
@@ -515,6 +541,11 @@ impl Unit {
     /// state? Otherwise, if it leaves, the iteration restarts.
     pub fn stops(&self, op: OpId) -> bool {
         self.states.binary_search_by_key(&op, |s| s.op).is_ok()
+    }
+
+    /// What the name stands for (`side`).
+    pub fn side_of(&self, name: u32) -> Option<&Side> {
+        self.side.iter().find(|(n, _)| *n == name).map(|(_, s)| s)
     }
 
     /// The frame state of an op that stops (empty too when the loop carries no variable).
@@ -798,6 +829,7 @@ pub struct Draft {
     pub names: Vec<Box<str>>,
     pub defers: bool,
     pub param_ranges: Vec<Option<(i64, i64)>>,
+    pub side: Vec<(u32, Side)>,
     /// ops and blocks of the unit this draft was made from
     pub src_ops: usize,
     pub src_blocks: usize,
@@ -833,6 +865,7 @@ impl Draft {
             names: Vec::new(),
             defers: false,
             param_ranges: Vec::new(),
+            side: Vec::new(),
             src_ops: 0,
             src_blocks: 0,
         }
@@ -880,6 +913,7 @@ impl Draft {
         d.names = u.names.clone();
         d.defers = u.defers;
         d.param_ranges = u.param_ranges.clone();
+        d.side = u.side.clone();
         d.src_ops = u.ops.len();
         d.src_blocks = u.blocks.len();
         d.values = u.values.iter().map(|v| DValue { ty: v.ty, origin: v.origin }).collect();
@@ -972,6 +1006,7 @@ impl Draft {
             names: std::mem::take(&mut self.names),
             defers: self.defers,
             param_ranges: std::mem::take(&mut self.param_ranges),
+            side: std::mem::take(&mut self.side),
             states: Vec::new(),
             state_vals: Vec::new(),
         };

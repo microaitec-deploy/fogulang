@@ -2103,6 +2103,74 @@ fn annotation_check(ty: &TypeExpr, t: Ty) -> Ann {
     }
 }
 
+/// Where an annotation stands: a declaration, a parameter, the result of a
+/// function (with the name each message gives).
+#[doc(hidden)]
+pub enum AnnSite<'a> {
+    Let(&'a str),
+    Param(&'a str),
+    Return(&'a str),
+}
+
+/// What an annotation asks of a number of a known type, as this JIT decides it.
+#[doc(hidden)]
+pub enum AnnOut {
+    /// nothing: the value always satisfies it
+    Ok,
+    /// the int becomes the float the annotation asks for (a declaration only)
+    IntAsFloat,
+    /// never, or not decidable here: the interpreter runs it and reports
+    No,
+    /// a sized integer: satisfied when the int is in `lo..=hi`; else this message
+    Range { lo: i64, hi: i64, message: String },
+}
+
+/// [`annotation_check`] and the rules around it (an int under a float
+/// annotation, the text of each error), for a compiler outside this module
+/// (`crates/fogu-fir`). `value`: 1 int, 2 float, 3 bool.
+#[doc(hidden)]
+pub fn annotation_for(ty: &TypeExpr, value: u8, site: &AnnSite) -> AnnOut {
+    let mut t = match value {
+        1 => Ty::Int,
+        2 => Ty::Float,
+        3 => Ty::Bool,
+        _ => return AnnOut::No,
+    };
+    let mut as_float = false;
+    if t == Ty::Int {
+        match (site, super::interpreter::float_annotation(ty)) {
+            // an int under a float annotation is that float (`interpreter::as_annotated`)
+            (AnnSite::Let(_), Some(false)) => {
+                t = Ty::Float;
+                as_float = true;
+            }
+            // (float32, a parameter, a result: this specialization is left to the interpreter)
+            (_, Some(_)) => return AnnOut::No,
+            _ => {}
+        }
+    }
+    match annotation_check(ty, t) {
+        Ann::Ok if as_float => AnnOut::IntAsFloat,
+        Ann::Ok => AnnOut::Ok,
+        Ann::No => AnnOut::No,
+        Ann::Range(lo, hi, n, k) => {
+            let got = ops::out_of_range(&n, k);
+            let message = match site {
+                AnnSite::Let(name) => format!("type mismatch: variable '{}' is declared as {}, got {}", name, ty, got),
+                AnnSite::Param(name) => format!("type mismatch: parameter '{}' expects {}, got {}", name, ty, got),
+                AnnSite::Return(name) => format!("type mismatch: function '{}' must return {}, got {}", name, ty, got),
+            };
+            AnnOut::Range { lo, hi, message }
+        }
+    }
+}
+
+/// The function compiled code calls after a fallible typed native (`typed_check`).
+#[doc(hidden)]
+pub fn typed_check_addr() -> usize {
+    typed_check as *const () as usize
+}
+
 /// Does the block always end with `return` (on every path)?
 fn always_returns(stmts: &[Stmt]) -> bool {
     stmts.iter().any(stmt_always_returns)

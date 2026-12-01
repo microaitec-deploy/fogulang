@@ -154,7 +154,6 @@ fn outside_the_subset_is_unsupported() {
     for (src, what) in [
         ("struct P { x: int }\n", "struct"),
         ("fn f() { return 1 }\nfg f()\n", "fg"),
-        ("fn f(a: int) { return a }\n", "type annotations"),
         ("return 1\n", "'return' outside a function"),
     ] {
         let program = fogu_fir::parse(src).unwrap();
@@ -741,4 +740,43 @@ fn a_native_is_known_by_a_fact() {
     // what may fail stops with the loop's variables; what cannot has no state
     assert!(u.stops(op_at(&u, Kind::Num(Num::FToI))) && u.stops(op_at(&u, Kind::Num(Num::IAbs))));
     assert!(!u.stops(op_at(&u, Kind::Num(Num::FSqrt))) && !u.stops(op_at(&u, Kind::Num(Num::FCall1))));
+}
+
+/// An annotation is an op of the unit; what it asks of a number is decided as
+/// the runtime's JIT decides it: nothing, a float, a range to check.
+#[test]
+fn an_annotation_is_an_op() {
+    let src = "let k = 0\nlet s = 0.0\nwhile k < 9 {\n    let a: int = k\n    let f: float = k\n    let b: int8 = k * 3\n    s = s + f\n    k = k + a + b\n}\n";
+    let g = runtime_while(src, &["k", "s"]);
+    verify::group(&g).unwrap();
+    let text = print::group(&g);
+    assert!(text.contains("annot @a: int,") && text.contains("annot @b: int8,"), "{}", text);
+    assert_eq!(g.units[0].side.len(), 3);
+    let g = passes::optimize(&g, true).unwrap();
+    let facts = Facts { params: vec![Ty::Int, Ty::Float], self_stable: false, ranges: vec![None; 2], elems: vec![None; 2], packed: Vec::new(), natives: Vec::new() };
+    let u = num::specialize(&g, 0, &facts, true).unwrap();
+    let text = print::group(&Group { units: vec![u.clone()] });
+    // `int` of an int: nothing; `float` of an int: a conversion; `int8`: a range, which may stop
+    assert!(!text.contains("annot"), "{}", text);
+    assert!(text.contains("i.to_f") && text.contains("i.range @b: int8,"), "{}", text);
+    assert!(u.stops(op_at(&u, Kind::Num(Num::IRange))));
+}
+
+/// Sized conversions and typed natives are natives known by a fact, too.
+#[test]
+fn sized_conversions_and_typed_natives() {
+    use fogu_fir::num::Known;
+    let src = "let k = 0\nlet s = 0.0\nwhile k < 9 {\n    k = k + uint8(k) + int8(s) + int64(k) + uint64(k)\n    s = s + float32(s) + clock()\n}\n";
+    let g = passes::optimize(&runtime_while(src, &["k", "s"]), true).unwrap();
+    let mut natives: Vec<(String, Known)> = ["uint8", "int8", "int64", "uint64", "float32"].iter().map(|n| (n.to_string(), Known::Sized(n))).collect();
+    natives.push(("clock".to_string(), Known::Typed { key: "clock".to_string(), entry: 0x1000, params: Vec::new(), ret: Ty::Float, fallible: false }));
+    let facts = Facts { params: vec![Ty::Int, Ty::Float], self_stable: false, ranges: vec![None; 2], elems: vec![None; 2], packed: Vec::new(), natives };
+    let u = num::specialize(&g, 0, &facts, true).unwrap();
+    let text = print::group(&Group { units: vec![u.clone()] });
+    for want in ["i.conv @uint8,", "f.to_i.sat", "i.conv @int8,", "i.conv @uint64,", "f.f32", "call.typed @clock()"] {
+        assert!(text.contains(want), "no {} in:\n{}", want, text);
+    }
+    // `int64` of an int is the int: no op
+    assert!(!text.contains("@int64"), "{}", text);
+    assert!(matches!(u.side_of(u.names.iter().position(|n| &**n == "clock").unwrap() as u32), Some(Side::Typed { entry: 0x1000, .. })));
 }

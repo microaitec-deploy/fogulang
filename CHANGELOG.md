@@ -31,7 +31,8 @@ be incompatible changes (spec §75).
   Sized lists (`list<int>`, `list<u8>` …) too: read and walked in their compact storage, a push the kind may
   refuse checked. The spec suite now holds **parity** as a test (`tests/fir_parity.txt`): what the JIT still
   compiles from the AST when FIR is asked first, per program, may only shrink.
-  Bit operators, `match`, `??`, the functions of `math` and `int` / `float` go through FIR.
+  Bit operators, `match`, `??`, the functions of `math`, `int` / `float`, sized conversions (`int8(x)` …), type
+  annotations and natives with a typed entry (`time`, FFI) go through FIR.
 - The spec suite runs every program a fourth time, with `FOGU_FIR=1`.
 
 ### Fixed

@@ -116,6 +116,8 @@ struct Fx<'a, 'm> {
     /// inside a loop's condition or step: no frame state (the line the
     /// interpreter would report there is not known when the unit is made)
     no_state: u32,
+    /// the declared type of the function's result
+    ret_ty: Option<fogu_core::runtime::ast::TypeExpr>,
 }
 
 fn unsupported<T>(what: impl Into<String>, line: u32) -> Result<T, Unsupported> {
@@ -398,7 +400,7 @@ impl<'m> Lowerer<'m> {
 impl<'a, 'm> Fx<'a, 'm> {
     fn new(lw: &'a mut Lowerer<'m>, mut d: Draft) -> Self {
         let entry = d.block();
-        Fx { lw, d, vars: Vec::new(), scopes: Vec::new(), cur: Some(entry), line: 0, cells: HashSet::new(), loops: Vec::new(), main: false, no_return: false, nested: 0, consts: Vec::new(), outer_carried: None, for_elem: None, frames: false, frame_vars: None, no_state: 0 }
+        Fx { lw, d, vars: Vec::new(), scopes: Vec::new(), cur: Some(entry), line: 0, cells: HashSet::new(), loops: Vec::new(), main: false, no_return: false, nested: 0, consts: Vec::new(), outer_carried: None, for_elem: None, frames: false, frame_vars: None, no_state: 0, ret_ty: None }
     }
 
     // ---------- emitting ----------
@@ -444,6 +446,21 @@ impl<'a, 'm> Fx<'a, 'm> {
 
     fn br(&mut self, block: usize, args: Vec<ValueId>) {
         self.terminate(Kind::Cf(Cf::Br), NONE, Vec::new(), vec![DSucc { block, args }]);
+    }
+
+    /// The value under a type annotation: an op named by the annotation, whose
+    /// type, place and name are kept beside the unit's names (`Unit::side`).
+    fn annot(&mut self, v: ValueId, ty: &fogu_core::runtime::ast::TypeExpr, site: u8, name: &str) -> ValueId {
+        let label = match site {
+            0 => format!("{}: {}", name, ty),
+            1 => format!("parameter {}: {}", name, ty),
+            _ => format!("result of {}: {}", name, ty),
+        };
+        let n = self.d.name(&label);
+        if !self.d.side.iter().any(|(i, _)| *i == n) {
+            self.d.side.push((n, Side::Annot { ty: ty.clone(), site, name: name.to_string() }));
+        }
+        self.emit(Kind::Core(Core::Annot), n, v, Vec::new(), &[Ty::Any])
     }
 
     fn nil(&mut self) -> ValueId {
@@ -645,10 +662,10 @@ impl<'a, 'm> Fx<'a, 'm> {
         }
         match s {
             Stmt::Let { name, init, ty, .. } => {
-                if ty.is_some() {
-                    return unsupported("type annotations", self.line);
+                let mut v = self.expr(init)?;
+                if let Some(ty) = ty {
+                    v = self.annot(v, ty, 0, name);
                 }
-                let v = self.expr(init)?;
                 self.declare(name, v);
             }
             Stmt::LetList { names, init, .. } => {
@@ -714,10 +731,14 @@ impl<'a, 'm> Fx<'a, 'm> {
                 if self.no_return {
                     return unsupported("'return' outside a function", self.line);
                 }
-                let v = match e {
+                let mut v = match e {
                     None => self.nil(),
                     Some(e) => self.expr(e)?,
                 };
+                if let Some(ty) = self.ret_ty.clone() {
+                    let name = self.d.name.clone();
+                    v = self.annot(v, &ty, 2, &name);
+                }
                 self.terminate(Kind::Cf(Cf::Ret), NONE, vec![v], Vec::new());
             }
             Stmt::FnDecl { name, params, body } => {
@@ -734,7 +755,14 @@ impl<'a, 'm> Fx<'a, 'm> {
                 r?;
             }
             Stmt::Defer(call) => self.defer(call)?,
-            Stmt::CheckType { .. } | Stmt::ReturnType(_) => return unsupported("type annotations", self.line),
+            // a parameter under its annotation: the name is that value from here on
+            Stmt::CheckType { name, ty } => {
+                let v = self.read(name);
+                let a = self.annot(v, ty, 1, name);
+                self.assign(name, a);
+            }
+            // (each `return` of the function goes under it)
+            Stmt::ReturnType(ty) => self.ret_ty = Some(ty.clone()),
             Stmt::Struct(_) => return unsupported("struct", self.line),
             Stmt::Interface(_) => return unsupported("interface", self.line),
             Stmt::Import { .. } | Stmt::Export(_) => return unsupported("import / export", self.line),

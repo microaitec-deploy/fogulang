@@ -1,0 +1,4 @@
+variable 'v' is declared as int8, got int out of range (int8 is -128..127)
+fir_annotations.fg:59
+parameter 'x' expects uint8, got int out of range (uint8 is 0..255)
+fir_annotations.fg:73

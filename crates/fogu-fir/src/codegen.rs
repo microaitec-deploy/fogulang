@@ -571,11 +571,17 @@ impl Gen<'_> {
             let x = if *t == Ty::Bool { self.b.ins().uextend(types::I64, ps[1 + k]) } else { ps[1 + k] };
             self.b.ins().store(MemFlagsData::trusted(), x, slots, 8 * index[k] as i32);
         }
+        let mut line = ps[0];
         if let Some(c) = code {
             let c = self.b.ins().iconst(types::I64, c);
             self.b.ins().store(MemFlagsData::trusted(), c, ctx, 0);
+        } else {
+            // what stored the error may have recorded its own line (a native that ran
+            // Fogu code): it stands, as in the runtime's JIT
+            let theirs = self.b.ins().load(types::I64, MemFlagsData::trusted(), ctx, self.line_off);
+            line = self.b.ins().select(theirs, theirs, line);
         }
-        self.b.ins().store(MemFlagsData::trusted(), ps[0], ctx, self.line_off);
+        self.b.ins().store(MemFlagsData::trusted(), line, ctx, self.line_off);
         let zero = self.b.ins().iconst(types::I64, 0);
         self.b.ins().return_(&[zero]);
         self.b.switch_to_block(cur);
@@ -861,6 +867,14 @@ impl Gen<'_> {
         }
     }
 
+    /// `lo <= v <= hi`, or the op fails with `code` (`Gen::range_guard` of the runtime's JIT).
+    fn range_guard(&mut self, v: ir::Value, lo: i64, hi: i64, code: i64, line: u32, op: OpId) {
+        let d = if lo == 0 { v } else { self.b.ins().iadd_imm_s(v, lo.wrapping_neg()) };
+        let span = self.b.ins().iconst(types::I64, hi.wrapping_sub(lo));
+        let out = self.b.ins().icmp(IntCC::UnsignedGreaterThan, d, span);
+        self.trap(out, code, line, op);
+    }
+
     /// A call of a function of the runtime by its address (a float function of `math`).
     fn call_addr(&mut self, addr: usize, nargs: usize, args: &[ir::Value]) -> ir::Value {
         let mut sig = self.module.make_signature();
@@ -1084,6 +1098,80 @@ impl Gen<'_> {
                     Num::ListPushB => {
                         let w = self.b.ins().uextend(types::I64, y.unwrap());
                         self.helper("fogu_list_push_bool", &[x.unwrap(), w])
+                    }
+                    // a sized integer annotation: one unsigned comparison, as the runtime's JIT writes it
+                    Num::IRange => {
+                        use fogu_core::runtime::jit::{annotation_for, AnnOut, AnnSite};
+                        let Some(Side::Annot { ty, site, name }) = u.side_of(op.a) else { return Err("i.range without its annotation".into()) };
+                        let site = match site {
+                            0 => AnnSite::Let(name),
+                            1 => AnnSite::Param(name),
+                            _ => AnnSite::Return(name),
+                        };
+                        let AnnOut::Range { lo, hi, message } = annotation_for(ty, 1, &site) else { return Err("i.range of an annotation that is not a range".into()) };
+                        let v = self.v(op.b);
+                        self.range_guard(v, lo, hi, ops::custom_code(&message), line, oi);
+                        None
+                    }
+                    // Go's conversion: the low bits, sign- or zero-extended
+                    Num::IConv => {
+                        use fogu_core::runtime::ops::Sized;
+                        let name = u.name_of(op.a);
+                        let Some(kind) = Sized::from_name(name) else { return Err(format!("no sized integer '{}'", name)) };
+                        let n = self.v(op.b);
+                        let narrow = |g: &mut Self, ty: ir::Type, signed: bool| {
+                            let r = g.b.ins().ireduce(ty, n);
+                            if signed { g.b.ins().sextend(types::I64, r) } else { g.b.ins().uextend(types::I64, r) }
+                        };
+                        Some(match kind {
+                            Sized::I8 => narrow(&mut self, types::I8, true),
+                            Sized::I16 => narrow(&mut self, types::I16, true),
+                            Sized::I32 => narrow(&mut self, types::I32, true),
+                            Sized::U8 => narrow(&mut self, types::I8, false),
+                            Sized::U16 => narrow(&mut self, types::I16, false),
+                            Sized::U32 => narrow(&mut self, types::I32, false),
+                            Sized::U64 => {
+                                let code = ops::custom_code(&ops::err_negative(name));
+                                self.range_guard(n, 0, i64::MAX, code, line, oi);
+                                n
+                            }
+                            _ => n,
+                        })
+                    }
+                    Num::FToISat => Some(self.b.ins().fcvt_to_sint_sat(types::I64, x.unwrap())),
+                    Num::FF32 => {
+                        let s = self.b.ins().fdemote(types::F32, x.unwrap());
+                        Some(self.b.ins().fpromote(types::F64, s))
+                    }
+                    // a native with a typed entry, called directly; its error, if it may leave one
+                    Num::CallTyped => {
+                        let w = u.wide(op).to_vec();
+                        let Some(Side::Typed { entry, params, ret, fallible }) = u.side_of(w[0]) else { return Err("call.typed without its entry".into()) };
+                        let mut sig = self.module.make_signature();
+                        let mut args = Vec::new();
+                        for (p, a) in params.iter().zip(&w[1..]) {
+                            sig.params.push(AbiParam::new(clif(*p)));
+                            args.push(self.v(*a));
+                        }
+                        sig.returns.push(AbiParam::new(clif(*ret)));
+                        let sr = self.b.import_signature(sig);
+                        let f = self.b.ins().iconst(types::I64, *entry as i64);
+                        let inst = self.b.ins().call_indirect(sr, f, &args);
+                        let r = self.b.inst_results(inst)[0];
+                        if *fallible {
+                            let mut csig = self.module.make_signature();
+                            csig.params.push(AbiParam::new(types::I64));
+                            let csr = self.b.import_signature(csig);
+                            let cf = self.b.ins().iconst(types::I64, fogu_core::runtime::jit::typed_check_addr() as i64);
+                            let ctx = self.ctx_ptr.unwrap();
+                            self.b.ins().call_indirect(csr, cf, &[ctx]);
+                            if self.rt.is_some() {
+                                self.check_helper(line, oi);
+                            } else {
+                                self.check_callee(line);
+                            }
+                        }
+                        Some(r)
                     }
                     Num::FSqrt => Some(self.b.ins().sqrt(x.unwrap())),
                     Num::FAbs => Some(self.b.ins().fabs(x.unwrap())),

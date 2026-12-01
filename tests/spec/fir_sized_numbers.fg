@@ -1,0 +1,61 @@
+// sized conversions in compiled code: `int8(x)` … `uint64(x)`, `float32(x)`,
+// with Go's rules — the low bits, sign- or zero-extended
+fn wraps(n) {
+    let a = 0
+    let b = 0
+    let c = 0
+    for i in 0..n {
+        let v = i * 7919 - 300000
+        a = a + int8(v) + uint8(v) + byte(v) + i8(v) + u8(v)
+        b = b + int16(v) + uint16(v) + int32(v * 100003) + uint32(v) % 1000 + rune(v) % 13
+        c = c + int64(v) + uint64(i) + uint(i) + i64(v) % 3
+    }
+    print("wraps", a, b, c)
+}
+wraps(800)
+
+// from floats (toward zero, no error) and bools; to floats
+fn mixed(n) {
+    let a = 0
+    let f = 0.0
+    for i in 0..n {
+        let x = i * 0.37 - 40.5
+        a = a + int8(x) + uint16(x * 1000.0) + int32(i % 2 == 0) + uint8(x > 0.0)
+        f = f + float32(x) + float64(i) + float32(i) + f32(0.1) + f64(x)
+    }
+    print("mixed", a, f)
+}
+mixed(700)
+
+// a 32-bit hash, the way such code is written
+fn hash(n) {
+    let h = 2166136261
+    for i in 0..n {
+        h = uint32((h ^ uint8(i)) * 16777619)
+    }
+    return h
+}
+print(hash(1000), hash(5000))
+
+// what a conversion gives is in the range of its type: an index, a divisor
+fn ranges(n) {
+    let xs = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let s = 0
+    for i in 0..n {
+        s = s + xs[uint8(i) % 16] + i / (uint8(i) + 1)
+    }
+    return s
+}
+print(ranges(2000))
+
+// a negative int has no uint64: the interpreter's error, after the pushes
+fn negative(n) {
+    let out = []
+    let t = 0
+    defer { print("negative", out.len(), t) }
+    for i in 0..n {
+        out.push(i)
+        t = t + uint64(50 - i) % 7
+    }
+}
+negative(200)

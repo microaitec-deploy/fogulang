@@ -43,7 +43,7 @@ fn nres_of(kind: Kind) -> Option<u8> {
         Kind::Core(Core::Unpack) => return None,
         Kind::Core(Core::RangeBounds) => 2,
         Kind::Core(Core::GlobalSet | Core::CellSet | Core::DeferPush | Core::DeferPushMethod | Core::IndexSet) => 0,
-        Kind::Num(Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::ListPushChkI | Num::ListPushChkF | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV) => 0,
+        Kind::Num(Num::IRange | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::ListPushChkI | Num::ListPushChkF | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV) => 0,
         _ => 1,
     })
 }
@@ -63,7 +63,8 @@ fn operand_tys(kind: Kind) -> Option<&'static [Ty]> {
             Num::FAdd | Num::FSub | Num::FMul | Num::FDiv | Num::FRem | Num::FPow => &[Float, Float],
             Num::FCmpEq | Num::FCmpNe | Num::FCmpLt | Num::FCmpLe | Num::FCmpGt | Num::FCmpGe => &[Float, Float],
             Num::BCmpEq | Num::BCmpNe => &[Bool, Bool],
-            Num::INegOvf | Num::IToF | Num::IAbs => &[Int],
+            Num::INegOvf | Num::IToF | Num::IAbs | Num::IRange | Num::IConv => &[Int],
+            Num::FToISat | Num::FF32 => &[Float],
             Num::FSqrt | Num::FAbs | Num::FFloor | Num::FCeil | Num::FTrunc | Num::FRound | Num::FToI | Num::FCall1 => &[Float],
             Num::FCall2 => &[Float, Float],
             Num::BToI => &[Bool],

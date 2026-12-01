@@ -1,0 +1,58 @@
+// natives with a typed entry are called directly by compiled code: the clock,
+// the bit functions of `math`, C functions through `fogu:ffi`
+import time from "fogu:time"
+import math from "fogu:math"
+import ffi from "fogu:ffi"
+
+// the clock: read in a loop, never going backwards; an effect of the iteration
+fn clock(n) {
+    let back = 0
+    let last = time.monotonic()
+    let ticks = []
+    for i in 0..n {
+        let now = time.monotonic()
+        if now < last { back = back + 1 }
+        last = now
+        ticks.push(i)
+    }
+    let ms = time.now()
+    let later = 0
+    for i in 0..n {
+        if time.now() >= ms { later = later + 1 }
+    }
+    print("clock", back, ticks.len(), later)
+}
+clock(500)
+
+// the bit functions, with ints
+fn bits(n) {
+    let a = 0
+    for i in 0..n {
+        a = a + math.band(i, 255) + math.bor(i, 1) + math.bxor(i, 85) + math.shl(i, 3) + math.shr(i * 1000, 4) + math.ushr(-i - 1, 60)
+    }
+    return a
+}
+print(bits(2000))
+
+// C functions: ints, floats, an int given where a float is asked
+const libc = ffi.open("c")?
+const libm = ffi.open("m")?
+const abs = libc.func("abs", ["i32"], "i32")?
+const labs = libc.func("labs", ["i64"], "i64")?
+const pow = libm.func("pow", ["f64", "f64"], "f64")?
+const floor = libm.func("floor", ["f64"], "f64")?
+fn c_calls(n) {
+    let s = 0
+    let f = 0.0
+    let out = []
+    for i in 0..n {
+        s = s + abs(0 - i) + labs(i - 5000)
+        f = f + pow(2, i % 8) + pow(1.5, 2.0) + floor(i * 0.75)
+        out.push(s % 10)
+    }
+    print("c_calls", s, f, out.len())
+}
+c_calls(1500)
+
+// (an error raised by code a native runs — a callback — stops the loop at the
+// callback's line: `ffi_direct.fg`)

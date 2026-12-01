@@ -386,6 +386,7 @@ impl<'g> Machine<'g> {
                             }
                             vals[res[0] as usize] = Some(EV::V(map));
                         }
+                        Core::Annot => return harness("type annotations are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)"),
                         Core::Index | Core::CallMethod | Core::Elem | Core::IndexSet => return harness("lists are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)"),
                         _ => {
                             let a = plain(&get(vals, op.a))?;
@@ -442,7 +443,7 @@ impl<'g> Machine<'g> {
                                 EV::V(Value::Int(n)) => EV::V(Value::Float(n as f64)),
                                 _ => return harness("i.to_f of something that is not an int"),
                             },
-                            Num::FSqrt | Num::FAbs | Num::FFloor | Num::FCeil | Num::FTrunc | Num::FRound | Num::FToI | Num::BToI | Num::IAbs | Num::IMin | Num::IMax | Num::FCall1 | Num::FCall2 | Num::FRandom => {
+                            Num::IRange | Num::IConv | Num::FToISat | Num::FF32 | Num::CallTyped | Num::FSqrt | Num::FAbs | Num::FFloor | Num::FCeil | Num::FTrunc | Num::FRound | Num::FToI | Num::BToI | Num::IAbs | Num::IMin | Num::IMax | Num::FCall1 | Num::FCall2 | Num::FRandom => {
                                 return harness("natives resolved by the runtime are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)");
                             }
                             Num::IAnd => bin(vals, B::BitAnd)?,

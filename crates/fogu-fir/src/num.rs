@@ -91,6 +91,32 @@ pub enum Known {
     /// the built-in `int` and `float`
     ToInt,
     ToFloat,
+    /// a sized conversion (`int8` … `uint64`, `float32`, `float64` and their
+    /// short names), by its name
+    Sized(&'static str),
+    /// a native with a typed entry (`runtime::value::TypedNative`): the name
+    /// it is called by, and the entry
+    Typed { key: String, entry: usize, params: Vec<Ty>, ret: Ty, fallible: bool },
+}
+
+/// What an annotation of the unit asks of a value of this type, as the
+/// runtime's JIT decides it (`jit::annotation_for`); `None`: not a number or a
+/// bool — the interpreter's.
+fn annot_out(u: &Unit, name: u32, value: L) -> Option<fogu_core::runtime::jit::AnnOut> {
+    use fogu_core::runtime::jit::{annotation_for, AnnSite};
+    let Some(Side::Annot { ty, site, name }) = u.side_of(name) else { return None };
+    let code = match value {
+        L::Int => 1,
+        L::Float => 2,
+        L::Bool => 3,
+        _ => return None,
+    };
+    let site = match site {
+        0 => AnnSite::Let(name),
+        1 => AnnSite::Param(name),
+        _ => AnnSite::Return(name),
+    };
+    Some(annotation_for(ty, code, &site))
 }
 
 /// The native a call calls and its arguments, when the callee is a name read
@@ -126,7 +152,11 @@ fn known_ty(k: &Known, a: &[L]) -> L {
         return L::Bot;
     }
     let nums = a.iter().all(|x| x.num());
+    let sized = |n: &str| fogu_core::runtime::ops::Sized::from_name(n);
     match (k, a) {
+        (Known::Sized(n), [_]) if sized(n).is_some_and(|s| s.is_float()) && nums => L::Float,
+        (Known::Sized(n), [L::Int | L::Float | L::Bool]) if sized(n).is_some_and(|s| !s.is_float()) => L::Int,
+        (Known::Typed { params, ret, .. }, _) if params.len() == a.len() && params.iter().zip(a).all(|(p, x)| matches!((p, x), (Ty::Int, L::Int) | (Ty::Float, L::Float | L::Int) | (Ty::Bool, L::Bool))) => L::of(*ret),
         (Known::ToInt, [L::Int | L::Float | L::Bool]) => L::Int,
         (Known::ToFloat, [_]) if nums => L::Float,
         (Known::Math("abs"), [x]) if nums => *x,
@@ -277,6 +307,13 @@ impl Infer<'_> {
                                 x if x.num() || x == L::Bot => x,
                                 _ => L::Top,
                             }],
+                            Core::Annot => vec![match (l(op.b), annot_out(u, op.a, l(op.b))) {
+                                (L::Bot, _) => L::Bot,
+                                (x, Some(fogu_core::runtime::jit::AnnOut::Ok)) => x,
+                                (_, Some(fogu_core::runtime::jit::AnnOut::IntAsFloat)) => L::Float,
+                                (_, Some(fogu_core::runtime::jit::AnnOut::Range { .. })) => L::Int,
+                                _ => L::Top,
+                            }],
                             // (a value whose type is known here is a number, a bool, a text, a slot: not nil)
                             Core::IsNil => vec![match l(op.a) {
                                 L::Bot => L::Bot,
@@ -386,12 +423,18 @@ impl Infer<'_> {
 /// May an op of this kind fail for good (an overflow, a division by zero)?
 /// Such an op leaves a loop at the op, with its frame state if it has one (§16.5).
 pub fn may_stop(kind: Kind) -> bool {
-    matches!(kind, Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr | Num::IAbs | Num::FToI) | Kind::Core(Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg | Core::Shl | Core::Shr | Core::Call | Core::CallMethod) | Kind::Cf(Cf::NoMatch))
+    matches!(kind, Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr | Num::IAbs | Num::FToI | Num::IRange | Num::IConv | Num::CallTyped) | Kind::Core(Core::Annot | Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg | Core::Shl | Core::Shr | Core::Call | Core::CallMethod) | Kind::Cf(Cf::NoMatch))
 }
 
 /// Is this native, of an argument of this type, the argument itself?
 fn same_value(k: &Known, a: L) -> bool {
-    matches!((k, a), (Known::ToInt, L::Int) | (Known::ToFloat, L::Float) | (Known::Math("floor" | "ceil" | "trunc" | "round"), L::Int))
+    use fogu_core::runtime::ops::Sized;
+    match (k, a) {
+        (Known::ToInt, L::Int) | (Known::ToFloat, L::Float) | (Known::Math("floor" | "ceil" | "trunc" | "round"), L::Int) => true,
+        (Known::Sized(n), L::Int) => Sized::from_name(n) == Some(Sized::I64),
+        (Known::Sized(n), L::Float) => Sized::from_name(n) == Some(Sized::F64),
+        _ => false,
+    }
 }
 
 enum Plan {
@@ -454,6 +497,7 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
     let mut d = Draft::new(&u.name, u.kind, Dialect::Num, &u.file);
     d.n_params = u.n_params;
     d.names = u.names.clone();
+    d.side = u.side.clone();
     d.live_in = u.live_in.clone();
     d.live_out = u.live_out.clone();
     d.param_ranges = facts.ranges.clone();
@@ -504,6 +548,10 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                 plan[res[1] as usize] = Plan::Alias(op.b);
             }
             Kind::Core(Core::CallNative) if u.name_of(u.wide(op)[0]) == "print" => plan[res[0] as usize] = Plan::New(d.value(Ty::Nil, Origin::Result)),
+            // an annotation the value satisfies, or is checked against: the value itself
+            Kind::Core(Core::Annot) if matches!(annot_out(u, op.a, lat[op.b as usize]), Some(fogu_core::runtime::jit::AnnOut::Ok | fogu_core::runtime::jit::AnnOut::Range { .. })) => {
+                plan[res[0] as usize] = Plan::Alias(op.b);
+            }
             // a native that gives back what it was given: an int rounded, `int` of an int
             Kind::Core(Core::Call | Core::CallMethod) if known_call(u, facts, op).is_some_and(|(k, args)| args.len() == 1 && same_value(&k, lat[args[0] as usize])) => {
                 plan[res[0] as usize] = Plan::Alias(known_call(u, facts, op).unwrap().1[0]);
@@ -765,6 +813,13 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                             return Err(no(&format!("'{}', read from the environment, is not a function FIR knows", u.name_of(op.a)), line));
                         }
                     }
+                    Core::Annot => match annot_out(u, op.a, l(op.b)) {
+                        Some(fogu_core::runtime::jit::AnnOut::Ok) => {}
+                        Some(fogu_core::runtime::jit::AnnOut::IntAsFloat) => out(&mut d, Num::IToF, resolve(op.b, line)?, NONE, Vec::new(), vec![new_res(0)?]),
+                        // (the names of the unit are those of the new one: the same index)
+                        Some(fogu_core::runtime::jit::AnnOut::Range { .. }) => out(&mut d, Num::IRange, op.a, resolve(op.b, line)?, Vec::new(), Vec::new()),
+                        _ => return Err(no("a value that does not match its annotation here (the interpreter decides)", line)),
+                    },
                     Core::Call | Core::CallMethod if known_call(u, facts, op).is_some() => {
                         let (k, args) = known_call(u, facts, op).unwrap();
                         let tys: Vec<L> = args.iter().map(|v| l(*v)).collect();
@@ -780,6 +835,44 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                         match (&k, args) {
                             // (what gives back its argument has no op: `plan` made it that value)
                             _ if args.len() == 1 && same_value(&k, tys[0]) => {}
+                            (Known::Sized(name), [x]) => {
+                                use fogu_core::runtime::ops::Sized;
+                                let kind = Sized::from_name(name).unwrap();
+                                let r = new_res(0)?;
+                                if kind == Sized::F32 {
+                                    let a = as_float(&mut d, *x)?;
+                                    out(&mut d, Num::FF32, a, NONE, Vec::new(), vec![r]);
+                                } else if kind.is_float() {
+                                    // (a float as a float64 is itself: `plan` made it that value)
+                                    out(&mut d, Num::IToF, resolve(*x, line)?, NONE, Vec::new(), vec![r]);
+                                } else {
+                                    // the int to convert: the value, a bool as 0 or 1, a float toward zero
+                                    let whole = kind == Sized::I64;
+                                    let src = match tys[0] {
+                                        L::Int => resolve(*x, line)?,
+                                        other => {
+                                            let t = if whole { r } else { d.value(Ty::Int, Origin::Result) };
+                                            out(&mut d, if other == L::Bool { Num::BToI } else { Num::FToISat }, resolve(*x, line)?, NONE, Vec::new(), vec![t]);
+                                            t
+                                        }
+                                    };
+                                    if !whole {
+                                        let n = d.name(name);
+                                        out(&mut d, Num::IConv, n, src, Vec::new(), vec![r]);
+                                    }
+                                }
+                            }
+                            (Known::Typed { key, entry, params, ret, fallible }, _) => {
+                                let n = d.name(key);
+                                if !d.side.iter().any(|(i, _)| *i == n) {
+                                    d.side.push((n, Side::Typed { entry: *entry, params: params.clone(), ret: *ret, fallible: *fallible }));
+                                }
+                                let mut wide = vec![n];
+                                for (p, x) in params.iter().zip(args) {
+                                    wide.push(if *p == Ty::Float { as_float(&mut d, *x)? } else { resolve(*x, line)? });
+                                }
+                                out(&mut d, Num::CallTyped, NONE, NONE, wide, vec![new_res(0)?]);
+                            }
                             (Known::ToInt, [x]) => out(&mut d, if tys[0] == L::Bool { Num::BToI } else { Num::FToI }, resolve(*x, line)?, NONE, Vec::new(), vec![new_res(0)?]),
                             (Known::ToFloat, [x]) => out(&mut d, Num::IToF, resolve(*x, line)?, NONE, Vec::new(), vec![new_res(0)?]),
                             (Known::Math("abs"), [x]) => out(&mut d, if tys[0] == L::Int { Num::IAbs } else { Num::FAbs }, resolve(*x, line)?, NONE, Vec::new(), vec![new_res(0)?]),

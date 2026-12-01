@@ -62,11 +62,26 @@ fn natives_of(u: &crate::ir::Unit, env: &Rc<RefCell<fogu_core::runtime::environm
         if let Some(n) = math_name(nf.func as usize) {
             return Some(num::Known::Math(n));
         }
+        if let Some(t) = nf.typed {
+            use fogu_core::runtime::value::Num as N;
+            let ty = |n: &N| match n {
+                N::Int => Ty::Int,
+                N::Float => Ty::Float,
+                N::Bool => Ty::Bool,
+            };
+            return Some(num::Known::Typed { key: String::new(), entry: t.entry, params: t.params.iter().map(ty).collect(), ret: ty(&t.ret), fallible: t.fallible });
+        }
         match (via_module, nf.name.as_str(), nf.arity, nf.variadic) {
             (false, "int", 1, false) => Some(num::Known::ToInt),
             (false, "float", 1, false) => Some(num::Known::ToFloat),
+            (false, n, 1, false) => fogu_core::runtime::ops::SIZED_NAMES.iter().find(|s| **s == n).map(|s| num::Known::Sized(s)),
             _ => None,
         }
+    };
+    // (a typed native is named, in the unit, by the name it is called by)
+    let keyed = |k: num::Known, key: &str| match k {
+        num::Known::Typed { entry, params, ret, fallible, .. } => num::Known::Typed { key: key.to_string(), entry, params, ret, fallible },
+        other => other,
     };
     let mut out: Vec<(String, num::Known)> = Vec::new();
     for op in &u.ops {
@@ -92,13 +107,14 @@ fn natives_of(u: &crate::ir::Unit, env: &Rc<RefCell<fogu_core::runtime::environm
                         continue;
                     }
                     if let Some(k) = m.exports.borrow().get(field).and_then(|v| native(v, true)) {
+                        let k = keyed(k, &key);
                         out.push((key, k));
                     }
                 }
             }
             v => {
                 if let (Some(k), false) = (native(v, false), out.iter().any(|(k, _)| k == name)) {
-                    out.push((name.to_string(), k));
+                    out.push((name.to_string(), keyed(k, name)));
                 }
             }
         }
@@ -134,6 +150,9 @@ pub fn may_leave(kind: crate::ir::Kind) -> bool {
                 | Num::IShr
                 | Num::IAbs
                 | Num::FToI
+                | Num::IRange
+                | Num::IConv
+                | Num::CallTyped
                 | Num::ListGetI
                 | Num::ListGetF
                 | Num::ListGetB
@@ -157,7 +176,7 @@ pub fn may_leave(kind: crate::ir::Kind) -> bool {
 /// Something an iteration does that redoing it would do again.
 fn visible(kind: crate::ir::Kind) -> bool {
     use crate::ir::{Kind, Num};
-    matches!(kind, Kind::Num(Num::CallNative | Num::FRandom | Num::ListPushChkI | Num::ListPushChkF | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV))
+    matches!(kind, Kind::Num(Num::CallNative | Num::CallTyped | Num::FRandom | Num::ListPushChkI | Num::ListPushChkF | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV))
 }
 
 /// Can an op that restarts the iteration run after a visible effect of the

@@ -988,7 +988,7 @@ The prototype is `crates/fogu-fir` on the branch `fir-prototype`: 11 source file
 | `defer`: order, values taken at the `defer`, every exit, `?`, an action that fails, two that fail, a body that fails, an argument that fails (not registered), a `defer` inside an action, a method | as the interpreter |
 | closures by value and by cell, a cell shared by two closures, closures in closures; every row of `?`; `break` / `continue` / nested loops | as the interpreter |
 | golden FIR of `fib` (core, num), the `loop.fg` and `mandel.fg` loops (num), a closure, `?`, `defer`, a folded function | pinned in `tests/fir/golden/` |
-| structs, `fg`, annotations, a top-level `return` | `Unsupported`, with the line |
+| structs, `fg`, a top-level `return` | `Unsupported`, with the line |
 
 `cargo test --release` at the root (the language's own suite) passes unchanged.
 
@@ -1550,7 +1550,48 @@ result to the last bit of the float; rounding of halves; `min` and `abs` as inde
 float too large and a NaN as an int, and the smallest int in `abs`, each reported at its
 line with what the iteration had done.
 
-Still to do in this stage: the typed natives (`time`, FFI), type annotations, sized numbers.
+**Sized conversions** (`int8(x)` … `uint64(x)`, `byte`, `rune`, `float32`, `float64` and
+their short names) are natives known by a fact like `int` and `float`.
+
+| Conversion | `fir.num` | Fails |
+| --- | --- | --- |
+| to a sized integer, of an int | `i.conv @int8, %x`: the low bits, sign- or zero-extended (Go's rule) | `uint64` (`uint`) of a negative int |
+| the same of a float, of a bool | `f.to_i.sat` (toward zero, no error) or `b.to_i`, then `i.conv` | as above |
+| `int64` of an int, `float64` of a float | nothing: the value itself | no |
+| `float32` | `f.f32`: the float rounded to 32 bits | no |
+| `float64` of an int | `i.to_f` | no |
+
+`i.conv` gives the range of its type (an index or a divisor made of `uint8(i)` needs no
+check). `fir_sized_numbers.fg`: every conversion of ints, floats and bools; a 32-bit hash;
+conversions as indexes and divisors; a negative int as `uint64`, after pushes.
+
+**Type annotations** (`let x: int8 = …`, `fn f(x: int): float`).
+
+| | |
+| --- | --- |
+| `fir.core` | `annot @label, %v`: the value under the annotation. What the label stands for — the type, whether it is a declaration, a parameter or a result, the name an error gives — is kept beside the unit's names (`Unit::side`). A `return` of a function with a declared result goes through one |
+| what it asks of a number | decided as the JIT decides it (`jit::annotation_for`, which wraps the JIT's own `annotation_check`): **nothing** (`int` of an int, `float` of a float, a union or an optional a number satisfies) — the value itself; **a float** (an int declared `float`) — `i.to_f`; **a range** (a sized integer) — `i.range @label, %v`, one unsigned comparison, which stops with the interpreter's message (`type mismatch: variable 'v' is declared as int8, got int out of range (int8 is -128..127)`); **not decidable here** (an int for a `float` parameter or result, `float32`, a type that is not a number) — the unit is not taken |
+| the reference evaluator | does not run `annot` (it has no access to the interpreter's check): annotations are tested inside `fogu` |
+| `fir_annotations.fg` | declarations, parameters and results of functions FIR compiles on their own; declarations of every kind in a loop, an optional and a union; a value out of the range of its declared type after pushes; a parameter out of the range of its type |
+
+An engines' difference found while writing that program, older than FIR and not touched: a
+result out of the range of its declared type is reported by the interpreter at the **line
+of the call**, by the JIT and the bytecode VM at the **line of the `return`**. The program
+does not include that case; which line is right is a decision of the language.
+
+**Natives with a typed entry** (`runtime::value::TypedNative`: `time.monotonic`,
+`time.now`, the bit functions of `math`, C functions through `fogu:ffi`) are known by a
+fact that carries the entry: `call.typed @name(args)`, with the entry, its types and
+whether it may fail kept in `Unit::side`. Compiled code calls the entry directly, as the
+JIT does; an int is converted where the entry takes a float. It is a visible effect of the
+iteration (a clock moves, a C function does what it does); an entry that may fail is
+followed by the runtime's check, and its error — with the line of the Fogu code a callback
+ran, when there is one — stops the unit. `fir_typed_natives.fg`: the clock in loops, the
+bit functions, C functions of ints and floats; `ffi_direct.fg` (the JIT's own program)
+covers errno and an error raised inside a callback.
+
+With this, stage 3 is done: what is left to the old JIT is calls between functions
+(stage 4) and runs with a deadline (stage 5) — see `tests/fir_parity.txt`.
 
 ### 16.11 The stages of the migration
 
@@ -1562,7 +1603,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | functions of numbers | lowering, facts, code, the hook | done (§16.1) |
 | 1. loops | `while`, `for a..b` over number slots | done (§16.3) |
 | 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5); texts and maps: done (§16.6); list and map literals as values: done (§16.7); sized lists: done (§16.8). Not needed for parity: `xs[i] = v` and lists of texts read by index (the JIT compiles neither) | done |
-| 3. more of the language | bit operators, `match`, `??`, `math` and `int` / `float`: done (§16.10). To do: the typed natives, annotations, sized numbers | in progress |
+| 3. more of the language | bit operators, `match`, `??`, `math`, `int` / `float`, sized conversions, annotations, typed natives (§16.10) | done |
 | 4. calls | between different compiled functions; mutual recursion | to do |
 | 5. deadlines | the checks of a run with a time limit (`fogu:vm`) | to do |
 | 6. consolidation | FIR the default; the AST front of `jit.rs` removed; everything validated again | to do |

@@ -86,6 +86,8 @@ fn result(u: &Unit, op: &Op, a: Option<Range>, b: Option<Range>) -> Option<Range
             }
         }
         Num::BToI => Some((0, 1)),
+        // a sized integer: the range of its type
+        Num::IConv => fogu_core::runtime::ops::Sized::from_name(u.name_of(op.a)).and_then(|k| k.range()),
         Num::IAbs => a.and_then(|(l, h)| fits(0, (l as i128).abs().max((h as i128).abs()))),
         Num::IMin => {
             let ((al, ah), (bl, bh)) = (a?, b?);
