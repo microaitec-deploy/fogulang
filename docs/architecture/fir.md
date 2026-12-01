@@ -15,7 +15,8 @@ Three conditions hold through every step:
    regression.
 
 The scope of this note is fixed. What remains open (the exact op set, the encoding, the
-text grammar) belongs to the technical specification of the prototype, not here.
+text grammar) belongs to the technical specification of the prototype:
+[fir-prototype.md](fir-prototype.md).
 
 Before it enters, FIR needs what the engineering principles ask of an architectural
 change ([engineering-principles.md](engineering-principles.md)): this note, measurements
