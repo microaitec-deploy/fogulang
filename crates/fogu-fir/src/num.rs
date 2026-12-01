@@ -212,6 +212,12 @@ impl Infer<'_> {
     }
 }
 
+/// May an op of this kind fail for good (an overflow, a division by zero)?
+/// Such an op leaves a loop at the op, with its frame state if it has one (§16.5).
+pub fn may_stop(kind: Kind) -> bool {
+    matches!(kind, Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow) | Kind::Core(Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg))
+}
+
 enum Plan {
     /// the value in the new unit
     New(ValueId),
@@ -307,12 +313,20 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
             let line = u.lines[oi as usize];
             let res: Vec<ValueId> = u.results(op).collect();
             let l = |v: ValueId| lat[v as usize];
+            // the frame state of the op, for the forms of it that may still stop
+            let mut state = Vec::new();
+            for v in u.state_of(oi) {
+                state.push(resolve(*v, line)?);
+            }
             let out = |d: &mut Draft, kind: Num, a: u32, b: u32, wide: Vec<u32>, res: Vec<ValueId>| {
                 let mut o = DOp::new(Kind::Num(kind), line);
                 o.a = a;
                 o.b = b;
                 o.wide = wide;
                 o.res = res;
+                if may_stop(Kind::Num(kind)) {
+                    o.state = state.clone();
+                }
                 d.blocks[bi].ops.push(o);
             };
             // an operand as a float: itself, or converted

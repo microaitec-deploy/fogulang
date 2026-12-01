@@ -57,7 +57,9 @@ pub fn unit(g: &Group, u: &Unit, out: &mut String) {
         }
         for oi in b.first..b.end {
             let op = &u.ops[oi as usize];
-            let _ = writeln!(out, "  {}  @{}", op_text(g, u, op), u.lines[oi as usize]);
+            let line = u.lines[oi as usize];
+            let line = if line == LINE_OUTER { "outer".to_string() } else { line.to_string() };
+            let _ = writeln!(out, "  {}{}  @{}", op_text(g, u, op), state_text(u, oi), line);
         }
     }
 }
@@ -133,4 +135,14 @@ pub fn op_text(g: &Group, u: &Unit, op: &Op) -> String {
         }
     }
     s
+}
+
+/// The frame state of an op, as printed after it: ` state [%1, %2]`.
+pub fn state_text(u: &Unit, op: OpId) -> String {
+    let st = u.state_of(op);
+    if st.is_empty() {
+        String::new()
+    } else {
+        format!(" state [{}]", vals(st))
+    }
 }

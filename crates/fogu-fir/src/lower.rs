@@ -108,6 +108,14 @@ struct Fx<'a, 'm> {
     outer_carried: Option<Vec<String>>,
     /// the snapshot whose elements the next `for` walks (`for x in list`)
     for_elem: Option<ValueId>,
+    /// the unit states what its loop's variables are at each op that may fail
+    /// for good (a frame state, §16.5): a loop the runtime hands over
+    frames: bool,
+    /// those variables, while the body of the unit's loop is lowered
+    frame_vars: Option<Vec<usize>>,
+    /// inside a loop's condition or step: no frame state (the line the
+    /// interpreter would report there is not known when the unit is made)
+    no_state: u32,
 }
 
 fn unsupported<T>(what: impl Into<String>, line: u32) -> Result<T, Unsupported> {
@@ -194,8 +202,10 @@ pub fn lower_runtime_loop(kind: &RuntimeLoop, slots: &[String], consts: &[(Strin
     let mut d = Draft::new("loop", UnitKind::Loop, Dialect::Core, &ctx.file);
     let mut fx = Fx::new(&mut lw, std::mem::replace(&mut d, Draft::new("", UnitKind::Loop, Dialect::Core, "")));
     fx.no_return = true;
-    fx.line = 1;
+    // (until a statement of the body gives a line: the loop's own, which the runtime knows)
+    fx.line = LINE_OUTER;
     fx.consts = consts.to_vec();
+    fx.frames = true;
     for n in slots {
         let v = fx.d.value(Ty::Any, Origin::Param);
         fx.d.params.push(v);
@@ -388,7 +398,7 @@ impl<'m> Lowerer<'m> {
 impl<'a, 'm> Fx<'a, 'm> {
     fn new(lw: &'a mut Lowerer<'m>, mut d: Draft) -> Self {
         let entry = d.block();
-        Fx { lw, d, vars: Vec::new(), scopes: Vec::new(), cur: Some(entry), line: 0, cells: HashSet::new(), loops: Vec::new(), main: false, no_return: false, nested: 0, consts: Vec::new(), outer_carried: None, for_elem: None }
+        Fx { lw, d, vars: Vec::new(), scopes: Vec::new(), cur: Some(entry), line: 0, cells: HashSet::new(), loops: Vec::new(), main: false, no_return: false, nested: 0, consts: Vec::new(), outer_carried: None, for_elem: None, frames: false, frame_vars: None, no_state: 0 }
     }
 
     // ---------- emitting ----------
@@ -404,6 +414,12 @@ impl<'a, 'm> Fx<'a, 'm> {
         op.b = b;
         op.wide = wide;
         op.res = tys.iter().map(|t| self.d.value(*t, Origin::Result)).collect();
+        // an op that may fail for good, in the loop of the unit: the loop's variables as they are here
+        if self.no_state == 0 && matches!(kind, Kind::Core(Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg)) {
+            if let Some(vars) = &self.frame_vars {
+                op.state = self.values_of(vars);
+            }
+        }
         let first = op.res.first().copied().unwrap_or(NONE);
         self.push(op);
         first
@@ -749,8 +765,10 @@ impl<'a, 'm> Fx<'a, 'm> {
 
     fn while_loop(&mut self, cond: &Expr, body: &Stmt) -> Result<(), Unsupported> {
         let carried = self.carried(body, Some(cond));
-        if self.loops.is_empty() && self.outer_carried.is_none() {
+        let outermost = self.loops.is_empty() && self.outer_carried.is_none();
+        if outermost {
             self.outer_carried = Some(carried.iter().map(|i| self.vars[*i].name.clone()).collect());
+            self.frame_vars = self.frames.then(|| carried.clone());
         }
         let has_break = scan::has_break(body);
         let header = self.d.block();
@@ -761,7 +779,10 @@ impl<'a, 'm> Fx<'a, 'm> {
         for (i, a) in carried.iter().zip(&args) {
             self.vars[*i].kind = VarKind::Ssa(*a);
         }
-        let c = self.cond(cond)?;
+        self.no_state += 1;
+        let c = self.cond(cond);
+        self.no_state -= 1;
+        let c = c?;
         let (body_b, exit) = (self.d.block(), self.d.block());
         let exit_args: Vec<ValueId> = if has_break { carried.iter().map(|_| self.d.block_arg(exit, Ty::Any)).collect() } else { Vec::new() };
         let at_exit = self.snap();
@@ -775,6 +796,9 @@ impl<'a, 'm> Fx<'a, 'm> {
             self.br(header, back);
         }
         self.loops.pop();
+        if outermost {
+            self.frame_vars = None;
+        }
         self.restore(&at_exit);
         self.cur = Some(exit);
         for (i, a) in carried.iter().zip(&exit_args) {
@@ -799,8 +823,10 @@ impl<'a, 'm> Fx<'a, 'm> {
     /// `for var in lo..hi` with the bounds already values of the unit.
     fn for_values(&mut self, var: &str, lo: ValueId, hi: ValueId, body: &Stmt) -> Result<(), Unsupported> {
         let carried = self.carried(body, None);
-        if self.loops.is_empty() && self.outer_carried.is_none() {
+        let outermost = self.loops.is_empty() && self.outer_carried.is_none();
+        if outermost {
             self.outer_carried = Some(carried.iter().map(|i| self.vars[*i].name.clone()).collect());
+            self.frame_vars = self.frames.then(|| carried.clone());
         }
         let has_break = scan::has_break(body);
         let header = self.d.block();
@@ -844,10 +870,15 @@ impl<'a, 'm> Fx<'a, 'm> {
         self.cur = Some(latch);
         let k = self.d.konst(Const::Int(1));
         let one = self.emit(Kind::Core(Core::ConstInt), k, NONE, Vec::new(), &[Ty::Int]);
+        self.no_state += 1;
         let next = self.emit(Kind::Core(Core::Add), counter, one, Vec::new(), &[Ty::Int]);
+        self.no_state -= 1;
         let mut back = vec![next];
         back.extend(latch_args.iter().copied());
         self.br(header, back);
+        if outermost {
+            self.frame_vars = None;
+        }
 
         self.restore(&at_exit);
         self.cur = Some(exit);

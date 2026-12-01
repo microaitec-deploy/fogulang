@@ -1,0 +1,19 @@
+// an error at an op of a loop, after effects of the same iteration: the loop's
+// variables are what they were at that op, and no effect is done twice
+fn run(d0) {
+    let a = 0
+    let b = 0
+    let d = d0
+    let seen = []
+    defer { print("state", a, b, d, seen.len()) }
+    while a < 1000 {
+        a = a + 1
+        seen.push(a)
+        d = d - 1
+        b = b + 100 / d
+        d = d + 0
+    }
+    return b
+}
+print(run(5000))
+print(run(300))

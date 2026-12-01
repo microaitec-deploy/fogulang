@@ -1,0 +1,51 @@
+// the failing op in an inner loop, in a branch, and a negation that overflows;
+// a list walked while another is filled
+fn inner(limit) {
+    let total = 0
+    let rows = 0
+    let cells = 0
+    defer { print("inner", total, rows, cells) }
+    for r in 0..50 {
+        rows = rows + 1
+        let c = 0
+        while c < 50 {
+            cells = cells + 1
+            if c > 3 {
+                total = total + 1000 % (limit - cells)
+            }
+            c = c + 1
+        }
+    }
+    return total
+}
+fn walk(xs) {
+    let out = []
+    let sum = 0
+    let n = 0
+    defer { print("walk", sum, n, out.len()) }
+    for x in xs {
+        n = n + 1
+        out.push(x * 2)
+        sum = sum + 7 / x
+    }
+    return sum
+}
+fn negate(start) {
+    let v = start
+    let n = 0
+    defer { print("negate", v, n) }
+    while n < 100 {
+        n = n + 1
+        v = -v - 1
+        v = -v
+        if n > 40 { v = v - 9223372036854775800 }
+    }
+    return v
+}
+print(inner(100000))
+let xs = []
+for i in 0..300 { xs.push(150 - i) }
+fg fn() { walk(xs) }()
+fg fn() { inner(700) }()
+Fogu.sleep(50ms)
+print(negate(5))

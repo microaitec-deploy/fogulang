@@ -310,6 +310,11 @@ pub enum Shape {
 
 pub const UNPACK_LITERAL: u32 = 1 << 31;
 
+/// The line of an op that is on the line of the statement the unit was made
+/// from (a loop the runtime hands over, before the first statement of its
+/// body): the runtime knows that line, the unit does not.
+pub const LINE_OUTER: u32 = u32::MAX;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Const {
     Int(i64),
@@ -400,9 +405,34 @@ pub struct Unit {
     pub defers: bool,
     /// what the requester knows of each parameter's range (a fact of a `fir.num` unit; empty: nothing)
     pub param_ranges: Vec<Option<(i64, i64)>>,
+    /// the frame states (§16.5), by op: where the state of an op that may stop starts in `state_vals`
+    pub states: Vec<State>,
+    pub state_vals: Vec<ValueId>,
+}
+
+/// The frame state of one op: the value, at that op, of each variable the
+/// loop carries (in the order of `Unit::live_out`).
+#[derive(Clone, Copy, Debug)]
+pub struct State {
+    pub op: OpId,
+    /// start in `state_vals`
+    pub at: u32,
+    pub n: u32,
 }
 
 impl Unit {
+    /// The frame state of an op (empty: it has none — if it leaves, the iteration restarts).
+    pub fn state_of(&self, op: OpId) -> &[ValueId] {
+        match self.states.binary_search_by_key(&op, |s| s.op) {
+            Ok(i) => {
+                let s = &self.states[i];
+                &self.state_vals[s.at as usize..(s.at + s.n) as usize]
+            }
+            Err(_) => &[],
+        }
+    }
+
+
     /// The results of an op, in order (§3.4). The only way to reach them.
     #[cfg(not(feature = "results-table"))]
     pub fn results(&self, op: &Op) -> impl Iterator<Item = ValueId> + '_ {
@@ -464,6 +494,12 @@ impl Unit {
         for s in self.op_succs(op) {
             out.extend_from_slice(self.succ_values(s));
         }
+    }
+
+    /// Every value the op needs: what it uses, and its frame state.
+    pub fn all_uses(&self, op: OpId, out: &mut Vec<ValueId>) {
+        self.uses(&self.ops[op as usize], out);
+        out.extend_from_slice(self.state_of(op));
     }
 
     /// The blocks in reverse post-order: a block after the blocks that dominate it.
@@ -550,6 +586,8 @@ impl Unit {
             + self.succs.len() * size_of::<Succ>()
             + self.succ_args.len() * 4
             + self.results_tab.len() * 4
+            + self.states.len() * size_of::<State>()
+            + self.state_vals.len() * 4
             + self.blocks.len() * size_of::<Block>()
             + self.lines.len() * 4
             + self.params.len() * 4
@@ -584,6 +622,8 @@ pub struct DOp {
     pub wide: Vec<u32>,
     pub succs: Vec<DSucc>,
     pub res: Vec<ValueId>,
+    /// the frame state (§16.5): empty, or the value of each variable the loop carries
+    pub state: Vec<ValueId>,
     pub line: u32,
     /// the op of the unit this draft was made from (`NONE` for a new op)
     pub origin: u32,
@@ -591,10 +631,10 @@ pub struct DOp {
 
 impl DOp {
     pub fn new(kind: Kind, line: u32) -> Self {
-        DOp { kind, a: NONE, b: NONE, wide: Vec::new(), succs: Vec::new(), res: Vec::new(), line, origin: NONE }
+        DOp { kind, a: NONE, b: NONE, wide: Vec::new(), succs: Vec::new(), res: Vec::new(), state: Vec::new(), line, origin: NONE }
     }
 
-    /// Calls `f` on every value the op uses (operands, then successor arguments).
+    /// Calls `f` on every value the op uses (operands, successor arguments, then its frame state).
     pub fn for_each_use(&mut self, mut f: impl FnMut(&mut ValueId)) {
         match self.kind.shape() {
             Shape::Imm | Shape::Name | Shape::Br => {}
@@ -615,6 +655,9 @@ impl DOp {
             for v in &mut s.args {
                 f(v);
             }
+        }
+        for v in &mut self.state {
+            f(v);
         }
     }
 }
@@ -755,6 +798,7 @@ impl Draft {
                     }
                 }
                 o.succs = u.op_succs(op).iter().map(|s| DSucc { block: s.block as usize, args: u.succ_values(s).to_vec() }).collect();
+                o.state = u.state_of(oi).to_vec();
                 db.ops.push(o);
             }
             d.blocks.push(db);
@@ -824,6 +868,8 @@ impl Draft {
             names: std::mem::take(&mut self.names),
             defers: self.defers,
             param_ranges: std::mem::take(&mut self.param_ranges),
+            states: Vec::new(),
+            state_vals: Vec::new(),
         };
         let vmap = |v: ValueId| -> ValueId {
             let n = maps.values[v as usize];
@@ -863,6 +909,10 @@ impl Draft {
                         }
                     }
                     _ => {}
+                }
+                if !o.state.is_empty() {
+                    u.states.push(State { op: u.ops.len() as u32, at: u.state_vals.len() as u32, n: o.state.len() as u32 });
+                    u.state_vals.extend_from_slice(&o.state);
                 }
                 let res_ids: Vec<ValueId> = o.res.iter().map(|r| maps.values[*r as usize]).collect();
                 let res = if cfg!(feature = "results-table") {

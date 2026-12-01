@@ -381,3 +381,117 @@ fn record_sizes() {
     assert_eq!(std::mem::size_of::<Op>(), 16);
     assert_eq!(std::mem::size_of::<ValueInfo>(), 12);
 }
+
+// ---------- frame states (§16.5): what a loop hands over when an op stops ----------
+
+fn state_loop() -> Group {
+    use fogu_core::runtime::ast::Stmt;
+    let src = "let a = 0\nlet b = 0\nlet d = 9\nwhile a < 100 {\n    a = a + 1\n    b = b + 100 / d\n}\n";
+    let program = fogu_fir::parse(src).unwrap();
+    let ctx = ModuleContext::of("state.fg", &program);
+    let Some(Stmt::While { cond, body, .. }) = program.iter().find(|s| matches!(s, Stmt::While { .. })) else { panic!("no loop") };
+    let slots: Vec<String> = ["a", "b", "d"].iter().map(|s| s.to_string()).collect();
+    lower::lower_runtime_loop(&lower::RuntimeLoop::While { cond, body }, &slots, &[], &ctx).unwrap()
+}
+
+fn op_at(u: &Unit, kind: Kind) -> OpId {
+    u.ops.iter().position(|o| o.kind() == kind).unwrap() as OpId
+}
+
+#[test]
+fn frame_states_say_what_an_op_hands_over() {
+    let g = state_loop();
+    verify::group(&g).unwrap();
+    let u = &g.units[0];
+    // the variables the loop carries: `a` and `b` (`d` is only read)
+    assert_eq!(u.live_out.iter().map(|n| u.name_of(*n)).collect::<Vec<_>>(), ["a", "b"]);
+    // the three ops of the body that may fail have a state; the condition has none
+    assert_eq!(u.states.len(), 3);
+    assert!(u.state_of(op_at(u, Kind::Core(Core::Lt))).is_empty());
+    assert!(print::group(&g).contains(" state [%"));
+    // at the division `a` is already the new `a`, and `b` still the one the iteration began with
+    let header = u.args_of(1).to_vec();
+    let first_add = op_at(u, Kind::Core(Core::Add));
+    let new_a = u.result(&u.ops[first_add as usize], 0);
+    assert_eq!(u.state_of(first_add), &header[..]);
+    assert_eq!(u.state_of(op_at(u, Kind::Core(Core::Div))), &[new_a, header[1]]);
+
+    // the passes keep them, the conversion maps them, and an op proved not to fail loses its own
+    let g = passes::optimize(&g, true).unwrap();
+    let facts = Facts { params: vec![Ty::Int; 3], self_stable: false, ranges: vec![None; 3], elems: vec![None; 3] };
+    let n = num::specialize(&g, 0, &facts, true).unwrap();
+    assert!(n.state_of(op_at(&n, Kind::Num(Num::IAdd))).is_empty(), "`a + 1` cannot overflow under `a < 100`");
+    for kind in [Num::IDiv, Num::IAddOvf] {
+        let st = n.state_of(op_at(&n, Kind::Num(kind)));
+        assert_eq!(st.len(), 2);
+        assert!(st.iter().all(|v| n.values[*v as usize].ty == Ty::Int));
+    }
+}
+
+#[test]
+fn a_broken_frame_state_is_rejected() {
+    let g = state_loop();
+    let at = |d: &Draft, kind: Core| -> (usize, usize) {
+        for (bi, b) in d.blocks.iter().enumerate() {
+            if let Some(i) = b.ops.iter().position(|o| o.kind == Kind::Core(kind)) {
+                return (bi, i);
+            }
+        }
+        panic!("no such op")
+    };
+    assert_eq!(broken(&g, |_| {}), "accepted");
+    // a state on an op that cannot stop
+    assert_eq!(
+        broken(&g, |d| {
+            let (b, i) = at(d, Core::Div);
+            let st = d.blocks[b].ops[i].state.clone();
+            let (b, i) = at(d, Core::Lt);
+            d.blocks[b].ops[i].state = st;
+        }),
+        "state.op"
+    );
+    // a state that misses a variable
+    assert_eq!(
+        broken(&g, |d| {
+            let (b, i) = at(d, Core::Div);
+            d.blocks[b].ops[i].state.pop();
+        }),
+        "state.complete"
+    );
+    // a state that reads a value made after the op
+    assert_eq!(
+        broken(&g, |d| {
+            let (b, i) = at(d, Core::Div);
+            let later = d.blocks[b].ops[i + 1].res[0];
+            d.blocks[b].ops[i].state[1] = later;
+        }),
+        "ssa.dominance"
+    );
+    // fir.num: a value of another type for a variable
+    let g = passes::optimize(&g, true).unwrap();
+    let facts = Facts { params: vec![Ty::Int; 3], self_stable: false, ranges: vec![None; 3], elems: vec![None; 3] };
+    let n = Group { units: vec![num::specialize(&g, 0, &facts, true).unwrap()] };
+    let cond = n.units[0].result(&n.units[0].ops[op_at(&n.units[0], Kind::Num(Num::ICmpLt)) as usize], 0);
+    let edit = |d: &mut Draft, f: &dyn Fn(&mut DOp)| {
+        for b in &mut d.blocks {
+            for o in &mut b.ops {
+                if o.kind == Kind::Num(Num::IDiv) {
+                    f(o);
+                }
+            }
+        }
+    };
+    assert_eq!(broken(&n, |d| edit(d, &|o| o.state[0] = cond)), "state.types");
+
+    // a pass that forgets a state, and one that hands over a stale variable
+    let before = &n.units[0];
+    let mut d = Draft::from_unit(before);
+    edit(&mut d, &|o| o.state.clear());
+    let (after, maps) = d.finish();
+    assert_eq!(rule_of(passes::check_step(before, &after, &maps, Step::Dce)), "pass.state");
+    let stale = before.args_of(1)[0];
+    let mut d = Draft::from_unit(before);
+    edit(&mut d, &|o| o.state[0] = stale);
+    let (after, maps) = d.finish();
+    assert_eq!(rule_of(passes::check_step(before, &after, &maps, Step::Dce)), "pass.state");
+}

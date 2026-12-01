@@ -18,6 +18,9 @@ be incompatible changes (spec §75).
   Hot loops of numbers (`while`, `for a..b`) go through FIR too: an op that fails in one hands the iteration
   back to the interpreter, which reports the error. So do loops over lists of numbers (`xs.len()`, `xs[i]`,
   `xs.push(n)`, `for x in list`): the element type is assumed and checked at every read.
+  An op of a loop's body that fails for good (an overflow, a division by zero) now stops the loop at the op:
+  the unit states, per op, what the loop's variables are there (a *frame state*, checked by the verifier and by
+  the pass check), so a loop that prints or pushes before such an op is compiled too.
 - The spec suite runs every program a fourth time, with `FOGU_FIR=1`.
 
 ### Fixed

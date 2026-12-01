@@ -261,9 +261,12 @@ impl Native {
     }
 
     /// A loop for the runtime's JIT: one function `(ctx, slots*) -> i64` that
-    /// reads its parameters from the slots, writes the slots it assigns before
-    /// it returns 0, and returns 1 with the slots as they were when the current
-    /// iteration began (and `resume` set) when an op of that iteration fails.
+    /// reads its parameters from the slots and writes the slots it assigns
+    /// before it returns. It returns 0 when the loop ended, or when an op failed
+    /// for good: then the slots are the op's frame state and the context holds
+    /// the error and its line ("stop"). It returns 1, with the slots as they
+    /// were when the current iteration began and `resume` set, when a
+    /// speculation failed or an op without a frame state did ("restart").
     /// `out_index`: the slot of each live-out; `counter`: a `for` loop.
     pub fn compile_runtime_loop(&mut self, u: &Unit, out_index: &[u32], counter: bool, resume_off: i32, deopt_off: i32) -> Result<usize, String> {
         if u.dialect != Dialect::Num || u.kind != UnitKind::Loop {
@@ -277,11 +280,11 @@ impl Native {
         if u.args_of(header).len() != out_index.len() + usize::from(counter) {
             return Err("the header does not carry the loop's variables".into());
         }
-        // an op that may fail must be inside the loop: its exit reads the header's arguments
+        // an op that restarts must be inside the loop: its exit reads the header's arguments
         let dom = u.dominators();
         for (bi, b) in u.blocks.iter().enumerate() {
             for oi in b.first..b.end {
-                let fallible = crate::runtime::may_leave(u.ops[oi as usize].kind());
+                let fallible = crate::runtime::may_leave(u.ops[oi as usize].kind()) && u.state_of(oi).is_empty();
                 if fallible && !dom[bi][header as usize] {
                     return Err("an op that may fail outside the loop".into());
                 }
@@ -299,7 +302,7 @@ impl Native {
         let mut fbc = FunctionBuilderContext::new();
         {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-            let rt = RtLoop { out_index: out_index.to_vec(), counter, resume_off, deopt_off, header, slots: None, deopt: None };
+            let rt = RtLoop { out_index: out_index.to_vec(), counter, resume_off, deopt_off, header, slots: None, deopt: None, stop: [None; 2] };
             Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: id, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: Some(rt), ctx_ptr: None, out_ptr: None, ovf: None, fail: None, prop: None }.unit()?;
         }
         fogu_core::runtime::jit::order_branches(&mut ctx.func);
@@ -405,6 +408,8 @@ struct RtLoop {
     header: u32,
     slots: Option<ir::Value>,
     deopt: Option<ir::Block>,
+    /// the "stop" exits: the one that stores the overflow error, the one a helper stored its error for
+    stop: [Option<ir::Block>; 2],
 }
 
 struct Gen<'a> {
@@ -471,6 +476,8 @@ impl Gen<'_> {
     }
 
     fn line_arg(&mut self, line: u32) -> BlockArg {
+        // (0: no line recorded — the one the runtime is on stands)
+        let line = if line == LINE_OUTER { 0 } else { line };
         BlockArg::Value(self.b.ins().iconst(types::I64, line as i64))
     }
 
@@ -510,13 +517,65 @@ impl Gen<'_> {
         blk
     }
 
-    fn trap_overflow(&mut self, of: ir::Value, line: u32) {
-        if self.rt.is_some() {
+    /// A runtime loop stops at an op that failed for good: the loop's
+    /// variables as they are at the op (its frame state, the block's
+    /// parameters after the line) go to their slots, the error and its line to
+    /// the context, and the error is the result of the loop.
+    fn stop_block(&mut self, code: Option<i64>) -> ir::Block {
+        let which = usize::from(code.is_none());
+        if let Some(b) = self.rt.as_ref().and_then(|r| r.stop[which]) {
+            return b;
+        }
+        let cur = self.b.current_block().unwrap();
+        let blk = self.b.create_block();
+        self.b.set_cold_block(blk);
+        self.b.append_block_param(blk, types::I64);
+        for t in &self.u.results {
+            self.b.append_block_param(blk, clif(*t));
+        }
+        self.b.switch_to_block(blk);
+        let ps = self.b.block_params(blk).to_vec();
+        let ctx = self.ctx_ptr.unwrap();
+        let (slots, index) = {
+            let r = self.rt.as_ref().unwrap();
+            (r.slots.unwrap(), r.out_index.clone())
+        };
+        for (k, t) in self.u.results.iter().enumerate() {
+            let x = if *t == Ty::Bool { self.b.ins().uextend(types::I64, ps[1 + k]) } else { ps[1 + k] };
+            self.b.ins().store(MemFlagsData::trusted(), x, slots, 8 * index[k] as i32);
+        }
+        if let Some(c) = code {
+            let c = self.b.ins().iconst(types::I64, c);
+            self.b.ins().store(MemFlagsData::trusted(), c, ctx, 0);
+        }
+        self.b.ins().store(MemFlagsData::trusted(), ps[0], ctx, self.line_off);
+        let zero = self.b.ins().iconst(types::I64, 0);
+        self.b.ins().return_(&[zero]);
+        self.b.switch_to_block(cur);
+        self.rt.as_mut().unwrap().stop[which] = Some(blk);
+        blk
+    }
+
+    /// The exit of an op of a runtime loop that failed: "stop" with its frame
+    /// state if it has one, else "restart".
+    fn loop_exit(&mut self, failed: ir::Value, code: Option<i64>, line: u32, op: OpId) {
+        let state = self.u.state_of(op).to_vec();
+        let cont = self.b.create_block();
+        if state.is_empty() {
             let eb = self.deopt_block();
-            let cont = self.b.create_block();
-            self.b.ins().brif(of, eb, &[], cont, &[]);
-            self.b.switch_to_block(cont);
-            return;
+            self.b.ins().brif(failed, eb, &[], cont, &[]);
+        } else {
+            let eb = self.stop_block(code);
+            let mut args = vec![self.line_arg(line)];
+            args.extend(state.iter().map(|v| BlockArg::Value(self.v(*v))));
+            self.b.ins().brif(failed, eb, &args, cont, &[]);
+        }
+        self.b.switch_to_block(cont);
+    }
+
+    fn trap_overflow(&mut self, of: ir::Value, line: u32, op: OpId) {
+        if self.rt.is_some() {
+            return self.loop_exit(of, Some(ops::CODE_OVERFLOW), line, op);
         }
         let eb = match self.ovf {
             Some(b) => b,
@@ -533,14 +592,10 @@ impl Gen<'_> {
     }
 
     /// After a helper that may have stored an error.
-    fn check_helper(&mut self, line: u32) {
+    fn check_helper(&mut self, line: u32, op: OpId) {
         if self.rt.is_some() {
-            let eb = self.deopt_block();
             let e = self.b.ins().load(types::I64, MemFlagsData::trusted(), self.ctx_ptr.unwrap(), 0);
-            let cont = self.b.create_block();
-            self.b.ins().brif(e, eb, &[], cont, &[]);
-            self.b.switch_to_block(cont);
-            return;
+            return self.loop_exit(e, None, line, op);
         }
         let eb = match self.fail {
             Some(b) => b,
@@ -764,14 +819,14 @@ impl Gen<'_> {
                             Num::ISubOvf => self.b.ins().ssub_overflow(a, b),
                             _ => self.b.ins().smul_overflow(a, b),
                         };
-                        self.trap_overflow(of, line);
+                        self.trap_overflow(of, line, oi);
                         Some(r)
                     }
                     Num::INegOvf => {
                         let z = self.b.ins().iconst(types::I64, 0);
                         let a = x.unwrap();
                         let (r, of) = self.b.ins().ssub_overflow(z, a);
-                        self.trap_overflow(of, line);
+                        self.trap_overflow(of, line, oi);
                         Some(r)
                     }
                     Num::ListLen => self.helper("fogu_list_len", &[x.unwrap()]),
@@ -813,7 +868,7 @@ impl Gen<'_> {
                         };
                         let args = [self.ctx_ptr.unwrap(), x.unwrap(), y.unwrap()];
                         let r = self.helper(name, &args);
-                        self.check_helper(line);
+                        self.check_helper(line, oi);
                         r
                     }
                     Num::FAdd => Some(self.b.ins().fadd(x.unwrap(), y.unwrap())),

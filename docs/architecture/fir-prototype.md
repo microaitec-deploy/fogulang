@@ -728,6 +728,11 @@ has a name, used in `VerifyError` and in the negative tests (§12).
 | SSA | `ssa.dominance` | every use is dominated by its definition (a block argument is defined at the start of its block; a parameter everywhere) |
 | | `ssa.cross_block` | a value used in a block other than its own is defined in a block that dominates it; values reach merges and loop headers only through block arguments |
 | Closures | `closure.captures` | a `closure` lists each value at most once, and as many as the target unit's captures, of the matching types |
+| Frame states (§16.5) | `state.shape` | the table of frame states is ordered by op and stays inside the unit |
+| | `state.op` | only an op that may stop (an arithmetic op that can overflow or divide by zero) carries a state |
+| | `state.complete` | a state is in a loop unit and has one value per variable the loop carries |
+| | `state.types` | in `fir.num`, each value of a state has the type of its variable |
+| | (`ssa.dominance`, `ssa.cross_block`, `value.exists`) | the values of a state are uses of the op: defined before it, in a block that dominates it |
 
 ### 9.2 Pass check
 
@@ -740,6 +745,9 @@ check (debug builds and tests) uses them — never id equality — to follow ide
   the predecessor passed for that block argument;
 - **placement**: every surviving op is in the block that `map` gives for its original block;
 - **removals**: every op absent from the map is one the pass may remove (§9.3);
+- **frame states** (`pass.state`, §16.5): a surviving op of the same kind has the same state,
+  value by value through the maps; a state disappears only together with the op's ability
+  to stop (a fold to a constant, an overflow check removed with a proof), and none appears;
 - and the pass-specific checks of §9.3.
 
 ### 9.3 Passes of the prototype and their contracts
@@ -1177,8 +1185,9 @@ same key as its own loops.
 | --- | --- |
 | the unit | the loop lowered with the slots as parameters (`lower_runtime_loop`); the variables its header carries are its results, in that order |
 | a binding the loop reads that is not a slot | a number that cannot change (not mutable, in a stable environment) becomes a constant of the unit; anything else (a function, a list) makes FIR decline the loop |
-| an op that fails in the loop (an overflow, a division by zero) | **the loop does not report it.** It writes the slots as they were when the current iteration began — the arguments of the loop's header — sets the iteration to resume at and returns 1: the JIT's deoptimization. The interpreter redoes the iteration and reports the error itself, with its own state and line |
-| why that is sound | the iteration has done nothing visible before the failing op: a loop that prints and has an op that may fail is declined. An op that may fail outside the loop's header (before it starts) is declined too |
+| an op of the body that fails (an overflow, a division by zero) | **the loop stops at the op** (§16.5, contract 1): it writes to the slots the variables as they are at that op — the op's frame state — stores the interpreter's error code and the op's line in the context and returns. The error is the loop's result, as with the JIT's own code |
+| an op of a loop's condition or step that fails | the loop does not report it: it writes the slots as they were when the current iteration began — the arguments of the loop's header — sets the iteration to resume at and returns 1 (the JIT's deoptimization). The interpreter redoes the iteration and reports the error itself. The line the interpreter gives for a condition evaluated again is the last line the body ran, which the unit does not know; so such an op has no frame state |
+| why a restart is sound | the iteration has done nothing visible before the op that restarts: a loop where such an op can follow a visible effect is declined (§16.5, contract 3). An op without a state outside the loop (before it starts) is declined too |
 | facts | the types of the slots; for a `for` whose bounds are small and not negative, that fact (the JIT's `LoopKey::small`), kept in the unit as the range of its bound parameters — without it the counter has no range and the loop is 1.5× slower than the JIT's |
 
 Checked: the spec suite with `FOGU_FIR=1` on the three engines; loops that fail midway give
@@ -1249,9 +1258,36 @@ other — verified for dominance, renamed by passes, kept alive by `dce` — so 
 lose them. This is what the JIT does today when it "writes the variables back even on
 error"; in FIR it is stated per op instead of being a property of the code generator.
 
-> **State of the implementation.** Only the *restart* exit exists so far: an op that fails
-> for good restarts its iteration too (§16.3), which is why a loop where such an op follows
-> a visible effect is declined. The *stop* exit and its frame states are the next step.
+How it is built, and what keeps it true:
+
+| Step | What happens to a state |
+| --- | --- |
+| lowering (`lower_runtime_loop`) | when an arithmetic op is emitted in the body of the unit's loop, the current value of each variable the loop carries is read from the variable map — **before** the op's result exists — in the order of the header's arguments (`Unit::live_out`). One place decides which variables: the same list that makes the header's arguments. An op of a loop's condition or step gets none: it restarts |
+| in the unit | `Unit::states` / `state_vals`, a side table by op (the 16-byte op is unchanged; a unit without states pays nothing). Printed after the op: `%9 = div %7, %3 state [%6, %2]` |
+| passes | the values of a state are uses (`DOp::for_each_use`): kept alive by `dce`, renamed by `cleanup`. The pass check has its own rule, `pass.state` (§9.2) |
+| `fir.num` | the state follows the op when its typed form may still stop (`i.add.ovf`, `i.div` …); a float form, or an op `ranges` proves cannot overflow, has none |
+| verifier | `state.shape`, `state.op`, `state.complete`, `state.types`, and dominance of the state's values (§9.1) |
+| code | one cold block per kind of failure, whose parameters are the line and the state: it stores them to the slots, the error and the line to the context, and returns. An op without a state branches to the restart block instead |
+
+What the verifier cannot see is that a state holds the *right version* of each variable:
+that is decided once, by the lowering, and from there on `pass.state` forbids any change of
+it. It is pinned from outside by the programs of the table below, which show the variables
+after the error (a `defer` prints them) on every engine.
+
+Two results of one op (`unpack`, the bounds of a `for`) are produced together or not at
+all, so a state never has to describe half an op. The line of an op that is on the loop's
+own line (a body written on one line) is not known to the unit: it is marked
+(`LINE_OUTER`), and the code stores no line, so the one the runtime is on stands.
+
+| Program | What it pins |
+| --- | --- |
+| `fir_state_div.fg` | a `push` and two assignments, then a division by zero: the variables at the op, the list pushed once per iteration, the line |
+| `fir_state_overflow.fg` | an overflow late in a `for` after a `print`; an int, a float and a bool carried; a variable of the loop hidden by one of the body |
+| `fir_state_nested.fg` | the failing op in an inner loop and in a branch; a `for x in list` that pushes before it fails; a negation that overflows; tasks that fail while the program goes on |
+| `fir_state_line.fg` | a loop written on one line: the error at the loop's own line |
+
+Before this step these loops were declined by FIR (an op that may fail after a visible
+effect); now FIR compiles them, with the interpreter's output, state and error.
 
 **Contract 2 — identity.** A list or a map that a unit touches is the program's own object,
 reached through its slot: compiled code never copies one, never makes a private version and
@@ -1268,8 +1304,11 @@ follow it:
 | --- | --- | --- |
 | **repeatable** | arithmetic, comparisons, `list.len`, a read that did not leave | doing it again gives the same: free |
 | **may restart** | `list.get`, `snap.get`, `map.get`, `map.len` | allowed only where no *visible* op of the same iteration can have run before it; otherwise FIR declines the loop (the iteration would be done twice) |
-| **may stop** | `i.add.ovf`, `i.div`, `i.pow` | allowed anywhere: it leaves at the op, with its frame state (until frame states exist: treated as *may restart*) |
+| **may stop** | `i.add.ovf`, `i.div`, `i.pow` | with a frame state: allowed anywhere, it leaves at the op. Without one (a loop's condition or step): it is a *may restart* op |
 | **visible** | `list.push`, `map.set`, `print` | done exactly once: after it, the iteration may no longer restart |
+
+An effect is not a third way out: it is what both exits must respect. A stop leaves what
+was done as done; a restart is allowed only where nothing was.
 
 `runtime::leaves_after_effect` enforces the second row over the unit's blocks. A call of
 unknown code is visible and may stop; until calls are compiled (stage 4) it makes FIR
@@ -1284,7 +1323,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | --- | --- | --- |
 | functions of numbers | lowering, facts, code, the hook | done (§16.1) |
 | 1. loops | `while`, `for a..b` over number slots | done (§16.3) |
-| 2. dynamic structures | lists of numbers: done (§16.4). To do: sized lists, lists of texts, maps (with their keys built from texts), texts; errors after an effect (frame states) | in progress |
+| 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1): done (§16.5). To do: sized lists, lists of texts, maps (with their keys built from texts), texts | in progress |
 | 3. more of the language | `match`, the `math` and typed natives, sized numbers and annotations | to do |
 | 4. calls | between different compiled functions; mutual recursion | to do |
 | 5. deadlines | the checks of a run with a time limit (`fogu:vm`) | to do |

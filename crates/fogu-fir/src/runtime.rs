@@ -61,9 +61,10 @@ fn visible(kind: crate::ir::Kind) -> bool {
     matches!(kind, Kind::Num(Num::CallNative | Num::ListPushI | Num::ListPushF | Num::ListPushB))
 }
 
-/// Can an op that may leave run after a visible effect of the same iteration
-/// of the loop whose header is `header`? Then the loop cannot be handed back
-/// to the interpreter soundly: it would do the effect twice.
+/// Can an op that restarts the iteration run after a visible effect of the
+/// same iteration of the loop whose header is `header`? Then the loop cannot
+/// be handed back to the interpreter soundly: it would do the effect twice.
+/// (An op with a frame state does not restart: it stops, at the op.)
 fn leaves_after_effect(u: &crate::ir::Unit, header: u32) -> bool {
     let n = u.blocks.len();
     let mut preds: Vec<Vec<u32>> = vec![Vec::new(); n];
@@ -82,7 +83,7 @@ fn leaves_after_effect(u: &crate::ir::Unit, header: u32) -> bool {
             let blk = u.blocks[b];
             for oi in blk.first..blk.end {
                 let k = u.ops[oi as usize].kind();
-                if state && may_leave(k) {
+                if state && may_leave(k) && u.state_of(oi).is_empty() {
                     return true;
                 }
                 state |= visible(k);
@@ -175,7 +176,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     if t.kind() != crate::ir::Kind::Cf(crate::ir::Cf::Br) {
         return None;
     }
-    // an op that leaves hands the iteration back to the interpreter, which redoes
+    // an op that restarts hands the iteration back to the interpreter, which redoes
     // it: nothing the iteration did before may be visible (a `print`, a `push`)
     if leaves_after_effect(&unit, unit.op_succs(t)[0].block) {
         return None;

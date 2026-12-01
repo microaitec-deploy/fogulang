@@ -85,6 +85,7 @@ pub fn unit(g: &Group, u: &Unit) -> R {
     v.values()?;
     v.ops()?;
     v.control_flow()?;
+    v.states()?;
     v.ssa()
 }
 
@@ -158,6 +159,34 @@ impl V<'_> {
             };
             if !ok {
                 return self.err("value.origin", None, format!("%{} does not come from where it says ({:?} {} of {})", i, info.origin, info.index, info.producer));
+            }
+        }
+        Ok(())
+    }
+
+    /// Frame states (§16.5): only on an op that may stop, in a loop unit, one
+    /// value per variable the loop carries, of that variable's type.
+    fn states(&self) -> R {
+        let u = self.u;
+        let mut last: Option<OpId> = None;
+        for s in &u.states {
+            if s.op as usize >= u.ops.len() || last.is_some_and(|l| l >= s.op) || (s.at + s.n) as usize > u.state_vals.len() || s.n == 0 {
+                return self.err("state.shape", None, "the table of frame states is not ordered by op, or reaches outside the unit".into());
+            }
+            last = Some(s.op);
+            let kind = u.ops[s.op as usize].kind();
+            if !crate::num::may_stop(kind) {
+                return self.err("state.op", Some(s.op), format!("'{}' cannot stop: it takes no frame state", kind.text()));
+            }
+            if u.kind != UnitKind::Loop || s.n as usize != u.live_out.len() {
+                return self.err("state.complete", Some(s.op), format!("a frame state of {} values, for {} variables the loop carries", s.n, u.live_out.len()));
+            }
+            for (i, v) in u.state_of(s.op).iter().enumerate() {
+                self.exists(s.op, *v)?;
+                let (want, got) = (u.results[i], u.values[*v as usize].ty);
+                if u.dialect == Dialect::Num && want != got {
+                    return self.err("state.types", Some(s.op), format!("'{}' is a {}, its value in the frame state (%{}) a {}", u.name_of(u.live_out[i]), want.name(), v, got.name()));
+                }
             }
         }
         Ok(())
@@ -393,7 +422,8 @@ impl V<'_> {
         let mut uses = Vec::new();
         for (bi, b) in u.blocks.iter().enumerate() {
             for oi in b.first..b.end {
-                u.uses(&u.ops[oi as usize], &mut uses);
+                // (a frame state is read where the op is: its values must be defined there too)
+                u.all_uses(oi, &mut uses);
                 for v in &uses {
                     let (db, dp) = at[*v as usize];
                     if db == bi as u32 {

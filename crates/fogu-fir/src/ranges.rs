@@ -286,6 +286,8 @@ pub fn run(u: &Unit) -> (Unit, Maps) {
                     Kind::Num(Num::ISubOvf) => Kind::Num(Num::ISub),
                     _ => Kind::Num(Num::IMul),
                 };
+                // it cannot stop any more: no state to hand over
+                o.state.clear();
             }
         }
     }

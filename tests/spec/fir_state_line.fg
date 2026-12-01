@@ -1,0 +1,9 @@
+// a loop written on one line: the error is reported at the loop's own line
+fn run(n) {
+    let acc = 0
+    defer { print("acc", acc) }
+    for i in 0..n { acc = acc + 100 / (60 - i) }
+    return acc
+}
+print(run(50))
+print(run(100))

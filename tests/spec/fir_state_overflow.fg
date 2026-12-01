@@ -1,0 +1,23 @@
+// an overflow late in a `for`, after a print: ints, a float and a bool carried,
+// a variable of the loop hidden by one of the body
+fn main() {
+    let big = 1
+    let half = 0.5
+    let odd = false
+    let steps = 0
+    defer { print("state", big, half, odd, steps) }
+    for k in 0..200 {
+        steps = steps + 1
+        odd = !odd
+        half = half * 1.5
+        if k % 20 == 0 { print(k) }
+        if k > 2 {
+            let steps = k * 2
+            big = big + steps - steps
+        }
+        big = big * 3
+        steps = steps + 1
+    }
+    print("not reached")
+}
+main()

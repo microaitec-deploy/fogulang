@@ -279,6 +279,13 @@ pub fn check_step(before: &Unit, after: &Unit, maps: &Maps, step: Step) -> Resul
         if maps.blocks[rb as usize] != block_of(after, *new) {
             return fail(before, "pass.placement", Some(old), format!("'{}' moved to another block", op.kind().text()));
         }
+        // the frame state: the same values while the op may stop, gone only with the op's check
+        let (bs, ast) = (before.state_of(old), after.state_of(*new));
+        let kept = nop.kind() == op.kind() && bs.len() == ast.len() && bs.iter().zip(ast).all(|(b, a)| expected(*b) == Some(*a));
+        let dropped = nop.kind() != op.kind() && ast.is_empty() && !crate::num::may_stop(nop.kind());
+        if !bs.is_empty() && !kept && !dropped || bs.is_empty() && !ast.is_empty() {
+            return fail(before, "pass.state", Some(old), format!("the frame state of '{}' was lost or changed", op.kind().text()));
+        }
         if nop.kind() == op.kind() {
             // data dependences
             before.uses(op, &mut bu);
