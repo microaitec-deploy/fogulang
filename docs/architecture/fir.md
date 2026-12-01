@@ -240,7 +240,7 @@ deoptimize" — Pliron's interfaces, as functions over op kinds.
   | dominance | every use of a value is dominated by its definition |
   | uses across blocks | a value defined in one block may be used in another only if its definition dominates that block; a value that flows around a loop or into a merge goes through a block argument, never directly |
   | existing values | no use of a value that does not exist in the function |
-  | reachable blocks | every block is reachable from the entry; a pass that leaves a block unreachable removes it before the verifier runs |
+  | reachable blocks | every block is reachable from the entry; the verifier detects and rejects an unreachable block, it never removes one — a defined clean-up pass does, before the next verification |
   | terminators | every block ends with exactly one valid terminator, and has none before its end |
   | branch targets | every target of a branch exists |
   | block arguments | a branch passes as many arguments as the target block declares, of the declared types |
@@ -314,7 +314,7 @@ stops the work, and what was tried is written in `docs/analysis.md`.
 | Step | Work | Exit condition |
 | --- | --- | --- |
 | 0. Prototype | `fir.core` + `fir.num` for the functions of `bench/fib`, `loop`, `mandel` and a function with a closure, a tuple return and `?`: lower, verify (dominance, effects), print, measure (§4) | building FIR ≤ 20% of today's JIT compile time for those functions; the 16-byte hypothesis for `fir.num` confirmed or a measured layout chosen instead; captures, multiple results, error propagation, block arguments with control flow, and source positions represented **as FIR, not as opaque ops** that carry an AST fragment along (otherwise the prototype only moves the AST into another structure); the verifier of §6 passes; no new dependency |
-| 1. JIT from FIR | the JIT compiles `fir.num` instead of the AST, for its whole current subset | every `tests/spec` file gives the same output and the same error messages on the three engines `tests/spec.rs` already runs — the tree-walking interpreter without the JIT, with the JIT (low thresholds, to force compilation) and the bytecode VM (`--engine=vm`); no `bench/` program slower than the previous release (`bench/cmp.py`); `jit.rs` smaller than before |
+| 1. JIT from FIR | the JIT compiles `fir.num` instead of the AST, for its whole current subset | every `tests/spec` file gives the same output and the same error messages on the three engines `tests/spec.rs` already runs — the tree-walking interpreter without the JIT, with the JIT (low thresholds, to force compilation) and the bytecode VM (`--engine=vm`); no `bench/` program slower than the previous release (`bench/cmp.py`), measured as the **total** cost of a function that goes through the JIT — building FIR + passes + Cranelift + running it — so that faster compiled code does not hide a slower start for functions run only a few times; `jit.rs` smaller than before |
 | 2. `mcu` from FIR | `libs/mcu/tool` lowers from `fir.mcu` | its 87 tool tests and 47 simulator tests pass; a new language construct needs no change in the tool to be rejected cleanly |
 | 3. Passes and the VM | the engines' type inference and the escape analysis as FIR passes; the VM compiles from FIR; the resolver stays on the AST | `tests/stress/scopes_diff.py` clean; `fogu check` output unchanged |
 
@@ -329,6 +329,16 @@ stops the work, and what was tried is written in `docs/analysis.md`.
    every construct?
 4. Which analyses, once on FIR, are worth sharing with the resolver later — and how is a
    finding then reported in terms of the written code?
+
+## Left to the technical specification of the prototype
+
+Not part of this note's scope; recorded so the specification starts from them:
+
+| Area | What to specify | Importance |
+| --- | --- | --- |
+| Effects | comparing the order of conflicting effects does not prove a pass keeps the semantics: each transformation must also keep data dependences, the conditions under which an op runs and how many times it runs — through the SSA and control-flow rules and a contract per pass | high |
+| Blocks | the formal policy for unreachable blocks: which pass may create them, which removes them | medium |
+| Diagnostics | tests that the error messages stay the interpreter's when the error comes after a FIR transformation, from a deoptimization, or while a deferred action runs | high |
 
 ## Sources (read 2026-12-01)
 
