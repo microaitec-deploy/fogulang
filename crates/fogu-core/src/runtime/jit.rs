@@ -1282,6 +1282,23 @@ impl cranelift_codegen::inline::Inline for Inliner<'_> {
     }
 }
 
+/// Another compiler of numeric functions, tried before this one when it is
+/// installed (`crates/fogu-fir`, with `FOGU_FIR=1`): the function, the types
+/// of its arguments (1 int, 2 float, 3 bool), the address of the stack limit
+/// and the offset of the line in the context; it gives the address of an entry
+/// `(ctx, args*, out*)` — the shape of this JIT's own thunks — and the type it
+/// returns, or `None` to leave the function to this JIT. The code it gives
+/// must report errors as this JIT does: the code in `ctx.err`, the line at the
+/// offset given (0: the caller's line stands).
+pub type AltFnCompiler = fn(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> Option<(usize, u8)>;
+
+static ALT: OnceLock<AltFnCompiler> = OnceLock::new();
+
+/// Installs the alternative compiler (once, before any program runs).
+pub fn set_alt_compiler(c: AltFnCompiler) {
+    let _ = ALT.set(c);
+}
+
 /// The inlining of [`Inner::inline_calls`] for one function that calls itself:
 /// its own body (when small enough) copied into its call sites, one level
 /// deep, within the same budget. For a code generator outside this module
@@ -1441,6 +1458,8 @@ struct Inner {
     /// IR of the small compiled functions (by `FuncId`), before any inlining:
     /// what [`Inner::inline_calls`] copies into their callers.
     bodies: HashMap<u32, ir::Function>,
+    /// What the alternative compiler ([`set_alt_compiler`]) answered, per specialization.
+    alt: HashMap<FnKey, Option<(usize, Ty)>>,
 }
 
 impl Inner {
@@ -1524,7 +1543,27 @@ impl Inner {
             strs: HashMap::new(),
             stats: Stats::default(),
             bodies: HashMap::new(),
+            alt: HashMap::new(),
         })
+    }
+
+    /// The entry and return type the alternative compiler gives for this
+    /// specialization, if one is installed and takes the function (asked once
+    /// per specialization; forgotten with everything else when a global
+    /// binding is redefined).
+    fn alt_spec(&mut self, f: &Rc<FnValue>, key: FnKey) -> Option<(usize, Ty)> {
+        let compile = ALT.get()?;
+        if let Some(known) = self.alt.get(&key) {
+            return *known;
+        }
+        let tys: Vec<u8> = key.tys().iter().map(|t| t.code() as u8).collect();
+        let got = compile(f, &tys, self.limit_addr, OFF_LINE).map(|(addr, ret)| (addr, Ty::from_code(ret as u64)));
+        self.log(match got {
+            Some(_) => format!("function '{}' compiled from FIR", f.name),
+            None => format!("function '{}' is not taken by the FIR compiler", f.name),
+        });
+        self.alt.insert(key, got);
+        got
     }
 
     fn log(&self, msg: impl AsRef<str>) {
@@ -4583,21 +4622,28 @@ impl Jit {
             }
         }
         let inner = self.inner()?;
-        if let Err(_) = inner.specialize(f, key, None) {
-            return None;
-        }
-        let addr = match inner.ensure_thunk(key) {
-            Ok(a) => a,
-            Err(b) => {
-                let m = bail_msg(&b);
-                inner.log(format!("thunk of '{}' failed: {}", f.name, m));
-                inner.specs.insert(key, Spec::Failed(m));
-                return None;
+        // (a run with a deadline keeps this JIT's code: its loops check the limit)
+        let alt = if deadline.is_none() { inner.alt_spec(f, key) } else { None };
+        let (addr, ret) = match alt {
+            Some(entry) => entry,
+            None => {
+                if let Err(_) = inner.specialize(f, key, None) {
+                    return None;
+                }
+                let addr = match inner.ensure_thunk(key) {
+                    Ok(a) => a,
+                    Err(b) => {
+                        let m = bail_msg(&b);
+                        inner.log(format!("thunk of '{}' failed: {}", f.name, m));
+                        inner.specs.insert(key, Spec::Failed(m));
+                        return None;
+                    }
+                };
+                match inner.specs.get(&key) {
+                    Some(Spec::Done { ret, .. }) => (addr, *ret),
+                    _ => return None,
+                }
             }
-        };
-        let ret = match inner.specs.get(&key) {
-            Some(Spec::Done { ret, .. }) => *ret,
-            _ => return None,
         };
 
         let mut argbuf = [0u64; MAX_ARGS];

@@ -47,7 +47,8 @@ Environment: `FOGU_HOME` (default `~/.fogu`), `NO_COLOR`, `FOGU_JIT=0`,
 `FOGU_JIT_DEBUG`, `FOGU_JIT_CALLS` (default 2), `FOGU_JIT_LOOPS` (default 200),
 `FOGU_ENGINE=vm` (the bytecode VM, as `--engine=vm`), `FOGU_VM_DEBUG=1` (what it compiles),
 `FOGU_DOTENV=0` (skip loading `./.env`, done by `toolkit::load_dotenv` at startup),
-`FOGU_SCOPES=0` (no scope-end emptying) / `FOGU_SCOPES=load` (analyze at load: deterministic, for tests).
+`FOGU_SCOPES=0` (no scope-end emptying) / `FOGU_SCOPES=load` (analyze at load: deterministic, for tests),
+`FOGU_FIR=1` (the JIT asks FIR first for numeric functions: `crates/fogu-fir`, `docs/architecture/fir.md`).
 
 ## Architecture (Cargo workspace)
 

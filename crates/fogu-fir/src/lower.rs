@@ -154,6 +154,14 @@ pub fn lower_function(program: &[Stmt], name: &str, ctx: &ModuleContext) -> Resu
     unsupported(format!("no function '{}' at module level", name), 0)
 }
 
+/// A function given by its parameters and body (what the runtime holds of it),
+/// and the functions nested in it.
+pub fn lower_body(name: &str, params: &[String], body: &[Stmt], ctx: &ModuleContext) -> Result<Group, Unsupported> {
+    let mut lw = Lowerer { ctx, units: Vec::new() };
+    lw.function(name, params, body, &[], 0)?;
+    Ok(lw.group())
+}
+
 /// The `nth` loop written at module level (0-based), as a loop unit.
 pub fn lower_loop(program: &[Stmt], nth: usize, ctx: &ModuleContext) -> Result<Group, Unsupported> {
     let mut lw = Lowerer { ctx, units: Vec::new() };

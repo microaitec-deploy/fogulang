@@ -194,6 +194,11 @@ pub fn run() {
     }
     crate::runtime::mark("main");
     crate::register();
+    // FIR as the JIT's first compiler of numeric functions: opt-in (docs/architecture/fir.md)
+    #[cfg(not(target_family = "wasm"))]
+    if std::env::var("FOGU_FIR").is_ok_and(|v| v != "0" && !v.is_empty()) {
+        fogu_fir::runtime::install();
+    }
     crate::runtime::sched::set_task_error_reporter(diag::report_task_error);
     // OpenSSH may run `fogu` as its SSH_ASKPASS program (fogu:ssh passwords)
     #[cfg(feature = "ops")]

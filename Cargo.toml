@@ -38,6 +38,9 @@ mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rustyline = "14"
+# FIR, the Fogu intermediate representation: with FOGU_FIR=1 the JIT asks it first
+# for numeric functions (docs/architecture/fir.md); without it nothing changes
+fogu-fir = { path = "crates/fogu-fir" }
 
 # standalone executables as Windows services (toolkit/service.rs)
 [target.'cfg(windows)'.dependencies]

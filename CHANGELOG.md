@@ -11,7 +11,10 @@ be incompatible changes (spec §75).
 - **FIR, a prototype of the Fogu intermediate representation** (`crates/fogu-fir`, `docs/architecture/fir.md`,
   `fir-prototype.md`): one SSA representation for engines to read instead of each walking the AST. Step 0 only:
   a lowering, a verifier, four passes, a specialization to numbers and a reference evaluator checked against the
-  interpreter. It is **not part of the `fogu` executable** and changes nothing at run time.
+  interpreter.
+- **`FOGU_FIR=1`**: the JIT asks FIR first for numeric functions (lowered, specialized with range and condition
+  facts, compiled with Cranelift); what FIR does not take is compiled as before. An opt-in: without the variable
+  nothing changes. The spec suite passes with it on the three engines; fib(38) takes the same time either way.
 
 ### Fixed
 

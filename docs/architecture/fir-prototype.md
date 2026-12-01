@@ -4,7 +4,7 @@
 | --- | --- |
 | **Implements** | step 0 of [fir.md](fir.md) (§11) |
 | **Status** | Implemented on the branch `fir-prototype` (`crates/fogu-fir`), 2026-12-01; results in §14. Not part of the `fogu` executable |
-| **Sections** | §1–§3, §5, §7, §9 and §10 written; §4, §6, §8, §11–§13 drafts; §14: what the implementation found and measured; §15: the first part of step 1 (machine code from `fir.num`) |
+| **Sections** | §1–§3, §5, §7, §9 and §10 written; §4, §6, §8, §11–§13 drafts; §14: what the implementation found and measured; §15: step 1 in the prototype (machine code from `fir.num`); §16: FIR inside `fogu`, as an opt-in |
 | **Written** | 2026-12-01 |
 
 ## How to read this document
@@ -1129,3 +1129,48 @@ The runtime's JIT is switched to FIR — the objective set for 0.8.8 — when al
 Not started ([native-build.md](native-build.md)): it needs this generator to write object
 code instead of code in memory, types proved at build time, and the calling convention with
 the runtime. The generator of this section is its first building block.
+
+## 16. FIR inside `fogu`: the opt-in (2026-12-01)
+
+`FOGU_FIR=1 fogu program.fg` makes the runtime's JIT ask FIR **first** for every numeric
+function it is about to compile. What FIR takes runs as code generated from `fir.num`; what
+it does not take is compiled by the JIT as before. Without the variable nothing changes.
+
+### 16.1 How it is connected
+
+| Piece | Where |
+| --- | --- |
+| a hook in the JIT: `jit::set_alt_compiler` — the function, the types of its arguments, the address of the stack limit and the offset of the line in the JIT's context; it answers with an entry of the same shape as the JIT's own thunks `(ctx, args*, out*)` and the return type, or `None` | `fogu-core`, `runtime/jit.rs`. Asked once per specialization and forgotten with the rest of the JIT's state when a global binding is redefined; not asked for a run with a deadline |
+| the compiler behind the hook: lower the function's body to `fir.core`, the passes, `fir.num` for the argument types (with range and condition facts), Cranelift | `crates/fogu-fir/src/runtime.rs` |
+| the switch | the `fogu` command installs the hook when `FOGU_FIR` is set (`src/toolkit/mod.rs`); `fogu-fir` is a dependency of the executable on every target but WebAssembly |
+
+`fogu-core` cannot depend on `fogu-fir` (which depends on it), so the JIT knows FIR only as
+a function pointer: the dependency points from FIR to the runtime, never back.
+
+What makes it safe to plug in: the code FIR generates reports errors exactly as the JIT's
+does — the interpreter's code in `ctx.err`, the line at the JIT's own offset, no line when a
+function fails before its first statement (the caller's stands) — reads the JIT's own stack
+limit, and a call of the function through its name is a self call only while the binding
+holds that function.
+
+### 16.2 What it was checked against
+
+| Check | Result |
+| --- | --- |
+| `cargo test --release` with `FOGU_FIR=1` in the environment: every `tests/spec` program on the three engines, the CLI tests, the rest | passes, with the same expected outputs |
+| the same without the variable | passes |
+| how much of `tests/spec` goes through FIR | 67 functions compiled from FIR, 120 left to the JIT (lists, maps, texts, `match`, natives, sized numbers: §15.4) |
+| `fogu` with and without `FOGU_FIR=1`: fib(38) | 199.8 ms and 199.9 ms |
+| the same: `bench/fib.fg`, `bench/startup.fg` | 14.5 and 14.8 ms; 3.3 and 3.3 ms |
+| the size of the executable | 65.70 MB, 0.44 MB more than before (0.7%) |
+| errors through FIR code inside `fogu`: an overflow in a recursion, a recursion too deep | the interpreter's message and line, rendered as usual |
+
+### 16.3 What it does not do yet
+
+- **Loops** (OSR) still go to the JIT only: the hook is for functions. `fir-proto` compiles
+  loop units; connecting them needs the JIT's slot protocol and deoptimization.
+- **The rest of the JIT's subset** (§15.4) is still compiled by the JIT from the AST. So the
+  AST-walking front of `jit.rs` cannot be removed yet, and FIR is an addition until it can:
+  the redundancy it is meant to remove is still there.
+- **Not the default.** It becomes the default — and then the only path — when FIR covers
+  the JIT's whole subset and `bench/` shows no program slower (§15.5).

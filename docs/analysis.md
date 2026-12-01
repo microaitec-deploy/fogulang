@@ -739,3 +739,9 @@ after each, specializes it to `fir.num` and evaluates it against the interpreter
   JIT also checks the stack limit and deadlines and covers lists, maps, `match` and the
   natives, which the prototype does not yet. The JIT is switched only when FIR has all of
   that and `tests/spec` and `bench/` agree (`fir-prototype.md` §15.5).
+- Then inside `fogu`: with `FOGU_FIR=1` the JIT asks FIR first for numeric functions
+  (a hook, `jit::set_alt_compiler`; FIR's code uses the JIT's context, stack limit and
+  error protocol). The whole suite passes with it and without it; 67 functions of
+  `tests/spec` go through FIR, 120 stay with the JIT; fib(38) takes 199.8 ms with it and
+  199.9 ms without. Loops and the rest of the JIT's subset are next; until then the JIT's
+  own front stays, and FIR is an opt-in.

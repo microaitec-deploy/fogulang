@@ -2161,6 +2161,7 @@ dependencies = [
  "base64 0.22.1",
  "dotenvy",
  "fogu-core",
+ "fogu-fir",
  "fogu-pkg",
  "fogu-std",
  "libc",
