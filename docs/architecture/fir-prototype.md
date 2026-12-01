@@ -4,7 +4,7 @@
 | --- | --- |
 | **Implements** | step 0 of [fir.md](fir.md) (§11) |
 | **Status** | Specification in progress. No code until the stabilization phase ends |
-| **Sections** | §1–§3, §7 and §10 written; §9.3 (passes) written; decisions in §3.8; §4–§6, §8, §9.1–§9.2, §11–§13 drafts, refined one at a time |
+| **Sections** | §1–§3, §5, §7, §9 and §10 written; decisions in §3.8; §4, §6, §8, §11–§13 drafts, refined one at a time |
 | **Written** | 2026-12-01 |
 
 ## How to read this document
@@ -136,25 +136,43 @@ same `fir.core`, whatever the program has done so far.
 FIR never produces a user-facing error **while it is being built**. A program that the
 interpreter would run either gets a unit or gets `Unsupported`; it never gets a new message.
 
-### 2.5 Interfaces between components
+### 2.5 Interfaces, and what a consumer may depend on
+
+A unit is **self-sufficient with respect to the AST**, not with respect to the running program.
+Two kinds of dependency are kept apart:
+
+| | Structural (the unit itself) | Run-time context (given to a consumer that executes) |
+| --- | --- | --- |
+| What | every op, value, block, type, position; the names it refers to as text (§3.1); the units of its group | the module's environment (the current values of globals), the registry of native functions, the facts (§2.3), and — for the evaluator — the interpreter, to run functions that have no unit |
+| Needed by | printing, verifying, passes, conversion | evaluating, compiling |
+| Contains AST | **never** | **never**: the context holds run-time objects only |
+
+So `global.get @g` names the global `g` as text inside the unit; *which value* it reads is a
+question for the run-time context, at run time. `call.native @print` names the native; the
+registry resolves it. `closure @counter.0` names a unit **of the same group** (§3.1), never
+something outside it.
 
 The contracts, independent of the exact Rust signatures:
 
 ```text
-lower(unit: UnitRef, module: &ModuleContext)          -> Result<Unit<Core>, Unsupported>
-verify(unit: &Unit<D>)                                -> Result<(), VerifyError>
-check_pass(before: &Unit<D>, after: &Unit<D>, pass)   -> Result<(), VerifyError>
-run(unit: Unit<D>, pipeline: &[Pass])                 -> Unit<D>
-convert_num(unit: &Unit<Core>, facts: &Facts)         -> Result<Unit<Num>, Unsupported>
-print(unit: &Unit<D>)                                 -> String
+lower(unit: UnitRef, module: &ModuleContext)            -> Result<Group<Core>, Unsupported>
+verify(group: &Group<D>)                                -> Result<(), VerifyError>
+check_pass(before: &Group<D>, after: &Group<D>, maps)   -> Result<(), VerifyError>
+run(group: Group<D>, pipeline: &[Step])                 -> (Group<D>, maps)
+convert_num(group: &Group<Core>, facts: &Facts)         -> Result<Group<Num>, Unsupported>
+print(group: &Group<D>)                                 -> String
+evaluate(group: &Group<D>, ctx: &RuntimeContext, args)  -> Result<Outcome, RuntimeError>
+compile(group: &Group<Num>, ctx: &RuntimeContext)       -> engine code          (step 1)
 ```
 
 - `UnitRef` names a function body or a loop statement **inside an AST the caller keeps
-  alive**; the unit built from it holds no reference to it (§2.2).
-- A `Unit` is a self-contained value: it can be printed, verified, evaluated or compiled with
-  nothing but itself and the facts.
-- Every interface is deterministic: the same inputs give the same unit, op for op, value for
+  alive**; the group built from it holds no reference to it (§2.2).
+- `print` and `verify` need nothing but the group. `evaluate` and `compile` need the group, the
+  facts and a run-time context — and nothing else.
+- Every interface is deterministic: the same inputs give the same group, op for op, value for
   value — so golden tests (§12) are stable.
+- `maps` are the identity maps a pass produces (old op, block and value → new), used by the
+  pass check (§9.2).
 
 ### 2.6 Lifetime, ownership and caching
 
@@ -171,7 +189,8 @@ print(unit: &Unit<D>)                                 -> String
   | target dialect | the `fir.core` unit and the facts | the body's identity + the facts, including the redefinition epoch |
 
   If the static module context ever comes to depend on anything else, that thing joins the
-  key.
+  key. The set of native globals is fixed for the life of the process: the `NativeContext`
+  globals plus what the host installs at start-up, never changed afterwards.
 - *Implementation note:* the prototype may skip caching entirely; its measurements build each
   unit from scratch.
 
@@ -240,12 +259,20 @@ A unit (§2) contains:
 | **blocks** | the first is the entry; the order of the others is the printing order and nothing more |
 | **ops** | each in exactly one block |
 | **values** | each defined exactly once (§3.3) |
-| **positions** | a file for the unit, a line and column per op |
+| **positions** | the unit's file, **as text**, and a line and column per op |
+| **names** | a table of the names the unit refers to (globals, natives, method names), as text, indexed by the unit |
 | **flags** | `defers`: the unit registers deferred actions (§8.5) |
+
+A **group** is the unit asked for plus the units of the functions nested in it (closures),
+built together by one `lower`. Units of a group refer to each other by their index in the
+group; a `closure` op can only name a unit of its own group. The group is what components
+pass around (§2.5).
 
 Identifiers — `ValueId` (`%n`), `BlockId` (`^bn`), `OpId` — are unique within their unit and
 mean nothing outside it. They are dense (`0..n`), so a component can keep side tables
-indexed by them.
+indexed by them. **A pass that rebuilds a unit renumbers them** (densely again) and returns the
+maps from old to new ids (§9.2); no identifier is stable across a pass, and nothing outside the
+pass check may keep one across a pass.
 
 ### 3.2 Blocks
 
@@ -375,7 +402,9 @@ pub struct Unit {
     pub results: Vec<ValueId>,         // layout B only
     pub consts: Vec<Const>,            // literals too wide for an op
     pub pos: Vec<Pos>,                 // indexed by OpId
-    // file, signature, flags …
+    pub names: Vec<Box<str>>,          // globals, natives, method names, as text (§3.1)
+    pub file: Box<str>,                // the source file, as text
+    // kind, signature, flags …
 }
 
 pub struct Block { pub first: OpId, pub end: OpId, pub args: u32, pub nargs: u32 } // args: start in block_args
@@ -414,6 +443,11 @@ stored; a pass that needs them computes them and drops them.
 | 10 | unreachable blocks | never produced by the lowering; a pass that may orphan blocks forms one step with `cleanup`; the verifier rejects them at every boundary | §8.1, §9.3 |
 | 11 | effects of deferred actions | conservative call effects at every exit of a unit with `defers` | §7 |
 | 12 | the cache key of `fir.core` | the body, since the static context is a function of the module's AST and the native set | §2.6 |
+| 13 | self-sufficient, with respect to what | to the AST: structure, names and positions as text; execution takes an explicit run-time context, which never holds AST | §2.5 |
+| 14 | how a `closure` names its unit | by index in its **group** (the unit and its nested functions, built together) | §3.1 |
+| 15 | identifiers across passes | renumbered by every rebuilding pass; the pass returns old → new maps | §3.1, §9.2 |
+| 16 | the type lattice and convergence | four levels, no widening at merges, bounded iterations | §5 |
+| 17 | the method name of `defer.push.method` | an entry of the unit's name table: structure, not a Fogu string value | §4 |
 
 ## 4. `fir.core` *(draft)*
 
@@ -440,26 +474,89 @@ Control flow, shared by every dialect:
 | `tuple.make` | `return a, b` |
 | `unpack %v, n` → n results | `const a, b = v` (`destructure`) |
 | `error.trace %e` | the `file:line` added to an error that `?` propagates |
-| `defer.push %f(args)` / `defer.push.method %recv, "name"(args)` | `defer f(x)` / `defer obj.m(x)`: callee (or receiver) and arguments evaluated now (§8.5) |
+| `defer.push %f(args)` / `defer.push.method %recv, @name(args)` | `defer f(x)` / `defer obj.m(x)`: callee (or receiver) and arguments evaluated now (§8.5); `@name` is an entry of the unit's name table — part of the structure, not a Fogu string value |
 
-## 5. `fir.num` *(draft)*
+## 5. `fir.num`
+
+### 5.1 Ops
 
 | Op | Meaning |
 | --- | --- |
 | `i.const` `f.const` `b.const` | typed literals |
 | `i.add.ovf` `i.sub.ovf` `i.mul.ovf` | checked: fail with `integer overflow` |
-| `i.div` `i.rem` `i.pow` | the errors of `ops.rs` (`division by zero`, `integer overflow`) |
+| `i.div` `i.rem` `i.pow` | integer division and remainder (`7 / 2` is `3`), power; the errors of `ops.rs` (`division by zero`, `integer overflow`) |
 | `f.add` … `f.pow` | float arithmetic |
 | `i.cmp.*` `f.cmp.*` | comparisons → `bool` |
-| `i.to_f` | an int operand of a mixed operation, as `eval_binary` promotes it |
+| `i.to_f` | an int operand of a mixed operation, as `eval_binary` promotes it (`3 + 1.5` is a `float`) |
 | `b.not` | boolean not |
 | `call.self(args)`, `call.direct @unit(args)`, `call.native @print(args)` | calls |
 | step 1 only: `i.add` (unchecked, proven in range), `guard.type`, `deopt` | the JIT's range facts and speculation |
 
-Conversion `fir.core` → `fir.num`: forward type inference from the facts' parameter types;
-each op takes its typed form when its operand types are known; an op left with unknown
-operand types, or without a typed form, gives `Unsupported` with its name and position. No
-`fir.core` op survives.
+### 5.2 The type lattice
+
+The inference works on four levels:
+
+```text
+                 ⊤          unknown: any type, or different types on different paths
+             ┌───┼───┐
+           bool int float   one known type
+             └───┼───┘
+                 ⊥          no information yet
+```
+
+| Join `a ⊔ b` | Result |
+| --- | --- |
+| `⊥ ⊔ x` | `x` |
+| `x ⊔ x` | `x` |
+| two different known types (`int ⊔ float`, `bool ⊔ int` …) | `⊤` — **no widening**: a variable that is an `int` on one path and a `float` on another keeps different run-time types, so it is not specializable |
+| `⊤ ⊔ x` | `⊤` |
+
+`fir.core`'s `any` and every type outside `bool`, `int`, `float` (`nil`, `str`, `tuple`, `fn`,
+`error`, `cell`) enter the inference as `⊤`.
+
+### 5.3 Transfer rules
+
+| `fir.core` op | Operand types | Result | `fir.num` form |
+| --- | --- | --- | --- |
+| constants | — | their type | `i.const` / `f.const` / `b.const` |
+| `add sub mul` | `int, int` | `int` | `i.add.ovf` … |
+| | `int, float` / `float, int` / `float, float` | `float` | `i.to_f` on the int side, then `f.add` … |
+| `div rem pow` | `int, int` | `int` | `i.div`, `i.rem`, `i.pow` |
+| | with a `float` | `float` | `i.to_f` + `f.div` … |
+| `lt le gt ge eq ne` | two numbers (`int`/`float`) | `bool` | `i.cmp.*`, or `i.to_f` + `f.cmp.*` |
+| `eq ne` | `bool, bool` | `bool` | `i.cmp.eq/ne` on the booleans |
+| `not` | `bool` | `bool` | `b.not` |
+| `truthy` | `bool` | `bool` | nothing: the operand itself |
+| | `int` or `float` | `bool` (always true: only `false` and `nil` are falsy) | `b.const true` |
+| `call.self` | — | the unit's result variable `R` (§5.4) | `call.self` |
+| `global.get`, `call`, `call.native @len` … | — | `⊤` | — |
+| any rule with an operand `⊥` | | `⊥` | |
+| any other combination, or an operand `⊤` | | `⊤` | — |
+
+### 5.4 The fixpoint
+
+- **Start:** parameters take the facts' types; every other value, and the unit's result
+  variable `R`, start at `⊥`.
+- **Iterate** over the blocks in reverse post-order, applying §5.3 to every op; a block
+  argument is the join of the values every predecessor passes; `R` is the join of every
+  `ret`'s operand (of a `Function`; a `Loop`'s results are its live-out values). Repeat until
+  nothing changes.
+- **Termination:** every value only moves up the lattice (the rules are monotone), and the
+  lattice has height 2, so each value changes at most twice; the number of rounds is bounded by
+  `2 × (number of values) + 1`. An implementation may assert that bound.
+- **Recursion:** `call.self` reads `R`, so `fib`'s two calls start at `⊥`, its `ret %0` gives
+  `int`, and the second round gives `int` everywhere — the JIT's "assume the return type of a
+  function being compiled" made explicit.
+
+### 5.5 Conversion
+
+After the fixpoint, each `fir.core` op takes its `fir.num` form from §5.3. The specialization
+gives `Unsupported`, with the op's name and position, when any value used by an op is `⊤` or
+`⊥`, or when an op has no `fir.num` form (`closure`, `cell.*`, `tuple.make`, `unpack`, `try`,
+`global.*`, `call` through a value, `defer.push*`), or when the unit has `defers`. The
+conversion builds a new group; the `fir.core` group it reads is unchanged either way, so a
+failed specialization never affects the unit it came from. No `fir.core` op survives in a
+`fir.num` unit.
 
 ## 6. SSA and control flow *(draft)*
 
@@ -497,7 +594,7 @@ Every op of §4 and §5:
 | `add sub mul div rem pow`, `neg`, `band` … `shr` (core) | `MayFail`, `Alloc` (string `+`) |
 | `i.add.ovf` `i.sub.ovf` `i.mul.ovf` `i.div` `i.rem` `i.pow` | `MayFail` |
 | `f.*`, `i.cmp.*`, `f.cmp.*`, `i.to_f`, `b.not` | pure |
-| `global.get @g` / `global.set @g` | `Read(Global g)` / `Write(Global g)` |
+| `global.get @g` / `global.set @g` | `Read(Global g)` / `Write(Global g)`, and `MayFail`: the resolver rejects most uses of a binding before its declaration (E0101), but cannot prove every case, so a binding may not exist yet when the op runs |
 | `cell.new` | `Alloc` (cannot fail) |
 | `cell.get %c` / `cell.set %c` | `Read(Cell c)` / `Write(Cell c)` |
 | `closure`, `tuple.make` | `Alloc` (cannot fail) |
@@ -592,20 +689,52 @@ above are part of the semantics of every exit of such a unit, and the reference 
 implements them. `fir.num` rejects a unit with `defers`, as the JIT and the VM leave `defer`
 to the tree-walker today.
 
-## 9. Verifier *(draft)*
+## 9. Verifier
 
-**9.1 Invariants** (fir.md §6): single definition; dominance; uses across blocks through
-dominance or block arguments; existing values; reachable blocks (detected and rejected,
-never repaired); one terminator per block, at its end; existing branch targets; block
-arguments matching in number and type; result counts and types per op kind; returns matching
-the signature; declared effects matching the op kind; a position on every op.
+### 9.1 Invariants
 
-**9.2 Pass check** (debug builds and tests), with each op linked to the op it came from:
-conflicting effects keep their order; data dependences are kept (a use refers to the value
-the same producer now defines, or an equal constant); every surviving op stays in the block
-corresponding to its original one; every removed op is one the pass may remove.
+The verifier checks the **whole structure** of a group, not only its control flow. Each rule
+has a name, used in `VerifyError` and in the negative tests (§12).
 
-**9.3 Passes of the prototype and their contracts.**
+| Area | Rule | Checks |
+| --- | --- | --- |
+| Group | `group.refs` | every `closure @u` names a unit of the same group |
+| Unit | `unit.kind` | a `Function` has exactly one result type; a `Loop` has no captures |
+| | `unit.params` | the parameters are the `Param` values in order, then the `Capture` values in order, and match the signature's types |
+| | `unit.dialect` | every opcode belongs to the unit's dialect (or to the shared control-flow set) |
+| | `unit.names` | every `@name` operand is an index into the unit's name table |
+| Values | `value.single_def` | every value has exactly one definition |
+| | `value.origin` | a `Result` value's producer is an op and its index is below that op's result count; a `BlockArg`'s producer is a block and its index below that block's argument count; a `Param` / `Capture` is in the parameter list at its index |
+| | `value.exists` | every operand, successor argument and `ret` operand is a value of the unit |
+| | `value.type_cache` | every copy of a value's type (`Op::ty`) equals the value's type |
+| Ops | `op.results` | `results(op)` has exactly the number of results the op kind declares (for `unpack %v, n`: `n`, at most 255), each value's origin points back to this op at its index |
+| | `op.operands` | each op has the number of operands its kind declares, of the types it accepts (`cond_br` a `bool`, `cell.get` a `cell` …) |
+| | `op.immediates` | immediates are in range: the `n` of `unpack` ≥ 1; constants of the declared type; table indices valid |
+| | `op.effects` | the effects declared for the op are those of its kind (§7) |
+| | `op.position` | every op has a line and a column |
+| Control flow | `cf.terminator` | every block ends with exactly one terminator and has none before its end |
+| | `cf.targets` | every successor names a block of the unit |
+| | `cf.block_args` | every successor passes as many values as its target has arguments, of the target's types; the entry block has no arguments and no predecessor |
+| | `cf.reachable` | every block is reachable from the entry |
+| | `cf.returns` | a `Function`'s `ret` has one operand of its result type; a `Loop`'s `ret` has one per live-out, in order, of their types |
+| SSA | `ssa.dominance` | every use is dominated by its definition (a block argument is defined at the start of its block; a parameter everywhere) |
+| | `ssa.cross_block` | a value used in a block other than its own is defined in a block that dominates it; values reach merges and loop headers only through block arguments |
+| Closures | `closure.captures` | a `closure` lists each value at most once, and as many as the target unit's captures, of the matching types |
+
+### 9.2 Pass check
+
+Every rebuilding pass returns maps from old to new ids, for ops, blocks and values; the pass
+check (debug builds and tests) uses them — never id equality — to follow identities:
+
+- **conflicting effects** keep their relative order (§7);
+- **data dependences**: if an op used value `v` before the pass and survives, it now uses
+  `map(v)`, or a constant equal to `v` after `fold`, or — after a `cleanup` merge — the value
+  the predecessor passed for that block argument;
+- **placement**: every surviving op is in the block that `map` gives for its original block;
+- **removals**: every op absent from the map is one the pass may remove (§9.3);
+- and the pass-specific checks of §9.3.
+
+### 9.3 Passes of the prototype and their contracts
 
 **Steps and boundaries.** The pipeline is a sequence of *steps*; the verifier (§9.1) and the
 pass check (§9.2) run at the boundary after each step. A step is one pass, or a pass that may
@@ -621,17 +750,19 @@ unreachable block.
 **`cleanup`** — the only edits it may make:
 
 1. **Delete an unreachable block**, with all its ops.
-2. **Merge a block `B` into a block `P`** when all of these hold: `P` ends with an
+2. **Merge a block `B` into a block `P`** when all of these hold: `P ≠ B`; `P` ends with an
    unconditional `br ^B(%x₀ … %xₙ)`; `P` is the **only** predecessor of `B`; `B` is not the
    entry. The merge:
    - removes that `br`;
    - replaces every use of `B`'s argument *i* by `%xᵢ`, everywhere in the unit;
    - appends `B`'s ops to `P` in their order, keeping each op's position and origin; `P`'s
      terminator becomes `B`'s;
-   - deletes `B` (and its arguments) and records the block mapping `B → P`.
+   - deletes `B` (and its arguments), records `B → P` in the block map, and renumbers ids
+     densely (§3.1).
 
 Nothing else changes. `B`'s ops run exactly when `P`'s did (an unconditional branch, a single
-predecessor), so the conditions and the number of times each op runs are unchanged.
+predecessor), so the conditions and the number of times each op runs are unchanged. The order
+of the remaining blocks is kept.
 
 **The other passes:**
 
@@ -639,13 +770,13 @@ predecessor), so the conditions and the number of times each op runs are unchang
 | --- | --- | --- |
 | `dce` | remove an op whose effects are pure or `Alloc` and whose results are unused | remove an op with `MayFail`, `Write`, `Io`, `Sync`; remove a terminator |
 | `fold` | replace a pure op whose operands are constants by a constant at its position; replace a `MayFail` op by a constant **only if it does not fail** for those operands; replace `cond_br` on a constant condition by a `br` to the taken successor, with its arguments | fold away an operation that would fail (it stays, and fails at run time with the interpreter's message and line) |
-| `to-num` | the conversion of §5, producing a new unit; the `fir.core` unit it reads is unchanged, whether the conversion succeeds or gives `Unsupported` | keep a `fir.core` op |
+| `to-num` | the conversion of §5, producing a new group; the `fir.core` group it reads is unchanged, whether the conversion succeeds or gives `Unsupported` | keep a `fir.core` op |
 
-**What the pass check validates for each** (beyond §9.2's general rules):
+**What the pass check validates for each** (beyond §9.2):
 
 | Pass | Check |
 | --- | --- |
-| `cleanup` | every op of the result is an op of the input with the same kind and operands, except uses of a merged block's arguments, now the values its predecessor passed; the removed ops are exactly the merged `br`s and the ops of deleted unreachable blocks; the block mapping accounts for every block |
+| `cleanup` | every op of the result is an op of the input with the same kind and operands, except uses of a merged block's arguments, now the values its predecessor passed; the removed ops are exactly the merged `br`s and the ops of deleted unreachable blocks; the block map accounts for every block |
 | `dce` | every removed op had only pure or `Alloc` effects and no used result |
 | `fold` | every new constant **equals the result of evaluating the original op on its constant operands** with the interpreter's own functions (`eval_binary`, `ops.rs`) — the origin link alone proves nothing; every op that would fail is still there; every rewritten `cond_br` took the successor its constant selects |
 
@@ -667,17 +798,30 @@ dialect    = "fir.core" | "fir.num" ;
 
 block      = blockref [ "(" value ":" type { "," value ":" type } ")" ] ":" NL { "  " op NL } ;
 
-op         = [ defs "=" ] opname [ operands ] [ succs ] [ pos ] ;
-defs       = value { "," value } ;                   (* several results: "%4, %5 = unpack %3, 2" *)
-operands   = operand { "," operand } ;
-operand    = value
-           | "@" name                                (* a global, a native, a unit *)
-           | literal
-           | "[" [ value { "," value } ] "]" ;       (* the captures of "closure" *)
-call_args  = "(" [ value { "," value } ] ")" ;       (* "call %f(%1, %2)", "call.self(%4)" *)
-succs      = succ { "," succ } ;
+op         = plain_op | call_op | defer_op | closure_op | terminator ;
+
+(* ordinary ops: a fixed list of operands *)
+plain_op   = [ defs "=" ] opname [ operand { "," operand } ] pos ;
+defs       = value { "," value } ;                   (* "%4, %5 = unpack %3, 2" *)
+operand    = value | "@" name | literal ;            (* "@g": a global or native, by name *)
+
+(* calls: the callee, then the arguments in parentheses *)
+call_op    = [ value "=" ] ( "call" value | "call.native" "@" name
+                           | "call.self" | "call.direct" "@" name ) call_args pos ;
+defer_op   = "defer.push" value call_args pos
+           | "defer.push.method" value "," "@" name call_args pos ;
+call_args  = "(" [ value { "," value } ] ")" ;
+
+closure_op = value "=" "closure" "@" name "[" [ value { "," value } ] "]" pos ;
+
+(* terminators: operands, then successors *)
+terminator = "br" succ pos
+           | "cond_br" value "," succ "," succ pos
+           | "try" value "," succ "," succ pos
+           | "ret" [ value { "," value } ] pos ;
 succ       = blockref [ "(" [ value { "," value } ] ")" ] ;
-pos        = "@" INT ":" INT ;                        (* line:column *)
+
+pos        = "@" INT ":" INT ;                        (* line:column; every op has one *)
 
 blockref   = "^b" INT ;
 value      = "%" INT ;
@@ -693,7 +837,7 @@ Rules the printer follows:
 | an op with several results | all of them, in order: `%4, %5 = unpack %3, 2 @5:11` |
 | an immediate (the `n` of `unpack`, a constant's value) | a literal operand: `%1 = i.const 2` |
 | wide operands (stored apart) | printed in place, like any operand |
-| a call | the callee, then `call_args`: `%7 = call %6(%5)`, `%5 = call.self(%4)`, `call.native @print(%9)` |
+| a call | the callee, then `call_args`: `%7 = call %6(%5)`, `%5 = call.self(%4)`, `call.native @print(%9)`; a call whose result is unused is printed without `defs` |
 | a terminator | its operands, then its successors with their arguments: `cond_br %3, ^b1, ^b2(%4)`, `br ^b1(%13, %11)`, `try %7, ^b2(%8), ^b3(%9)`, `ret %4`, `ret %a, %b` |
 | a block's arguments | after its name: `^b1(%3: any, %4: any):` |
 | a constant too wide for an op | its value, as a literal |
@@ -759,6 +903,12 @@ loop @loop.fg:3(%0: any) -> (any)               // fir.core
 | a deliberately wrong pass per pass check | the checks catch it |
 | `fold` on an overflowing constant operation, a division by a constant zero, an error inside a deferred action | errors are not folded away; messages and lines stay the interpreter's |
 | units with a struct, a `match`, an `fg` | `Unsupported` with the construct and line, no panic |
+| `defer`, each against `fogu --no-jit`: (1) body ends normally, one action fails; (2) body ends normally, two actions fail; (3) body fails and an action fails; (4) body ends through `?`; (5) evaluating an argument of a `defer` fails; (6) the method of `defer obj.m()` is replaced between registration and exit; (7) an action that itself uses `defer` | §8.5 is the interpreter's behaviour, case by case — (7) was checked by hand on 2026-12-01: the deferred function has its own list, its action runs when it returns |
+| closures: a capture only read; a capture assigned; one cell shared by two closures that both change it | captures by value and by cell, and cell identity across closures |
+| `?` on an `error`, on `(v, nil)`, on `(nil, err)`, on `(a, b, nil)`, on a plain value | every row of §8.3 |
+| arithmetic: overflow of `+ - *`, division and remainder by zero, `int / int`, `int` with `float` | the messages and lines of `ops.rs`; the promotion rules of §5.3 |
+| loops: `break`, `continue`, a nested loop, live-outs written back | loop units and block arguments |
+| recursion: `fib`, a function that calls itself through a global that is then redefined | `call.self` only under a stable binding; a redefinition falls back to `call` |
 
 **Measurements** (release build, verifier off), per unit: bytes per op (average and
 distribution), bytes per value, bytes per unit, time AST → `fir.core`, time of each pass,
