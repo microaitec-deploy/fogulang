@@ -1689,9 +1689,12 @@ impl Inner {
         }
         let tys: Vec<u8> = key.tys().iter().map(|t| t.code() as u8).collect();
         // (`checked`: a run with a deadline — the code checks the limit at every turn of a loop)
+        let t0 = Instant::now();
         let got = compile(f, &tys, self.limit_addr, OFF_LINE, key.checked).map(|(addr, ret)| (addr, Ty::from_code(ret as u64)));
+        let us = t0.elapsed().as_micros();
+        self.stats.compile_time_us += us;
         self.log(match got {
-            Some(_) => format!("function '{}' compiled from FIR", f.name),
+            Some(_) => format!("function '{}' compiled from FIR in {}µs", f.name, us),
             None => format!("function '{}' is not taken by the FIR compiler", f.name),
         });
         self.alt.insert(key, got);
@@ -5065,7 +5068,9 @@ impl Jit {
             let entry = match alt {
                 Some((addr, assigned)) => {
                     inner.stats.loops_compiled += 1;
-                    inner.log(format!("loop #{} compiled from FIR ({} variables)", id, slots.len()));
+                    let us = t0.elapsed().as_micros();
+                    inner.stats.compile_time_us += us;
+                    inner.log(format!("loop #{} compiled from FIR in {}µs ({} variables)", id, us, slots.len()));
                     LoopEntry::Done { addr, assigned }
                 }
                 None => match inner.compile_loop(&kind, env, &key) {

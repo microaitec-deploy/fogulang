@@ -194,9 +194,10 @@ pub fn run() {
     }
     crate::runtime::mark("main");
     crate::register();
-    // FIR as the JIT's first compiler of numeric functions: opt-in (docs/architecture/fir.md)
+    // FIR is what the JIT compiles from (docs/architecture/fir.md). `FOGU_FIR=0` leaves
+    // the JIT its own compiler from the AST: a way back until that compiler is removed
     #[cfg(not(target_family = "wasm"))]
-    if std::env::var("FOGU_FIR").is_ok_and(|v| v != "0" && !v.is_empty()) {
+    if !std::env::var("FOGU_FIR").is_ok_and(|v| v == "0") {
         fogu_fir::runtime::install();
     }
     crate::runtime::sched::set_task_error_reporter(diag::report_task_error);

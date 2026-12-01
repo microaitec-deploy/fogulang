@@ -336,12 +336,18 @@ impl Native {
             let rt = RtLoop { out_index: out_index.to_vec(), counter, resume_off, deopt_off, header, slots: None, deopt: None, stop: HashMap::new() };
             Gen { u, b, module: &mut self.module, helpers: &self.helpers, specs: &self.specs, me: id, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: Some(rt), ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
         }
+        let t0 = std::time::Instant::now();
         // the small functions the loop calls are put where they are called
         fogu_core::runtime::jit::inline_into(&mut ctx, &mut self.bodies, None)?;
         fogu_core::runtime::jit::order_branches(&mut ctx.func);
+        let t1 = t0.elapsed();
         self.module.define_function(id, &mut ctx).map_err(|e| format!("{:?}", e))?;
+        let t2 = t0.elapsed();
         self.module.clear_context(&mut ctx);
         self.module.finalize_definitions().map_err(|e| format!("{:?}", e))?;
+        if std::env::var_os("FOGU_FIR_TIMES").is_some() {
+            eprintln!("[fir] code: inline+order {:?}, cranelift {:?}, finalize {:?} ({} insts)", t1, t2 - t1, t0.elapsed() - t2, ctx.func.dfg.num_insts());
+        }
         Ok(self.module.get_finalized_function(id) as usize)
     }
 

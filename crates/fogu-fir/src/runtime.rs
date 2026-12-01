@@ -368,7 +368,10 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
         }
     }
     let ctx = ModuleContext { file: "<loop>".to_string(), names: shadowed(a.env), checked: a.checked };
+    let t0 = std::time::Instant::now();
+    let timing = std::env::var_os("FOGU_FIR_TIMES").is_some();
     let group = why("loop", lower::lower_runtime_loop(&rt, &names, &consts, &ctx))?;
+    let t_lower = t0.elapsed();
     let check = checks();
     if check {
         why("unit", crate::verify::group(&group))?;
@@ -379,7 +382,12 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     let facts = Facts { params, self_stable: false, ranges, elems, packed, natives };
     with_session(a.limit_addr, a.line_offset, a.checked, |sess| {
         // (the functions the loop calls are compiled first, for the types it calls them with)
+        let t_opt = t0.elapsed();
+        if timing {
+            eprintln!("[fir] loop: before fir.num {:?}", t_opt);
+        }
         let unit = why("loop", num::specialize_with(&group, 0, &facts, check, &mut |f, tys| function(sess, &callees[f as usize], tys).map(|(s, t)| (s, num::L::of(t)))))?;
+        let t_num = t0.elapsed();
         let t = unit.terminator(0);
         if t.kind() != crate::ir::Kind::Cf(crate::ir::Cf::Br) {
             return why("loop", Err("a loop that does not start with its header"));
@@ -392,6 +400,9 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
         let out_index: Vec<u32> = unit.live_out.iter().map(|n| names.iter().position(|s| s == unit.name_of(*n)).map(|i| i as u32)).collect::<Option<_>>()?;
         let assigned: Vec<bool> = (0..names.len() as u32).map(|i| out_index.contains(&i)).collect();
         let addr = sess.native.compile_runtime_loop(&unit, &out_index, counter, a.resume_offset, a.deopt_offset).map_err(|e| why::<(), _>("loop", Err(e))).ok()?;
+        if timing {
+            eprintln!("[fir] loop: lower {:?}, passes+facts {:?}, fir.num {:?}, code {:?} ({} ops)", t_lower, t_opt - t_lower, t_num - t_opt, t0.elapsed() - t_num, unit.ops.len());
+        }
         Some((addr, assigned))
     })
 }

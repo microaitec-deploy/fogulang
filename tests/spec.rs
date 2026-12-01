@@ -45,7 +45,8 @@ fn run(file: &Path, jit: bool, vm: bool, fir: bool) -> Run {
         // and with the verifier and the pass check on every unit FIR builds (`FOGU_FIR_CHECK`)
         cmd.env("FOGU_FIR", "1").env("FOGU_FIR_DEBUG", "1").env("FOGU_FIR_CHECK", "1").arg("--jit-debug");
     } else {
-        cmd.env_remove("FOGU_FIR");
+        // the JIT's own compiler from the AST (FIR is the default since 0.8.8)
+        cmd.env("FOGU_FIR", "0");
     }
     let out = cmd
         .arg(file.file_name().unwrap())

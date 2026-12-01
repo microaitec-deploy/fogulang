@@ -34,11 +34,11 @@ FOGU_BLESS=1 cargo test --release     # regenerate the .out files (review the di
 
 **Tests**: `tests/cli.rs` covers `init`, `test` and `build --compile` on temp
 projects. `tests/spec.rs` runs each `tests/spec/<name>.fg` four times — without
-the JIT, with it (low thresholds, to force compilation), with `--engine=vm` and with `FOGU_FIR=1` —
+the JIT, with the JIT's old compiler from the AST (`FOGU_FIR=0`, low thresholds, to force compilation), with `--engine=vm` and with the JIT as it runs by default (from FIR, with the verifier on: `FOGU_FIR_CHECK=1`) —
 and compares stdout with
 `<name>.out`; if `<name>.err` exists the program must fail and stderr must
 contain every line. `_name.fg` are helper modules; `*.tmp.*` data files are
-deleted after each test. The run with `FOGU_FIR=1` also checks parity
+deleted after each test. The run from FIR also checks parity
 (`tests/fir_parity.txt`: what the JIT still compiles from the AST may only
 shrink; rewrite it with `FOGU_FIR_PARITY=bless` when FIR takes more, and use
 `FOGU_FIR_DEBUG=1` to see why FIR left a unit). Every new feature gets a test here, with the expected
@@ -51,7 +51,7 @@ Environment: `FOGU_HOME` (default `~/.fogu`), `NO_COLOR`, `FOGU_JIT=0`,
 `FOGU_ENGINE=vm` (the bytecode VM, as `--engine=vm`), `FOGU_VM_DEBUG=1` (what it compiles),
 `FOGU_DOTENV=0` (skip loading `./.env`, done by `toolkit::load_dotenv` at startup),
 `FOGU_SCOPES=0` (no scope-end emptying) / `FOGU_SCOPES=load` (analyze at load: deterministic, for tests),
-`FOGU_FIR=1` (the JIT asks FIR first for numeric functions: `crates/fogu-fir`, `docs/architecture/fir.md`).
+`FOGU_FIR=0` (the JIT compiles from the AST with its old compiler instead of from FIR — `crates/fogu-fir`, `docs/architecture/fir.md`; a way back until that compiler is removed), `FOGU_FIR_DEBUG=1` (why FIR left a unit), `FOGU_FIR_CHECK=1` (verify every unit), `FOGU_FIR_TIMES=1` (where FIR's compile time goes).
 
 ## Architecture (Cargo workspace)
 

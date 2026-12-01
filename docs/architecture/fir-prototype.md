@@ -1724,7 +1724,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | 3. more of the language | bit operators, `match`, `??`, `math`, `int` / `float`, sized conversions, annotations, typed natives (§16.10) | done |
 | 4. calls | between different compiled functions, a function that calls itself, functions that call each other in a cycle (§16.11) | done |
 | 5. deadlines | the checks of a run with a time limit (`fogu:vm`): `cancel.point` (§16.12) | done |
-| 6. consolidation | FIR the default; the AST front of `jit.rs` removed; everything validated again | to do |
+| 6. consolidation | FIR the default (2026-12-03; `FOGU_FIR=0` is the way back): done. To do: the AST front of `jit.rs` removed; everything validated again | in progress |
 
 **Nothing the JIT supports may disappear silently.** Before stage 6, for every program of
 `tests/spec`, `bench/` and `examples/`, what `--jit-debug` reports as compiled without FIR
