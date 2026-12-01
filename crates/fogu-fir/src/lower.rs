@@ -32,6 +32,9 @@ pub struct ModuleContext {
     pub file: String,
     /// every name declared at module level
     pub names: HashSet<String>,
+    /// the unit is for a run with a deadline: every turn of a loop is a point
+    /// where the run can be stopped (`cancel.point`)
+    pub checked: bool,
 }
 
 impl ModuleContext {
@@ -46,7 +49,7 @@ impl ModuleContext {
                 _ => {}
             }
         }
-        ModuleContext { file: file.to_string(), names }
+        ModuleContext { file: file.to_string(), names, checked: false }
     }
 
     fn is_native(&self, name: &str) -> bool {
@@ -64,6 +67,8 @@ pub struct Program {
 struct Lowerer<'m> {
     ctx: &'m ModuleContext,
     units: Vec<Option<Unit>>,
+    /// bindings of the outside that cannot change (a function the runtime hands over)
+    outer: Vec<(String, Outer)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -130,7 +135,7 @@ fn is_loop(s: &Stmt) -> bool {
 
 /// The whole module, as the reference evaluator runs it.
 pub fn lower_module(program: &[Stmt], ctx: &ModuleContext, osr: bool) -> Result<Program, Unsupported> {
-    let mut lw = Lowerer { ctx, units: Vec::new() };
+    let mut lw = Lowerer { ctx, units: Vec::new(), outer: Vec::new() };
     let mut top = Vec::new();
     let mut declared: Vec<String> = Vec::new();
     let (mut start, mut line, mut seg) = (0usize, 0u32, 0usize);
@@ -158,7 +163,7 @@ pub fn lower_module(program: &[Stmt], ctx: &ModuleContext, osr: bool) -> Result<
 
 /// One function declared at module level, and the functions nested in it.
 pub fn lower_function(program: &[Stmt], name: &str, ctx: &ModuleContext) -> Result<Group, Unsupported> {
-    let mut lw = Lowerer { ctx, units: Vec::new() };
+    let mut lw = Lowerer { ctx, units: Vec::new(), outer: Vec::new() };
     for s in program {
         if let Stmt::FnDecl { name: n, params, body } = s {
             if n == name {
@@ -173,7 +178,14 @@ pub fn lower_function(program: &[Stmt], name: &str, ctx: &ModuleContext) -> Resu
 /// A function given by its parameters and body (what the runtime holds of it),
 /// and the functions nested in it.
 pub fn lower_body(name: &str, params: &[String], body: &[Stmt], ctx: &ModuleContext) -> Result<Group, Unsupported> {
-    let mut lw = Lowerer { ctx, units: Vec::new() };
+    lower_body_with(name, params, body, ctx, &[])
+}
+
+/// [`lower_body`], with the bindings of the outside that cannot change and
+/// hold a number or a bool: the function reads them as constants.
+pub fn lower_body_with(name: &str, params: &[String], body: &[Stmt], ctx: &ModuleContext, consts: &[(String, Outer)]) -> Result<Group, Unsupported> {
+    let mut lw = Lowerer { ctx, units: Vec::new(), outer: Vec::new() };
+    lw.outer = consts.to_vec();
     lw.function(name, params, body, &[], 0)?;
     Ok(lw.group())
 }
@@ -199,7 +211,7 @@ pub enum Outer {
 /// the bounds of a `for`) and whose results are the slots it assigns, in the
 /// order of the loop header's arguments (`Unit::live_out`).
 pub fn lower_runtime_loop(kind: &RuntimeLoop, slots: &[String], consts: &[(String, Outer)], ctx: &ModuleContext) -> Result<Group, Unsupported> {
-    let mut lw = Lowerer { ctx, units: Vec::new() };
+    let mut lw = Lowerer { ctx, units: Vec::new(), outer: Vec::new() };
     lw.units.push(None);
     let mut d = Draft::new("loop", UnitKind::Loop, Dialect::Core, &ctx.file);
     let mut fx = Fx::new(&mut lw, std::mem::replace(&mut d, Draft::new("", UnitKind::Loop, Dialect::Core, "")));
@@ -268,7 +280,7 @@ pub fn lower_runtime_loop(kind: &RuntimeLoop, slots: &[String], consts: &[(Strin
 
 /// The `nth` loop written at module level (0-based), as a loop unit.
 pub fn lower_loop(program: &[Stmt], nth: usize, ctx: &ModuleContext) -> Result<Group, Unsupported> {
-    let mut lw = Lowerer { ctx, units: Vec::new() };
+    let mut lw = Lowerer { ctx, units: Vec::new(), outer: Vec::new() };
     let mut declared: Vec<String> = Vec::new();
     let (mut line, mut seen) = (0u32, 0usize);
     for s in program {
@@ -328,6 +340,7 @@ impl<'m> Lowerer<'m> {
         self.units.push(None);
         let d = Draft::new(name, UnitKind::Function, Dialect::Core, &self.ctx.file);
         let mut fx = Fx::new(self, d);
+        fx.consts = fx.lw.outer.clone();
         fx.line = line;
         fx.cells = Self::cells_of(body);
         fx.d.results = vec![Ty::Any];
@@ -461,6 +474,13 @@ impl<'a, 'm> Fx<'a, 'm> {
             self.d.side.push((n, Side::Annot { ty: ty.clone(), site, name: name.to_string() }));
         }
         self.emit(Kind::Core(Core::Annot), n, v, Vec::new(), &[Ty::Any])
+    }
+
+    /// The start of a turn of a loop, where a run with a deadline can be stopped.
+    fn cancel_point(&mut self) {
+        if self.lw.ctx.checked {
+            self.emit(Kind::Core(Core::CancelPoint), NONE, NONE, Vec::new(), &[]);
+        }
     }
 
     fn nil(&mut self) -> ValueId {
@@ -828,6 +848,7 @@ impl<'a, 'm> Fx<'a, 'm> {
         self.terminate(Kind::Cf(Cf::CondBr), c, Vec::new(), vec![DSucc { block: body_b, args: Vec::new() }, DSucc { block: exit, args: leaving }]);
         self.loops.push(LoopCtx { cont: header, exit, carried: carried.clone(), has_break });
         self.cur = Some(body_b);
+        self.cancel_point();
         self.scoped(body)?;
         if self.cur.is_some() {
             let back = self.values_of(&carried);
@@ -887,6 +908,7 @@ impl<'a, 'm> Fx<'a, 'm> {
 
         self.loops.push(LoopCtx { cont: latch, exit, carried: carried.clone(), has_break });
         self.cur = Some(body_b);
+        self.cancel_point();
         // a fresh binding of the variable in every iteration
         self.scopes.push(self.vars.len());
         let item = match self.for_elem.take() {

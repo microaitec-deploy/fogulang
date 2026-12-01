@@ -34,7 +34,8 @@ be incompatible changes (spec §75).
   Bit operators, `match`, `??`, the functions of `math`, `int` / `float`, sized conversions (`int8(x)` …), type
   annotations and natives with a typed entry (`time`, FFI) go through FIR.
   A unit FIR compiles calls the code of the other functions FIR compiles (compiled once, for the argument types,
-  inlined by the JIT's rule); functions that call each other in a cycle are compiled together.
+  inlined by the JIT's rule); functions that call each other in a cycle are compiled together. Runs with a
+  deadline (`fogu:vm` with `timeout`) go through FIR too.
 - The spec suite runs every program a fourth time, with `FOGU_FIR=1`.
 
 ### Fixed

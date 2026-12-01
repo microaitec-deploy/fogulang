@@ -42,8 +42,8 @@ fn nres_of(kind: Kind) -> Option<u8> {
         Kind::Cf(_) => 0,
         Kind::Core(Core::Unpack) => return None,
         Kind::Core(Core::RangeBounds) => 2,
-        Kind::Core(Core::GlobalSet | Core::CellSet | Core::DeferPush | Core::DeferPushMethod | Core::IndexSet) => 0,
-        Kind::Num(Num::IRange | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::ListPushChkI | Num::ListPushChkF | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV) => 0,
+        Kind::Core(Core::GlobalSet | Core::CellSet | Core::DeferPush | Core::DeferPushMethod | Core::IndexSet | Core::CancelPoint) => 0,
+        Kind::Num(Num::IRange | Num::CancelPoint | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::ListPushS | Num::ListPushV | Num::ListPushChkI | Num::ListPushChkF | Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV) => 0,
         _ => 1,
     })
 }

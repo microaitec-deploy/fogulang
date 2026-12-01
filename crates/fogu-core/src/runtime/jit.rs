@@ -1344,7 +1344,7 @@ impl cranelift_codegen::inline::Inline for Inliner<'_> {
 /// returns, or `None` to leave the function to this JIT. The code it gives
 /// must report errors as this JIT does: the code in `ctx.err`, the line at the
 /// offset given (0: the caller's line stands).
-pub type AltFnCompiler = fn(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> Option<(usize, u8)>;
+pub type AltFnCompiler = fn(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32, checked: bool) -> Option<(usize, u8)>;
 
 static ALT: OnceLock<AltFnCompiler> = OnceLock::new();
 
@@ -1363,6 +1363,8 @@ pub struct AltLoop<'a> {
     pub packed: &'a [(String, u8)],
     /// the snapshot a `for x in list` walks is a sized list's
     pub elem_packed: bool,
+    /// a run with a deadline: the code checks the limit at every turn of a loop
+    pub checked: bool,
     pub limit_addr: usize,
     /// offsets in the context: the line of an error, the iteration to resume
     /// at, the flag a helper sets when a speculation fails
@@ -1686,7 +1688,8 @@ impl Inner {
             return *known;
         }
         let tys: Vec<u8> = key.tys().iter().map(|t| t.code() as u8).collect();
-        let got = compile(f, &tys, self.limit_addr, OFF_LINE).map(|(addr, ret)| (addr, Ty::from_code(ret as u64)));
+        // (`checked`: a run with a deadline — the code checks the limit at every turn of a loop)
+        let got = compile(f, &tys, self.limit_addr, OFF_LINE, key.checked).map(|(addr, ret)| (addr, Ty::from_code(ret as u64)));
         self.log(match got {
             Some(_) => format!("function '{}' compiled from FIR", f.name),
             None => format!("function '{}' is not taken by the FIR compiler", f.name),
@@ -4819,8 +4822,7 @@ impl Jit {
             }
         }
         let inner = self.inner()?;
-        // (a run with a deadline keeps this JIT's code: its loops check the limit)
-        let alt = if deadline.is_none() { inner.alt_spec(f, key) } else { None };
+        let alt = inner.alt_spec(f, key);
         let (addr, ret) = match alt {
             Some(entry) => entry,
             None => {
@@ -5031,7 +5033,7 @@ impl Jit {
             let t0 = Instant::now();
             // the alternative compiler first: a loop of numbers only, without a deadline
             let alt = match ALT_LOOP.get() {
-                Some(compile) if deadline.is_none() => {
+                Some(compile) => {
                     let code = |t: &Ty| match t {
                         Ty::Int => 1u8,
                         Ty::Float => 2,
@@ -5051,6 +5053,7 @@ impl Jit {
                         elem: key.elem.as_ref().map(code).unwrap_or(0),
                         packed: &key.packed,
                         elem_packed: key.elem_packed,
+                        checked: key.checked,
                         limit_addr: inner.limit_addr,
                         line_offset: OFF_LINE,
                         resume_offset: OFF_RESUME,

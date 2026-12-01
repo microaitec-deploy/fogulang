@@ -1,32 +1,13 @@
 # What this JIT still compiles from the AST when FIR is asked first (tests/spec.rs,
 # `check_parity`). Written by `FOGU_FIR_PARITY=bless cargo test --release --test spec`.
-# total: 9 functions, 11 loops
+# total: 1 functions, 1 loops
 #
 # by reason (count, kind, reason, a program that has it):
-#    7  fn    never offered to FIR (a deadline, a callee compiled with its caller)  [fir_match.fg]
-#    7  loop  never offered to FIR (a deadline, a callee compiled with its caller)  [task_isolation.fg]
-#    3  loop  unsupported: the method 'push' of something that is not a slot that has it  [jit_list_push.fg]
-#    2  fn    unsupported: a result whose type is not known  [jit_ranges.fg]
-#    1  loop  an op that restarts the iteration after a visible effect of it  [fir_match.fg]
+#    1  fn    never offered to FIR (a deadline, a callee compiled with its caller)  [sync_worker_fn.fg]
+#    1  loop  a loop that does not start with its header  [vm_timeout_jit.fg]
 #
 # program  functions  loops   (then, as comments, each unit's reason)
-fir_match.fg 1 1
+sync_worker_fn.fg 1 0
 #     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x loop: an op that restarts the iteration after a visible effect of it
-jit_list_push.fg 0 1
-#     1 x loop: unsupported: the method 'push' of something that is not a slot that has it
-jit_push_values.fg 0 2
-#     2 x loop: unsupported: the method 'push' of something that is not a slot that has it
-jit_ranges.fg 1 0
-#     1 x fn: unsupported: a result whose type is not known
-sync_worker_fn.fg 2 0
-#     1 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x fn: unsupported: a result whose type is not known
-task_isolation.fg 0 1
-#     1 x loop: never offered to FIR (a deadline, a callee compiled with its caller)
-vm.fg 2 1
-#     2 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     1 x loop: never offered to FIR (a deadline, a callee compiled with its caller)
-vm_timeout_jit.fg 3 5
-#     3 x fn: never offered to FIR (a deadline, a callee compiled with its caller)
-#     5 x loop: never offered to FIR (a deadline, a callee compiled with its caller)
+vm_timeout_jit.fg 0 1
+#     1 x loop: a loop that does not start with its header

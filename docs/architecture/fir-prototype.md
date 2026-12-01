@@ -1669,7 +1669,34 @@ interpreter does (`f.cmp.*` after `i.to_f`).
 The forgetting on a redefinition is not exercised by a program of the suite: a script
 cannot redefine a `fn` (E0102, E0103).
 
-### 16.12 The stages of the migration
+### 16.12 Deadlines (stage 5), and what was left
+
+A run with a time limit (`fogu:vm` with `timeout`) cannot look at the clock from compiled
+code. The runtime's watchdog raises the stack limit above any address when the time is
+over, and the code compares the stack pointer with it. A function does that where it
+starts (it always did: the stack check). In a run with a deadline every **turn of a loop**
+does too:
+
+| | |
+| --- | --- |
+| `fir.core` / `fir.num` | `cancel.point`, emitted at the start of each loop body when the unit is lowered for a run with a deadline (`ModuleContext::checked`). It may stop, so in a loop of a runtime unit it carries the frame state: the run is stopped with the loop's variables as they are |
+| code | the comparison the JIT writes (`Gen::limit_check`); the error is the runtime's (`cancelled` when the watchdog fired) |
+| the same function with and without a deadline | two codes: the session keys a function by its body, its argument types and whether it is checked, as the JIT's own keys do |
+
+Three smaller things the parity list still held, closed with it:
+
+- **a counter needs no overflow check even when its bound is not known.** `c < h` alone
+  says `c` is not the largest int, so `c + 1` fits (`ranges.rs`: a comparison with a value
+  of unknown range still gives a fact). Before, a `for` whose bounds were not small kept a
+  checked `c + 1` in its step, which made a loop with an effect in its body be declined;
+- **`xs.push(a, b, c)`** is one push per value, in order;
+- **a function reads the numbers of the outside that cannot change as constants**
+  (`const LIMIT = 50` at module level), as a loop already did;
+- **a loop that never ends** (`while true`, stopped by its deadline or an error) hands
+  nothing back: its results have the types of the variables it would hand back. A function
+  that never returns is typed as an int, as the JIT takes it.
+
+### 16.13 The stages of the migration
 
 The work for 0.8.8 is done when one understanding of the language feeds the engines: FIR
 takes everything the JIT compiles, and the part of `jit.rs` that walks the AST is removed.
@@ -1681,7 +1708,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5); texts and maps: done (§16.6); list and map literals as values: done (§16.7); sized lists: done (§16.8). Not needed for parity: `xs[i] = v` and lists of texts read by index (the JIT compiles neither) | done |
 | 3. more of the language | bit operators, `match`, `??`, `math`, `int` / `float`, sized conversions, annotations, typed natives (§16.10) | done |
 | 4. calls | between different compiled functions, a function that calls itself, functions that call each other in a cycle (§16.11) | done |
-| 5. deadlines | the checks of a run with a time limit (`fogu:vm`) | to do |
+| 5. deadlines | the checks of a run with a time limit (`fogu:vm`): `cancel.point` (§16.12) | done |
 | 6. consolidation | FIR the default; the AST front of `jit.rs` removed; everything validated again | to do |
 
 **Nothing the JIT supports may disappear silently.** Before stage 6, for every program of
@@ -1689,7 +1716,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 must be compiled with FIR too (by FIR or, until then, by the JIT behind it); the comparison
 is a test, not an impression: §16.9.
 
-### 16.13 What it does not do yet
+### 16.14 What it does not do yet
 
 
 - **The rest of the JIT's subset** (§15.4) is still compiled by the JIT from the AST. So the

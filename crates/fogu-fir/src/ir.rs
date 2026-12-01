@@ -160,6 +160,9 @@ opcodes!(Core {
     Template = "template",
     // `target[index] = value`
     IndexSet = "index.set",
+    // the start of a turn of a loop, in a run with a deadline: the run is
+    // stopped here when its time is over
+    CancelPoint = "cancel.point",
     // a value under a type annotation (`side`): itself, the float an int becomes, or an error
     Annot = "annot",
     // a list literal: a new list of its items
@@ -222,6 +225,8 @@ opcodes!(Num {
     IAbs = "i.abs",
     IMin = "i.min",
     IMax = "i.max",
+    // see `fir.core`: the stack pointer against the limit the runtime's watchdog raises
+    CancelPoint = "cancel.point",
     // a sized integer annotation (`side`): the int is in its range, or the unit fails
     IRange = "i.range",
     // `int8(x)` … `uint64(x)`, by the name of the type: the low bits, sign- or
@@ -362,14 +367,14 @@ impl Kind {
                 Core::Closure => Wide(Lead::Unit),
                 Core::Call | Core::DeferPush => Wide(Lead::Value),
                 Core::CallNative | Core::DeferPushMethod | Core::CallMethod => Wide(Lead::Name),
-                Core::TupleMake | Core::Template | Core::IndexSet | Core::ListMake | Core::MapMake => Wide(Lead::None),
+                Core::TupleMake | Core::Template | Core::IndexSet | Core::ListMake | Core::MapMake | Core::CancelPoint => Wide(Lead::None),
                 Core::Unpack => Unpack,
                 _ => Fixed(2),
             },
             Kind::Num(o) => match o {
                 Num::IConst | Num::FConst | Num::BConst | Num::SConst => Imm,
                 Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot | Num::INot | Num::FSqrt | Num::FAbs | Num::FFloor | Num::FCeil | Num::FTrunc | Num::FRound | Num::FToI | Num::BToI | Num::IAbs | Num::FToISat | Num::FF32 | Num::ListLen | Num::SFromI | Num::SFromF | Num::SFromB | Num::SLen | Num::MapLen => Fixed(1),
-                Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV | Num::VList | Num::VMap | Num::FRandom => Wide(Lead::None),
+                Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV | Num::VList | Num::VMap | Num::FRandom | Num::CancelPoint => Wide(Lead::None),
                 Num::FCall1 | Num::IRange | Num::IConv => NameValue,
                 Num::FCall2 | Num::CallTyped | Num::CallFn => Wide(Lead::Name),
                 Num::CallSelf => Wide(Lead::None),

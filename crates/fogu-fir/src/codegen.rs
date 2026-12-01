@@ -1246,6 +1246,16 @@ impl Gen<'_> {
                         }
                         Some(r)
                     }
+                    // the stack pointer against the limit, which the runtime's watchdog raises
+                    // above any address when the run's time is over (`Gen::limit_check` of its JIT)
+                    Num::CancelPoint => {
+                        let sp = self.b.ins().get_stack_pointer(types::I64);
+                        let at = self.b.ins().iconst(types::I64, self.limit_addr);
+                        let lim = self.b.ins().atomic_load(types::I64, MemFlagsData::trusted(), at);
+                        let over = self.b.ins().icmp(IntCC::UnsignedLessThan, sp, lim);
+                        self.trap(over, ops::CODE_STACK, line, oi);
+                        None
+                    }
                     Num::FSqrt => Some(self.b.ins().sqrt(x.unwrap())),
                     Num::FAbs => Some(self.b.ins().fabs(x.unwrap())),
                     Num::FFloor => Some(self.b.ins().floor(x.unwrap())),

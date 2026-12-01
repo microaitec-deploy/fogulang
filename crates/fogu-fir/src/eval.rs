@@ -386,6 +386,8 @@ impl<'g> Machine<'g> {
                             }
                             vals[res[0] as usize] = Some(EV::V(map));
                         }
+                        // (the reference evaluator runs without a deadline)
+                        Core::CancelPoint => {}
                         Core::Annot => return harness("type annotations are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)"),
                         Core::Index | Core::CallMethod | Core::Elem | Core::IndexSet => return harness("lists are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)"),
                         _ => {
@@ -446,6 +448,7 @@ impl<'g> Machine<'g> {
                             Num::IRange | Num::IConv | Num::FToISat | Num::FF32 | Num::CallTyped | Num::CallFn | Num::FSqrt | Num::FAbs | Num::FFloor | Num::FCeil | Num::FTrunc | Num::FRound | Num::FToI | Num::BToI | Num::IAbs | Num::IMin | Num::IMax | Num::FCall1 | Num::FCall2 | Num::FRandom => {
                                 return harness("natives resolved by the runtime are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)");
                             }
+                            Num::CancelPoint => EV::V(Value::Nil),
                             Num::IAnd => bin(vals, B::BitAnd)?,
                             Num::IOr => bin(vals, B::BitOr)?,
                             Num::IXor => bin(vals, B::BitXor)?,

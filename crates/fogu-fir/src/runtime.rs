@@ -35,6 +35,9 @@ struct Session {
     cycle: Option<(usize, Vec<Ty>)>,
     /// code was left half made (an internal failure): the session is not kept
     broken: bool,
+    /// what is being compiled is for a run with a deadline (its own code: the
+    /// same function without one is another entry of `fns`)
+    checked: bool,
 }
 
 thread_local! {
@@ -43,13 +46,14 @@ thread_local! {
 }
 
 /// Runs `f` with this thread's session (a new one after a redefinition).
-fn with_session<T>(limit_addr: usize, line_offset: i32, f: impl FnOnce(&mut Session) -> Option<T>) -> Option<T> {
+fn with_session<T>(limit_addr: usize, line_offset: i32, checked: bool, f: impl FnOnce(&mut Session) -> Option<T>) -> Option<T> {
     let epoch = fogu_core::runtime::environment::redefine_epoch();
     let mut s = SESSION.with(|s| s.borrow_mut().take());
     if !matches!(&s, Some(x) if x.limit_addr == limit_addr && x.epoch == epoch) {
-        s = Some(Session { limit_addr, epoch, native: Native::for_runtime(limit_addr, line_offset).ok()?, fns: HashMap::new(), building: Vec::new(), keep: Vec::new(), cycle: None, broken: false });
+        s = Some(Session { limit_addr, epoch, native: Native::for_runtime(limit_addr, line_offset).ok()?, fns: HashMap::new(), building: Vec::new(), keep: Vec::new(), cycle: None, broken: false, checked: false });
     }
     let mut sess = s?;
+    sess.checked = checked;
     let r = f(&mut sess);
     sess.building.clear();
     sess.cycle = None;
@@ -209,6 +213,7 @@ pub fn may_leave(kind: crate::ir::Kind) -> bool {
                 | Num::IConv
                 | Num::CallTyped
                 | Num::CallFn
+                | Num::CancelPoint
                 | Num::ListGetI
                 | Num::ListGetF
                 | Num::ListGetB
@@ -353,7 +358,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
             }
         }
     }
-    let ctx = ModuleContext { file: "<loop>".to_string(), names: shadowed(a.env) };
+    let ctx = ModuleContext { file: "<loop>".to_string(), names: shadowed(a.env), checked: a.checked };
     let group = why("loop", lower::lower_runtime_loop(&rt, &names, &consts, &ctx))?;
     let check = cfg!(debug_assertions);
     if check {
@@ -363,7 +368,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     let mut callees = Vec::new();
     let natives = natives_of(&group.units[0], a.env, None, &mut callees);
     let facts = Facts { params, self_stable: false, ranges, elems, packed, natives };
-    with_session(a.limit_addr, a.line_offset, |sess| {
+    with_session(a.limit_addr, a.line_offset, a.checked, |sess| {
         // (the functions the loop calls are compiled first, for the types it calls them with)
         let unit = why("loop", num::specialize_with(&group, 0, &facts, check, &mut |f, tys| function(sess, &callees[f as usize], tys).map(|(s, t)| (s, num::L::of(t)))))?;
         let t = unit.terminator(0);
@@ -383,11 +388,11 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
 }
 
 /// A hot function called with numbers: its code for these argument types, and its entry.
-fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> Option<(usize, u8)> {
+fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32, checked: bool) -> Option<(usize, u8)> {
     let Some(tys) = tys.iter().map(|t| ty_of(*t)).collect::<Option<Vec<Ty>>>() else {
         return why(&f.name, Err("an argument that is not a number or a bool"));
     };
-    with_session(limit_addr, line_offset, |sess| {
+    with_session(limit_addr, line_offset, checked, |sess| {
         let (spec, ret) = function(sess, f, &tys)?;
         let addr = sess.native.entry(spec).ok()?;
         let ret = match ret {
@@ -403,7 +408,7 @@ fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> 
 /// the runtime, or by a unit that calls it. Compiled once. Functions that
 /// call each other in a cycle are compiled together, at the outermost of them.
 fn function(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
-    let key = (Rc::as_ptr(&f.body) as usize, tys.to_vec());
+    let key = (Rc::as_ptr(&f.body) as usize | sess.checked as usize, tys.to_vec());
     if let Some(known) = sess.fns.get(&key) {
         return *known;
     }
@@ -454,11 +459,11 @@ struct Member {
 /// converted, calling the others by names declared for those types; (3) the
 /// code of each. A function that cannot be converted makes none of them compiled.
 fn cycle(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
-    fn member(members: &mut Vec<Member>, f: &Rc<FnValue>, tys: &[Ty]) -> Option<usize> {
+    fn member(members: &mut Vec<Member>, f: &Rc<FnValue>, tys: &[Ty], checked: bool) -> Option<usize> {
         if let Some(i) = members.iter().position(|m| Rc::ptr_eq(&m.f.body, &f.body) && m.tys == tys) {
             return Some(i);
         }
-        let (group, facts, callees) = prepare(f, tys)?;
+        let (group, facts, callees) = prepare(f, tys, checked)?;
         members.push(Member { f: Rc::clone(f), tys: tys.to_vec(), group, facts, callees, ret: num::L::Bot, spec: 0 });
         Some(members.len() - 1)
     }
@@ -471,11 +476,11 @@ fn cycle(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
         let (group, facts, callees) = (members[i].group.clone(), members[i].facts.clone(), members[i].callees.clone());
         let ret = num::results_of(&group, 0, &facts, &mut |g, tys| {
             let callee = &callees[g as usize];
-            let key = (Rc::as_ptr(&callee.body) as usize, tys.to_vec());
+            let key = (Rc::as_ptr(&callee.body) as usize | sess.checked as usize, tys.to_vec());
             if let Some(known) = sess.fns.get(&key) {
                 return known.map(|(s, t)| (s, num::L::of(t)));
             }
-            let j = member(members, callee, tys)?;
+            let j = member(members, callee, tys, sess.checked)?;
             Some((0, infer(sess, members, j, seen, changed)))
         });
         let new = match ret.as_deref() {
@@ -489,7 +494,7 @@ fn cycle(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
         new
     }
     let mut members: Vec<Member> = Vec::new();
-    let root = member(&mut members, f, tys)?;
+    let root = member(&mut members, f, tys, sess.checked)?;
     for _ in 0..16 {
         let (mut seen, mut changed) = (Vec::new(), false);
         infer(sess, &mut members, root, &mut seen, &mut changed);
@@ -516,7 +521,7 @@ fn cycle(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
         let m = &members[i];
         let unit = num::specialize_with(&m.group, 0, &m.facts, check, &mut |g, tys| {
             let callee = &m.callees[g as usize];
-            let key = (Rc::as_ptr(&callee.body) as usize, tys.to_vec());
+            let key = (Rc::as_ptr(&callee.body) as usize | sess.checked as usize, tys.to_vec());
             if let Some(known) = sess.fns.get(&key) {
                 return known.map(|(s, t)| (s, num::L::of(t)));
             }
@@ -536,7 +541,7 @@ fn cycle(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
         }
     }
     for m in &members {
-        sess.fns.insert((Rc::as_ptr(&m.f.body) as usize, m.tys.clone()), Some((m.spec, ty(m.ret)?)));
+        sess.fns.insert((Rc::as_ptr(&m.f.body) as usize | sess.checked as usize, m.tys.clone()), Some((m.spec, ty(m.ret)?)));
         sess.keep.push(Rc::clone(&m.f));
     }
     Some((members[root].spec, ty(members[root].ret)?))
@@ -544,7 +549,7 @@ fn cycle(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
 
 /// A function lowered for these argument types: its unit, the facts of the
 /// requester, the functions it calls.
-fn prepare(f: &Rc<FnValue>, tys: &[Ty]) -> Option<(crate::ir::Group, Facts, Vec<Rc<FnValue>>)> {
+fn prepare(f: &Rc<FnValue>, tys: &[Ty], checked: bool) -> Option<(crate::ir::Group, Facts, Vec<Rc<FnValue>>)> {
     if f.params.len() != tys.len() {
         return why(&f.name, Err("a call with another number of arguments"));
     }
@@ -557,8 +562,26 @@ fn prepare(f: &Rc<FnValue>, tys: &[Ty]) -> Option<(crate::ir::Group, Facts, Vec<
     let file = f.module.as_deref().unwrap_or("<fn>").to_string();
     // (the natives a unit calls by name must be the natives: a program that
     // redefines `print` makes the name its own)
-    let ctx = ModuleContext { file, names: shadowed(env) };
-    let group = why(&f.name, lower::lower_body(&f.name, &f.params, &f.body, &ctx))?;
+    let ctx = ModuleContext { file, names: shadowed(env), checked };
+    // what the function reads from outside that is a number and cannot change
+    let (free, assigned) = crate::scan::free_names(&f.params, &f.body);
+    let mut consts: Vec<(String, lower::Outer)> = Vec::new();
+    for n in free {
+        if assigned.contains(&n) || consts.iter().any(|(c, _)| *c == n) {
+            continue;
+        }
+        if let Some(b) = env.borrow().lookup(&n) {
+            if !b.mutable && b.stable {
+                match b.value {
+                    Value::Int(x) => consts.push((n, lower::Outer::Int(x))),
+                    Value::Float(x) => consts.push((n, lower::Outer::Float(x))),
+                    Value::Bool(x) => consts.push((n, lower::Outer::Bool(x))),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let group = why(&f.name, lower::lower_body_with(&f.name, &f.params, &f.body, &ctx, &consts))?;
     let check = cfg!(debug_assertions);
     if check {
         crate::verify::group(&group).ok()?;
@@ -571,7 +594,7 @@ fn prepare(f: &Rc<FnValue>, tys: &[Ty]) -> Option<(crate::ir::Group, Facts, Vec<
 }
 
 fn build(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
-    let (group, facts, callees) = prepare(f, tys)?;
+    let (group, facts, callees) = prepare(f, tys, sess.checked)?;
     let check = cfg!(debug_assertions);
     let unit = why(&f.name, num::specialize_with(&group, 0, &facts, check, &mut |g, tys| function(sess, &callees[g as usize], tys).map(|(s, t)| (s, num::L::of(t)))))?;
     let ret = match unit.results.first()? {

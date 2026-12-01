@@ -448,7 +448,7 @@ impl Infer<'_, '_> {
 /// May an op of this kind fail for good (an overflow, a division by zero)?
 /// Such an op leaves a loop at the op, with its frame state if it has one (§16.5).
 pub fn may_stop(kind: Kind) -> bool {
-    matches!(kind, Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr | Num::IAbs | Num::FToI | Num::IRange | Num::IConv | Num::CallTyped | Num::CallFn) | Kind::Core(Core::Annot | Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg | Core::Shl | Core::Shr | Core::Call | Core::CallMethod) | Kind::Cf(Cf::NoMatch))
+    matches!(kind, Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr | Num::IAbs | Num::FToI | Num::IRange | Num::IConv | Num::CallTyped | Num::CallFn | Num::CancelPoint) | Kind::Core(Core::CancelPoint | Core::Annot | Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg | Core::Shl | Core::Shr | Core::Call | Core::CallMethod) | Kind::Cf(Cf::NoMatch))
 }
 
 /// Is this native, of an argument of this type, the argument itself?
@@ -553,8 +553,13 @@ fn convert_in<'r>(g: &Group, idx: usize, facts: &Facts, callee: &std::cell::RefC
     d.live_in = u.live_in.clone();
     d.live_out = u.live_out.clone();
     d.param_ranges = facts.ranges.clone();
-    for r in &ret {
-        d.results.push(r.ty().ok_or_else(|| no("a result whose type is not known", 0))?);
+    for (i, r) in ret.iter().enumerate() {
+        // a loop that never ends (`while true`, stopped by a deadline or an error) hands
+        // nothing back: its result has the type of the variable it would have handed back
+        let never = (*r == L::Bot && u.kind == UnitKind::Loop).then(|| u.live_out.get(i).and_then(|n| u.live_in.iter().position(|m| m == n)).and_then(|p| facts.params.get(p).copied())).flatten();
+        // (a function that never returns gives nothing: an int, as the runtime's JIT takes it)
+        let never = never.or((*r == L::Bot && u.kind == UnitKind::Function).then_some(Ty::Int));
+        d.results.push(r.ty().or(never).ok_or_else(|| no("a result whose type is not known", 0))?);
     }
     // identity (§16.5, contract 2): a list is the program's own object, reached
     // through its slot. A variable that changes list, a list chosen where paths
@@ -879,6 +884,7 @@ fn convert_in<'r>(g: &Group, idx: usize, facts: &Facts, callee: &std::cell::RefC
                             return Err(no(&format!("'{}', read from the environment, is not a function FIR knows", u.name_of(op.a)), line));
                         }
                     }
+                    Core::CancelPoint => out(&mut d, Num::CancelPoint, NONE, NONE, Vec::new(), Vec::new()),
                     Core::Annot => match annot_out(u, op.a, l(op.b)) {
                         Some(fogu_core::runtime::jit::AnnOut::Ok) => {}
                         Some(fogu_core::runtime::jit::AnnOut::IntAsFloat) => out(&mut d, Num::IToF, resolve(op.b, line)?, NONE, Vec::new(), vec![new_res(0)?]),
@@ -1056,7 +1062,9 @@ fn convert_in<'r>(g: &Group, idx: usize, facts: &Facts, callee: &std::cell::RefC
                                 }
                                 out(&mut d, Num::SLen, resolve(recv, line)?, NONE, Vec::new(), vec![new_res(0)?]);
                             }
-                            (L::List, "push", [v]) if slot => {
+                            // (`xs.push(a, b, c)`: each value in order)
+                            (L::List, "push", vs) if slot && !vs.is_empty() => {
+                              for v in vs.iter() {
                                 use fogu_core::runtime::array::{STORE_BOOL, STORE_FLOAT, STORE_INT};
                                 let kind = match (sized(recv), l(*v)) {
                                     // a sized list: what its kind always holds is pushed as it is;
@@ -1075,6 +1083,7 @@ fn convert_in<'r>(g: &Group, idx: usize, facts: &Facts, callee: &std::cell::RefC
                                     _ => return Err(no("a push of something that is not a number, a bool, a text or a literal", line)),
                                 };
                                 out(&mut d, kind, resolve(recv, line)?, resolve(*v, line)?, Vec::new(), Vec::new());
+                              }
                             }
                             _ => return Err(no(&format!("the method '{}' of something that is not a slot that has it", name), line)),
                         }

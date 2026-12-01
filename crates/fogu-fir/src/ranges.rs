@@ -223,7 +223,8 @@ pub fn analyze(u: &Unit) -> Ranges {
             let ss = u.op_succs(t);
             // `x op y` true and false, as bounds of x from y and of y from x
             for (x, y, flip) in [(cmp.a, cmp.b, false), (cmp.b, cmp.a, true)] {
-                let Some((ymin, ymax)) = r.of(y, b) else { continue };
+                // (nothing known of `y`: still, `x < y` says `x` is not the largest int — so `x + 1` fits)
+                let (ymin, ymax) = r.of(y, b).unwrap_or((i64::MIN, i64::MAX));
                 let k = match (k, flip) {
                     (Num::ICmpLt, true) => Num::ICmpGt,
                     (Num::ICmpLe, true) => Num::ICmpGe,
