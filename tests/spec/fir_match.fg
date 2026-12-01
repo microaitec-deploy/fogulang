@@ -1,0 +1,81 @@
+// `match` in compiled code: literals, alternatives, a name, a guard, the
+// wildcard; as a value and as a statement
+fn kind(n) {
+    return match n {
+        0 => 100
+        1 | 2 | 3 => 200
+        x if x < 0 => -x
+        x if x % 2 == 0 => x / 2
+        _ => n * 3 + 1
+    }
+}
+let total = 0
+for i in -50..400 { total = total + kind(i) }
+print(total, kind(0), kind(2), kind(-7), kind(10), kind(11))
+
+// in a loop, as a value; an arm that is an `if` used as a value
+fn steps(n) {
+    let a = 0
+    let b = 0.0
+    let odd = false
+    for i in 0..n {
+        a = a + match i % 5 {
+            0 => 1
+            1 | 2 => i
+            _ => -1
+        }
+        b = b + match i % 3 {
+            0 => 0.5
+            k => if k > 1 { 2.0 * k } else { 0.25 }
+        }
+        odd = match i % 2 { 0 => false, _ => !odd }
+    }
+    print("steps", a, b, odd)
+}
+steps(500)
+
+// as a statement: each arm an effect; a guard that reads a variable of the loop
+fn tally(n) {
+    let small = 0
+    let big = 0
+    let seen = []
+    for i in 0..n {
+        match i % 7 {
+            0 => seen.push(i)
+            v if v > small % 5 => big = big + v
+            _ => small = small + 1
+        }
+    }
+    print("tally", small, big, seen.len(), seen[seen.len() - 1])
+}
+tally(600)
+
+// bools and floats as subjects
+fn pick(flag, x) {
+    return match flag {
+        true => match x { 1.5 => 10, _ => 20 }
+        false => 30
+    }
+}
+let p = 0
+for i in 0..300 { p = p + pick(i % 3 == 0, 1.5) + pick(i % 2 == 0, 2.5) }
+print(p)
+
+// a subject evaluated once, a pattern evaluated when tried
+fn once(n) {
+    let calls = 0
+    let hits = 0
+    for i in 0..n {
+        calls = calls + 1
+        hits = hits + match calls % 4 {
+            1 => 1
+            2 => 2
+            _ => 0
+        }
+    }
+    print("once", calls, hits)
+}
+once(400)
+
+// (a match without an arm for everything is refused before the program runs:
+// `error[E0203]: non-exhaustive match`)

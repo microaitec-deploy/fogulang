@@ -988,7 +988,7 @@ The prototype is `crates/fogu-fir` on the branch `fir-prototype`: 11 source file
 | `defer`: order, values taken at the `defer`, every exit, `?`, an action that fails, two that fail, a body that fails, an argument that fails (not registered), a `defer` inside an action, a method | as the interpreter |
 | closures by value and by cell, a cell shared by two closures, closures in closures; every row of `?`; `break` / `continue` / nested loops | as the interpreter |
 | golden FIR of `fib` (core, num), the `loop.fg` and `mandel.fg` loops (num), a closure, `?`, `defer`, a folded function | pinned in `tests/fir/golden/` |
-| structs, `match`, `fg`, annotations, a top-level `return` | `Unsupported`, with the line |
+| structs, `fg`, annotations, a top-level `return` | `Unsupported`, with the line |
 
 `cargo test --release` at the root (the language's own suite) passes unchanged.
 
@@ -1479,7 +1479,51 @@ read a global (`math`, another function); 3 pushes to something that is not a sl
 The count is of compilations in `tests/spec`, a sample: it says what is left of *this*
 suite, not what share of the language FIR covers.
 
-### 16.10 The stages of the migration
+### 16.10 More of the language (stage 3), by family
+
+Each family has its own program in `tests/spec` and its own check in `tests/proto.rs`.
+
+**Bit operators** (`& | ^ ~ << >>`).
+
+| | |
+| --- | --- |
+| `fir.core` | `band`, `bor`, `bxor`, `shl`, `shr` were there; `bnot` is new. Their meaning is the interpreter's (`eval_binary`; `~` as `eval_unary`) |
+| `fir.num` | `i.and`, `i.or`, `i.xor`, `i.not`: ints only, cannot fail. `i.shl`, `i.shr`: a negative count is the interpreter's error (`negative shift count`), so they may stop and carry a frame state in a loop; 64 or more gives 0 (`>>`: the sign), written as the JIT writes it |
+| ranges | `x & m` with `m` not negative is in `0 ..= m`; a value that is not negative stays so under `>>` — the facts the JIT took from masks, now in `ranges.rs` |
+| not ints | no `fir.num` form: the interpreter reports `operator not applicable …` |
+| `fir_bits.fg` | a hash mixed with every operator; masks as indexes and divisors; shifts by 0 to 69 of positive and negative values; a negative count after pushes, reported at its line with the variables as they were; `\|` with a float |
+
+**`match`** is not an op: it is control flow made of the ops the language already has.
+
+| | |
+| --- | --- |
+| the subject | evaluated once |
+| a literal, `a \| b \| c` | `eq %pattern, %subject` and a `cond_br`, in order; each pattern is evaluated when it is tried |
+| a name, a name with a guard | the name is the subject's value in the arm's scope; the guard is a condition |
+| `_`, a name without a guard | always matches: the arms after it are not lowered |
+| the value | the arms meet as the branches of an `if` do: a block argument |
+| no arm | a terminator, `no_match`: the unit fails with the interpreter's error. Like every op that fails for good it carries a frame state in a loop (`no_match() state [..]`). `fogu check` refuses a `match` that does not cover everything before the program runs (E0203), so this is the lowering being faithful, not a path a checked program takes |
+| `fir_match.fg` | literals, alternatives, guards and the wildcard, as a value and as a statement; an arm that is an `if` used as a value; arms that push and assign; bools and floats as subjects; a subject with an effect, evaluated once |
+
+Lowering `match` showed a fault in the scans that run before the lowering (`scan.rs`): they
+did not look inside the arms, so a variable assigned in an arm was not carried by its loop
+and its value was lost. `fir_match.fg` caught it (`tally`); the scans now walk arms, map
+literals, indexes and block expressions, and a prototype test pins what a loop carries.
+**A construct added to the lowering must be added to the scans**: both read the AST.
+
+**`a ?? b`**: `a` unless it is nil, then `b` — which is not evaluated otherwise.
+
+| | |
+| --- | --- |
+| `fir.core` | `is_nil %a` and a `cond_br`, like `&&` and `\|\|` |
+| a value of a known type | a number, a bool, a text or a slot is never nil. The conversion writes the test as `false`, folds the branch and drops the other side, then converts again: `b` — which may be of another type, may fail, may have effects — is not part of the unit, because it is never run |
+| the inference | follows the side that replaces a nil `a` only once `a` may be nil (it tracks which blocks a path can reach). Without that, a `b` of another type would decide the type of the variable the loop carries, although it never runs |
+| a value that may be nil | (a missing key of a map) is a read that restarts: the interpreter evaluates `??` |
+| `fir_coalesce.fg` | ints, floats, bools, map and list reads on the left; a right side that would divide by zero, or join a number with a text, never run; a right side of another type; missing keys; a function called with numbers, with nil and with a text |
+
+Still to do in this stage: `math` and the typed natives, type annotations, sized numbers.
+
+### 16.11 The stages of the migration
 
 The work for 0.8.8 is done when one understanding of the language feeds the engines: FIR
 takes everything the JIT compiles, and the part of `jit.rs` that walks the AST is removed.
@@ -1489,7 +1533,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | functions of numbers | lowering, facts, code, the hook | done (§16.1) |
 | 1. loops | `while`, `for a..b` over number slots | done (§16.3) |
 | 2. dynamic structures | lists of numbers: done (§16.4); errors after an effect (frame states, contract 1) and identity of objects (contract 2): done (§16.5); texts and maps: done (§16.6); list and map literals as values: done (§16.7); sized lists: done (§16.8). Not needed for parity: `xs[i] = v` and lists of texts read by index (the JIT compiles neither) | done |
-| 3. more of the language | `match`, the `math` and typed natives, sized numbers and annotations | to do |
+| 3. more of the language | bit operators, `match`, `??`: done (§16.10). To do: the `math` and typed natives, annotations, sized numbers | in progress |
 | 4. calls | between different compiled functions; mutual recursion | to do |
 | 5. deadlines | the checks of a run with a time limit (`fogu:vm`) | to do |
 | 6. consolidation | FIR the default; the AST front of `jit.rs` removed; everything validated again | to do |
@@ -1499,7 +1543,7 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 must be compiled with FIR too (by FIR or, until then, by the JIT behind it); the comparison
 is a test, not an impression: §16.9.
 
-### 16.11 What it does not do yet
+### 16.12 What it does not do yet
 
 
 - **The rest of the JIT's subset** (§15.4) is still compiled by the JIT from the AST. So the

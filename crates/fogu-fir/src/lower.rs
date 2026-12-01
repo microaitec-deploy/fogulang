@@ -8,7 +8,7 @@
 
 use crate::ir::*;
 use crate::scan::{self, Ev};
-use fogu_core::runtime::ast::{BinaryOp, Expr, LogicalOp, Stmt, UnaryOp};
+use fogu_core::runtime::ast::{BinaryOp, Expr, LogicalOp, MatchArm, Pattern, Stmt, UnaryOp};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -415,7 +415,7 @@ impl<'a, 'm> Fx<'a, 'm> {
         op.wide = wide;
         op.res = tys.iter().map(|t| self.d.value(*t, Origin::Result)).collect();
         // an op that may fail for good, in the loop of the unit: the loop's variables as they are here
-        if self.no_state == 0 && matches!(kind, Kind::Core(Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg)) {
+        if self.no_state == 0 && crate::num::may_stop(kind) {
             if let Some(vars) = &self.frame_vars {
                 op.stops = true;
                 op.state = self.values_of(vars);
@@ -431,6 +431,13 @@ impl<'a, 'm> Fx<'a, 'm> {
         op.a = a;
         op.wide = wide;
         op.succs = succs;
+        // a terminator that fails for good, in the loop of the unit: the loop's variables as they are here
+        if self.no_state == 0 && crate::num::may_stop(kind) {
+            if let Some(vars) = &self.frame_vars {
+                op.stops = true;
+                op.state = self.values_of(vars);
+            }
+        }
         self.push(op);
         self.cur = None;
     }
@@ -732,7 +739,9 @@ impl<'a, 'm> Fx<'a, 'm> {
             Stmt::Interface(_) => return unsupported("interface", self.line),
             Stmt::Import { .. } | Stmt::Export(_) => return unsupported("import / export", self.line),
             Stmt::Select { .. } => return unsupported("select", self.line),
-            Stmt::MatchStmt { .. } => return unsupported("match", self.line),
+            Stmt::MatchStmt { subject, arms } => {
+                self.match_arms(subject, arms, false)?;
+            }
             Stmt::SendStmt { .. } => return unsupported("channel send", self.line),
             Stmt::Line(_) => {}
         }
@@ -985,7 +994,7 @@ impl<'a, 'm> Fx<'a, 'm> {
                 match op {
                     UnaryOp::Neg => self.emit(Kind::Core(Core::Neg), r, NONE, Vec::new(), &[Ty::Any]),
                     UnaryOp::Not => self.emit(Kind::Core(Core::Not), r, NONE, Vec::new(), &[Ty::Bool]),
-                    UnaryOp::BitNot => return unsupported("operator '~'", self.line),
+                    UnaryOp::BitNot => self.emit(Kind::Core(Core::BitNot), r, NONE, Vec::new(), &[Ty::Any]),
                 }
             }
             Expr::Binary { left, op, right } => {
@@ -994,14 +1003,18 @@ impl<'a, 'm> Fx<'a, 'm> {
                 self.binary(*op, l, r)
             }
             Expr::Logical { left, op, right } => {
-                if matches!(op, LogicalOp::Coalesce) {
-                    return unsupported("operator '??'", self.line);
-                }
-                // the value of `a && b` is `a` when it is falsy, else `b` (`||`: the reverse)
+                // the value of `a && b` is `a` when it is falsy, else `b` (`||`: the reverse);
+                // the value of `a ?? b` is `a` unless it is nil, else `b`
                 let l = self.expr(left)?;
-                let c = if self.ty(l) == Ty::Bool { l } else { self.emit(Kind::Core(Core::Truthy), l, NONE, Vec::new(), &[Ty::Bool]) };
+                let c = if matches!(op, LogicalOp::Coalesce) {
+                    self.emit(Kind::Core(Core::IsNil), l, NONE, Vec::new(), &[Ty::Bool])
+                } else if self.ty(l) == Ty::Bool {
+                    l
+                } else {
+                    self.emit(Kind::Core(Core::Truthy), l, NONE, Vec::new(), &[Ty::Bool])
+                };
                 let (rhs, skip) = (self.d.block(), self.d.block());
-                let (t, f) = if matches!(op, LogicalOp::And) { (rhs, skip) } else { (skip, rhs) };
+                let (t, f) = if matches!(op, LogicalOp::And | LogicalOp::Coalesce) { (rhs, skip) } else { (skip, rhs) };
                 self.terminate(Kind::Cf(Cf::CondBr), c, Vec::new(), vec![DSucc { block: t, args: Vec::new() }, DSucc { block: f, args: Vec::new() }]);
                 let s0 = self.snap();
                 self.cur = Some(rhs);
@@ -1118,9 +1131,107 @@ impl<'a, 'm> Fx<'a, 'm> {
             Expr::New { .. } => return unsupported("struct", self.line),
             Expr::Fg { .. } => return unsupported("fg", self.line),
             Expr::Chan { .. } | Expr::Recv { .. } => return unsupported("channel", self.line),
-            Expr::Match { .. } => return unsupported("match", self.line),
-            Expr::Block { .. } => return unsupported("'if' used as a value", self.line),
+            Expr::Match { subject, arms } => match self.match_arms(subject, arms, true)? {
+                Some(v) => v,
+                // every arm left (a `return` in each): nothing follows
+                None => return unsupported("a match that no path comes out of", self.line),
+            },
+            // statements, then a value, in a scope of their own
+            Expr::Block { body, value } => {
+                self.scopes.push(self.vars.len());
+                let r = self.stmts(body).and_then(|_| if self.cur.is_some() { self.expr(value) } else { unsupported("control flow that leaves a block used as a value", self.line) });
+                let mark = self.scopes.pop().unwrap();
+                self.vars.truncate(mark);
+                r?
+            }
         })
+    }
+
+    /// `match`: the subject once, then the arms in order — each pattern a test
+    /// with the ops of the language (`eq`, a guard as a condition), the first
+    /// that holds gives the value. No arm: `no_match`, the interpreter's error.
+    fn match_arms(&mut self, subject: &Expr, arms: &[MatchArm], want_value: bool) -> Result<Option<ValueId>, Unsupported> {
+        let sv = self.expr(subject)?;
+        let mut ends: Vec<Pred> = Vec::new();
+        let mut open = true;
+        for arm in arms {
+            self.scopes.push(self.vars.len());
+            let r = self.match_arm(sv, arm, want_value, &mut ends);
+            let mark = self.scopes.pop().unwrap();
+            self.vars.truncate(mark);
+            // (an arm that always matches: the ones after it are never reached)
+            if r? {
+                open = false;
+                break;
+            }
+        }
+        if open {
+            self.terminate(Kind::Cf(Cf::NoMatch), NONE, Vec::new(), Vec::new());
+        }
+        Ok(self.merge(ends))
+    }
+
+    /// One arm. Leaves `self.cur` where the next arm is tried; `true` when the
+    /// pattern always matches (then nothing comes after it).
+    fn match_arm(&mut self, sv: ValueId, arm: &MatchArm, want_value: bool, ends: &mut Vec<Pred>) -> Result<bool, Unsupported> {
+        // the test: `cur` becomes the arm's body; `next` is where a failed test goes
+        let mut next: Option<usize> = None;
+        let mut test = |fx: &mut Self, e: &Expr, body: usize, last: bool| -> Result<(), Unsupported> {
+            let before = fx.snap();
+            let pv = fx.expr(e)?;
+            if fx.snap() != before {
+                return unsupported("a pattern that assigns a variable", fx.line);
+            }
+            let eq = fx.emit(Kind::Core(Core::Eq), pv, sv, Vec::new(), &[Ty::Bool]);
+            let other = fx.d.block();
+            fx.terminate(Kind::Cf(Cf::CondBr), eq, Vec::new(), vec![DSucc { block: body, args: Vec::new() }, DSucc { block: other, args: Vec::new() }]);
+            if last {
+                next = Some(other);
+            } else {
+                fx.cur = Some(other);
+            }
+            Ok(())
+        };
+        match &arm.pattern {
+            Pattern::Wildcard => {}
+            Pattern::Ident(name) | Pattern::IdentBind { name, guard: None } => self.declare(name, sv),
+            Pattern::IdentBind { name, guard: Some(g) } => {
+                self.declare(name, sv);
+                let c = self.cond(g)?;
+                let (body, other) = (self.d.block(), self.d.block());
+                self.terminate(Kind::Cf(Cf::CondBr), c, Vec::new(), vec![DSucc { block: body, args: Vec::new() }, DSucc { block: other, args: Vec::new() }]);
+                self.cur = Some(body);
+                next = Some(other);
+            }
+            Pattern::Literal(e) => {
+                let body = self.d.block();
+                test(self, e, body, true)?;
+                self.cur = Some(body);
+            }
+            Pattern::Or(pats) => {
+                let body = self.d.block();
+                let mut always = false;
+                for (i, p) in pats.iter().enumerate() {
+                    match p {
+                        Pattern::Literal(e) => test(self, e, body, i + 1 == pats.len())?,
+                        Pattern::Wildcard => {
+                            self.br(body, Vec::new());
+                            always = true;
+                            break;
+                        }
+                        _ => return unsupported("a name among the alternatives of a pattern", self.line),
+                    }
+                }
+                let _ = always;
+                self.cur = Some(body);
+            }
+        }
+        let at_test = self.snap();
+        let v = self.expr(&arm.body)?;
+        ends.push((self.cur, self.snap(), want_value.then_some(v)));
+        self.restore(&at_test);
+        self.cur = next;
+        Ok(next.is_none())
     }
 
     fn binary(&mut self, op: BinaryOp, l: ValueId, r: ValueId) -> ValueId {

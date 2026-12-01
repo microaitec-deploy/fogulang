@@ -47,7 +47,13 @@ pub fn core_pure(o: Core, a: Value, b: Option<Value>) -> Option<Result<Value, St
     Some(match o {
         Core::Neg => neg(a),
         Core::Not => Ok(Value::Bool(!a.is_truthy())),
+        // (as `Interpreter::eval_unary`)
+        Core::BitNot => match a {
+            Value::Int(n) => Ok(Value::Int(!n)),
+            other => Err(format!("operator '~' not applicable to '{}'", other.type_name())),
+        },
         Core::Truthy => Ok(Value::Bool(a.is_truthy())),
+        Core::IsNil => Ok(Value::Bool(matches!(a, Value::Nil))),
         _ => eval_binary(a, binop(o)?, b?),
     })
 }

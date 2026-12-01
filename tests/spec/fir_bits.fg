@@ -1,0 +1,70 @@
+// bit operators in compiled code: `& | ^ ~ << >>` on ints, with the
+// interpreter's rules for shifts
+fn mix(n) {
+    let h = 1469598103934665603
+    let acc = 0
+    for i in 0..n {
+        h = (h ^ i) & 281474976710655
+        h = (h << 5) | (h >> 43)
+        acc = acc ^ (~h & 255)
+        acc = acc + (i & 7) * (i | 1) - (i ^ 3)
+    }
+    return acc
+}
+print(mix(1000), mix(5000))
+
+// masks give ranges: a divisor and an index made from them
+fn masked(n) {
+    let xs = [10, 20, 30, 40, 50, 60, 70, 80]
+    let s = 0
+    for i in 0..n {
+        s = s + xs[i & 7] + (i >> 3) % 5 + i / ((i & 3) + 1)
+    }
+    return s
+}
+print(masked(4000))
+
+// shifts: 64 or more gives 0 (or the sign), negative values keep their sign
+fn shifts(n) {
+    let a = 0
+    let b = 0
+    let c = 0
+    for i in 0..n {
+        a = a + (1 << (i % 70))  % 1000
+        b = b + ((-1024 - i) >> (i % 70))
+        c = c + (9223372036854775807 >> (i % 66)) % 97 + ((-i) << 2)
+    }
+    print("shifts", a, b, c)
+}
+shifts(700)
+
+// in a function called with ints, and with bools (not a bit operator on them)
+fn low(x, k) { return (x >> k) & 1 }
+let ones = 0
+for i in 0..600 { ones = ones + low(i, i % 9) + low(~i, 3) }
+print(ones)
+
+// a negative shift count is an error at its line; what came before stays
+fn bad(n) {
+    let out = []
+    let v = 1
+    defer { print("bad", out.len(), v) }
+    for i in 0..n {
+        out.push(i)
+        v = v ^ i
+        v = v << (40 - i)
+    }
+}
+fg fn() { bad(100) }()
+Fogu.sleep(20ms)
+
+// bits of something that is not an int: the interpreter reports it
+fn wrong(n) {
+    let t = 0
+    for i in 0..n {
+        t = t + (i & 1)
+        if i == 55 { t = t | 1.5 }
+    }
+    return t
+}
+print(wrong(100))

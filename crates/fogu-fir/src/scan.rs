@@ -3,7 +3,7 @@
 //! `break` of its own, whether a statement calls anything but a native.
 //! One walker, events in source order.
 
-use fogu_core::runtime::ast::{Expr, Stmt};
+use fogu_core::runtime::ast::{Expr, MatchArm, Pattern, Stmt};
 
 pub enum Ev<'a> {
     Use(&'a str),
@@ -83,12 +83,39 @@ pub fn stmt<'a>(s: &'a Stmt, f: &mut dyn FnMut(Ev<'a>)) {
             expr(e, f);
         }
         Stmt::Deferring(b) => stmts(b, f),
-        Stmt::MatchStmt { subject, .. } => expr(subject, f),
+        Stmt::MatchStmt { subject, arms } => {
+            expr(subject, f);
+            match_arms(arms, f);
+        }
         Stmt::SendStmt { chan, value } => {
             expr(chan, f);
             expr(value, f);
         }
         _ => {}
+    }
+}
+
+/// The arms of a `match`: each one a scope, with the name its pattern binds.
+fn match_arms<'a>(arms: &'a [MatchArm], f: &mut dyn FnMut(Ev<'a>)) {
+    fn pattern<'a>(p: &'a Pattern, f: &mut dyn FnMut(Ev<'a>)) {
+        match p {
+            Pattern::Wildcard => {}
+            Pattern::Literal(e) => expr(e, f),
+            Pattern::Ident(name) => f(Ev::Decl(name)),
+            Pattern::IdentBind { name, guard } => {
+                f(Ev::Decl(name));
+                if let Some(g) = guard {
+                    expr(g, f);
+                }
+            }
+            Pattern::Or(ps) => ps.iter().for_each(|x| pattern(x, f)),
+        }
+    }
+    for a in arms {
+        f(Ev::EnterScope);
+        pattern(&a.pattern, f);
+        expr(&a.body, f);
+        f(Ev::ExitScope);
     }
 }
 
@@ -146,7 +173,10 @@ pub fn expr<'a>(e: &'a Expr, f: &mut dyn FnMut(Ev<'a>)) {
             }
         }
         Expr::Recv { chan } => expr(chan, f),
-        Expr::Match { subject, .. } => expr(subject, f),
+        Expr::Match { subject, arms } => {
+            expr(subject, f);
+            match_arms(arms, f);
+        }
         Expr::Try { expr: x } => expr(x, f),
         Expr::Block { body, value } => {
             f(Ev::EnterScope);
@@ -237,6 +267,10 @@ fn fn_bodies_stmt(s: &Stmt, out: &mut Vec<(Vec<String>, Vec<String>)>) {
             fn_bodies_expr(iter, out);
             fn_bodies_stmt(body, out);
         }
+        Stmt::MatchStmt { subject, arms } => {
+            fn_bodies_expr(subject, out);
+            fn_bodies_arms(arms, out);
+        }
         _ => {}
     }
 }
@@ -254,9 +288,40 @@ fn fn_bodies_expr(e: &Expr, out: &mut Vec<(Vec<String>, Vec<String>)>) {
             fn_bodies_expr(callee, out);
             args.iter().for_each(|x| fn_bodies_expr(x, out));
         }
-        Expr::Assign { value, .. } => fn_bodies_expr(value, out),
+        Expr::Assign { target, value, .. } => {
+            fn_bodies_expr(target, out);
+            fn_bodies_expr(value, out);
+        }
         Expr::Try { expr } => fn_bodies_expr(expr, out),
+        Expr::Map(kv) => kv.iter().for_each(|(_, x)| fn_bodies_expr(x, out)),
+        Expr::Index { target, index } => {
+            fn_bodies_expr(target, out);
+            fn_bodies_expr(index, out);
+        }
+        Expr::Access { target, .. } | Expr::OptAccess { target, .. } => fn_bodies_expr(target, out),
+        Expr::Match { subject, arms } => {
+            fn_bodies_expr(subject, out);
+            fn_bodies_arms(arms, out);
+        }
+        Expr::Block { body, value } => {
+            body.iter().for_each(|s| fn_bodies_stmt(s, out));
+            fn_bodies_expr(value, out);
+        }
         _ => {}
+    }
+}
+
+fn fn_bodies_arms(arms: &[MatchArm], out: &mut Vec<(Vec<String>, Vec<String>)>) {
+    fn pattern(p: &Pattern, out: &mut Vec<(Vec<String>, Vec<String>)>) {
+        match p {
+            Pattern::Literal(e) | Pattern::IdentBind { guard: Some(e), .. } => fn_bodies_expr(e, out),
+            Pattern::Or(ps) => ps.iter().for_each(|x| pattern(x, out)),
+            _ => {}
+        }
+    }
+    for a in arms {
+        pattern(&a.pattern, out);
+        fn_bodies_expr(&a.body, out);
     }
 }
 

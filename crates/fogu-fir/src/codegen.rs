@@ -329,8 +329,8 @@ impl Native {
         let mut fbc = FunctionBuilderContext::new();
         {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-            let rt = RtLoop { out_index: out_index.to_vec(), counter, resume_off, deopt_off, header, slots: None, deopt: None, stop: [None; 2] };
-            Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: id, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: Some(rt), ctx_ptr: None, out_ptr: None, ovf: None, fail: None, prop: None }.unit()?;
+            let rt = RtLoop { out_index: out_index.to_vec(), counter, resume_off, deopt_off, header, slots: None, deopt: None, stop: HashMap::new() };
+            Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: id, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: Some(rt), ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
         }
         fogu_core::runtime::jit::order_branches(&mut ctx.func);
         self.module.define_function(id, &mut ctx).map_err(|e| format!("{:?}", e))?;
@@ -365,7 +365,7 @@ impl Native {
         let mut fbc = FunctionBuilderContext::new();
         {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-            Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: None, ctx_ptr: None, out_ptr: None, ovf: None, fail: None, prop: None }.unit()?;
+            Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: None, ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
         }
         // a function that calls itself gets its own body at its call sites (the runtime's own rule)
         fogu_core::runtime::jit::inline_self(&mut ctx, body.as_u32())?;
@@ -435,8 +435,8 @@ struct RtLoop {
     header: u32,
     slots: Option<ir::Value>,
     deopt: Option<ir::Block>,
-    /// the "stop" exits: the one that stores the overflow error, the one a helper stored its error for
-    stop: [Option<ir::Block>; 2],
+    /// the "stop" exits, by the error each stores (-1: the one a helper stored its error for)
+    stop: HashMap<i64, ir::Block>,
 }
 
 struct Gen<'a> {
@@ -454,8 +454,8 @@ struct Gen<'a> {
     line_off: i32,
     /// a loop compiled for the runtime's JIT (`Native::compile_runtime_loop`)
     rt: Option<RtLoop>,
-    /// cold exits: an overflow, a failed helper, an error of a callee
-    ovf: Option<ir::Block>,
+    /// cold exits: an error by its code (an overflow, a negative shift), a failed helper, an error of a callee
+    traps: HashMap<i64, ir::Block>,
     fail: Option<ir::Block>,
     prop: Option<ir::Block>,
 }
@@ -549,8 +549,8 @@ impl Gen<'_> {
     /// parameters after the line) go to their slots, the error and its line to
     /// the context, and the error is the result of the loop.
     fn stop_block(&mut self, code: Option<i64>) -> ir::Block {
-        let which = usize::from(code.is_none());
-        if let Some(b) = self.rt.as_ref().and_then(|r| r.stop[which]) {
+        let which = code.unwrap_or(-1);
+        if let Some(b) = self.rt.as_ref().and_then(|r| r.stop.get(&which).copied()) {
             return b;
         }
         let cur = self.b.current_block().unwrap();
@@ -579,7 +579,7 @@ impl Gen<'_> {
         let zero = self.b.ins().iconst(types::I64, 0);
         self.b.ins().return_(&[zero]);
         self.b.switch_to_block(cur);
-        self.rt.as_mut().unwrap().stop[which] = Some(blk);
+        self.rt.as_mut().unwrap().stop.insert(which, blk);
         blk
     }
 
@@ -601,14 +601,19 @@ impl Gen<'_> {
     }
 
     fn trap_overflow(&mut self, of: ir::Value, line: u32, op: OpId) {
+        self.trap(of, ops::CODE_OVERFLOW, line, op)
+    }
+
+    /// The op fails with the interpreter's error `code` when `failed` is not 0.
+    fn trap(&mut self, of: ir::Value, code: i64, line: u32, op: OpId) {
         if self.rt.is_some() {
-            return self.loop_exit(of, Some(ops::CODE_OVERFLOW), line, op);
+            return self.loop_exit(of, Some(code), line, op);
         }
-        let eb = match self.ovf {
+        let eb = match self.traps.get(&code).copied() {
             Some(b) => b,
             None => {
-                let b = self.exit_block(Some(ops::CODE_OVERFLOW), true);
-                self.ovf = Some(b);
+                let b = self.exit_block(Some(code), true);
+                self.traps.insert(code, b);
                 b
             }
         };
@@ -929,7 +934,7 @@ impl Gen<'_> {
                 let op = &u.ops[oi as usize];
                 let line = u.lines[oi as usize];
                 let Kind::Num(o) = op.kind() else {
-                    self.terminator(op)?;
+                    self.terminator(op, oi)?;
                     continue;
                 };
                 let res = u.results(op).next();
@@ -1067,6 +1072,28 @@ impl Gen<'_> {
                         let w = self.b.ins().uextend(types::I64, y.unwrap());
                         self.helper("fogu_list_push_bool", &[x.unwrap(), w])
                     }
+                    Num::IAnd => Some(self.b.ins().band(x.unwrap(), y.unwrap())),
+                    Num::IOr => Some(self.b.ins().bor(x.unwrap(), y.unwrap())),
+                    Num::IXor => Some(self.b.ins().bxor(x.unwrap(), y.unwrap())),
+                    Num::INot => Some(self.b.ins().bnot(x.unwrap())),
+                    // as the runtime's JIT writes them: a negative count is the interpreter's
+                    // error; the machine shift takes the count modulo 64
+                    Num::IShl | Num::IShr => {
+                        let (a, n) = (x.unwrap(), y.unwrap());
+                        let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, n, 0);
+                        self.trap(neg, ops::CODE_SHIFT, line, oi);
+                        let lim = self.b.ins().iconst(types::I64, 63);
+                        Some(if o == Num::IShl {
+                            // 64 or more: every bit is shifted out
+                            let r = self.b.ins().ishl(a, n);
+                            let big = self.b.ins().icmp(IntCC::UnsignedGreaterThan, n, lim);
+                            let z = self.b.ins().iconst(types::I64, 0);
+                            self.b.ins().select(big, z, r)
+                        } else {
+                            let c = self.b.ins().umin(n, lim);
+                            self.b.ins().sshr(a, c)
+                        })
+                    }
                     Num::IAdd => Some(self.b.ins().iadd(x.unwrap(), y.unwrap())),
                     Num::ISub => Some(self.b.ins().isub(x.unwrap(), y.unwrap())),
                     Num::IMul => Some(self.b.ins().imul(x.unwrap(), y.unwrap())),
@@ -1149,9 +1176,33 @@ impl Gen<'_> {
         Ok(())
     }
 
-    fn terminator(&mut self, op: &Op) -> Result<(), String> {
+    fn terminator(&mut self, op: &Op, oi: OpId) -> Result<(), String> {
         let u = self.u;
         match op.kind() {
+            // no arm of a `match` matched: the interpreter's error, at this line
+            Kind::Cf(Cf::NoMatch) => {
+                let line = u.lines[oi as usize];
+                if self.rt.is_some() && !u.stops(oi) {
+                    let eb = self.deopt_block();
+                    self.b.ins().jump(eb, &[]);
+                } else if self.rt.is_some() {
+                    let eb = self.stop_block(Some(ops::CODE_MATCH));
+                    let mut args = vec![self.line_arg(line)];
+                    args.extend(u.state_of(oi).iter().map(|v| BlockArg::Value(self.v(*v))));
+                    self.b.ins().jump(eb, &args);
+                } else {
+                    let eb = match self.traps.get(&ops::CODE_MATCH).copied() {
+                        Some(b) => b,
+                        None => {
+                            let b = self.exit_block(Some(ops::CODE_MATCH), true);
+                            self.traps.insert(ops::CODE_MATCH, b);
+                            b
+                        }
+                    };
+                    let l = self.line_arg(line);
+                    self.b.ins().jump(eb, &[l]);
+                }
+            }
             Kind::Cf(Cf::Br) => {
                 let s = &u.op_succs(op)[0];
                 let args = self.succ_args(s);

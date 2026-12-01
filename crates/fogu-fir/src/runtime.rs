@@ -62,10 +62,10 @@ fn ty_of(code: u8) -> Option<Ty> {
 /// May an op of this kind hand the iteration back to the interpreter: an op
 /// that may fail, or a read that speculates a type?
 pub fn may_leave(kind: crate::ir::Kind) -> bool {
-    use crate::ir::{Kind, Num};
+    use crate::ir::{Cf, Kind, Num};
     matches!(
         kind,
-        Kind::Num(
+        Kind::Cf(Cf::NoMatch) | Kind::Num(
             Num::IAddOvf
                 | Num::ISubOvf
                 | Num::IMulOvf
@@ -73,6 +73,8 @@ pub fn may_leave(kind: crate::ir::Kind) -> bool {
                 | Num::IDiv
                 | Num::IRem
                 | Num::IPow
+                | Num::IShl
+                | Num::IShr
                 | Num::ListGetI
                 | Num::ListGetF
                 | Num::ListGetB

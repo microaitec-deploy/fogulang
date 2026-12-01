@@ -260,9 +260,16 @@ fn check_parity(left: &[(String, Left)]) -> Vec<String> {
     for ((kind, why), (n, example)) in reasons {
         text.push_str(&format!("# {:4}  {:4}  {}  [{}]\n", n, kind, why, example));
     }
-    text.push_str("#\n# program  functions  loops\n");
+    text.push_str("#\n# program  functions  loops   (then, as comments, each unit's reason)\n");
     for (file, (f, l)) in &per_file {
         text.push_str(&format!("{} {} {}\n", file, f, l));
+        let mut why: BTreeMap<(&str, &str), u32> = BTreeMap::new();
+        for (_, unit) in left.iter().filter(|(x, _)| x == file) {
+            *why.entry((unit.kind, &unit.why)).or_default() += 1;
+        }
+        for ((kind, reason), n) in why {
+            text.push_str(&format!("#     {} x {}: {}\n", n, kind, reason));
+        }
     }
     if std::env::var("FOGU_FIR_PARITY").is_ok_and(|v| v == "bless") {
         fs::write(&path, &text).unwrap();

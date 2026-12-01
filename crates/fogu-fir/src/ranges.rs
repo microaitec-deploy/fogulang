@@ -87,6 +87,13 @@ fn result(u: &Unit, op: &Op, a: Option<Range>, b: Option<Range>) -> Option<Range
         }
         // a length is never negative
         Num::ListLen => Some((0, i64::MAX)),
+        // `x & m` with `m` not negative is in `0 ..= m` (whatever `x` is)
+        Num::IAnd => [a, b].iter().flatten().filter(|(l, _)| *l >= 0).map(|(_, h)| (0, *h)).min_by_key(|r| r.1),
+        // a value that is not negative, shifted right, is not negative and not larger
+        Num::IShr => match a {
+            Some((al, ah)) if al >= 0 => Some((0, ah)),
+            _ => None,
+        },
         Num::IDiv => {
             let d = const_int(u, op.b)?;
             let (al, ah) = a?;

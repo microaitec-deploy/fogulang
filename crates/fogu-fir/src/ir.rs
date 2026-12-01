@@ -104,6 +104,8 @@ opcodes!(Cf {
     CondBr = "cond_br",
     Ret = "ret",
     Try = "try",
+    // the end of a `match` no arm of which matched: the unit fails here
+    NoMatch = "no_match",
 });
 
 // fir.core: the language.
@@ -132,7 +134,10 @@ opcodes!(Core {
     Shr = "shr",
     Neg = "neg",
     Not = "not",
+    BitNot = "bnot",
     Truthy = "truthy",
+    // is the value `nil`? (the test of `a ?? b`)
+    IsNil = "is_nil",
     GlobalGet = "global.get",
     GlobalSet = "global.set",
     CellNew = "cell.new",
@@ -200,6 +205,14 @@ opcodes!(Num {
     BCmpNe = "b.cmp.ne",
     IToF = "i.to_f",
     BNot = "b.not",
+    // bits of an int: `&`, `|`, `^`, `~` cannot fail; a shift by a negative count does
+    // (64 or more gives 0, or the sign for `>>`: the interpreter's rule, `ops::int_shl`)
+    IAnd = "i.and",
+    IOr = "i.or",
+    IXor = "i.xor",
+    INot = "i.not",
+    IShl = "i.shl",
+    IShr = "i.shr",
     CallSelf = "call.self",
     CallNative = "call.native",
     // a list held by a loop slot: reads that speculate an element type (they
@@ -303,10 +316,10 @@ impl Kind {
             Kind::Cf(Cf::Br) => Br,
             Kind::Cf(Cf::CondBr) => CondBr,
             Kind::Cf(Cf::Try) => Try,
-            Kind::Cf(Cf::Ret) => Wide(Lead::None),
+            Kind::Cf(Cf::Ret | Cf::NoMatch) => Wide(Lead::None),
             Kind::Core(o) => match o {
                 Core::ConstInt | Core::ConstFloat | Core::ConstBool | Core::ConstNil | Core::ConstStr => Imm,
-                Core::Neg | Core::Not | Core::Truthy | Core::CellNew | Core::CellGet | Core::ErrorTrace => Fixed(1),
+                Core::Neg | Core::Not | Core::BitNot | Core::Truthy | Core::IsNil | Core::CellNew | Core::CellGet | Core::ErrorTrace => Fixed(1),
                 Core::GlobalGet => Name,
                 Core::GlobalSet => NameValue,
                 Core::Closure => Wide(Lead::Unit),
@@ -318,7 +331,7 @@ impl Kind {
             },
             Kind::Num(o) => match o {
                 Num::IConst | Num::FConst | Num::BConst | Num::SConst => Imm,
-                Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot | Num::ListLen | Num::SFromI | Num::SFromF | Num::SFromB | Num::SLen | Num::MapLen => Fixed(1),
+                Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot | Num::INot | Num::ListLen | Num::SFromI | Num::SFromF | Num::SFromB | Num::SLen | Num::MapLen => Fixed(1),
                 Num::MapSetI | Num::MapSetF | Num::MapSetB | Num::MapSetS | Num::MapSetV | Num::VList | Num::VMap => Wide(Lead::None),
                 Num::CallSelf => Wide(Lead::None),
                 Num::CallNative => Wide(Lead::Name),

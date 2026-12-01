@@ -276,6 +276,7 @@ impl<'g> Machine<'g> {
                         vals[u.args_of(s.block)[0] as usize] = Some(EV::V(x));
                         next = Some(s.block);
                     }
+                    Kind::Cf(Cf::NoMatch) => return Err(Stop::Runtime { msg: fogu_core::runtime::ops::ERR_MATCH.to_string(), line }),
                     Kind::Cf(Cf::Ret) => {
                         let out: Vec<EV> = u.wide(op).iter().map(|v| get(vals, *v)).collect();
                         return Ok((out, propagating, line));
@@ -441,6 +442,12 @@ impl<'g> Machine<'g> {
                                 EV::V(Value::Int(n)) => EV::V(Value::Float(n as f64)),
                                 _ => return harness("i.to_f of something that is not an int"),
                             },
+                            Num::IAnd => bin(vals, B::BitAnd)?,
+                            Num::IOr => bin(vals, B::BitOr)?,
+                            Num::IXor => bin(vals, B::BitXor)?,
+                            Num::IShl => bin(vals, B::Shl)?,
+                            Num::IShr => bin(vals, B::Shr)?,
+                            Num::INot => EV::V(sem::core_pure(Core::BitNot, plain(&get(vals, op.a))?, None).unwrap().map_err(|msg| Stop::Runtime { msg, line })?),
                             Num::BNot => EV::V(Value::Bool(!matches!(get(vals, op.a), EV::V(Value::Bool(true))))),
                             Num::CallSelf => {
                                 let args: Vec<EV> = u.wide(op).iter().map(|v| get(vals, *v)).collect();

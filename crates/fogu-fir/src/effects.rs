@@ -43,12 +43,13 @@ pub fn of(u: &Unit, op: &Op) -> Vec<Effect> {
     let fail = e(MayFail, Resource::None);
     let alloc = e(Alloc, Resource::None);
     match op.kind() {
+        Kind::Cf(Cf::NoMatch) => vec![fail],
         Kind::Cf(_) => Vec::new(),
         Kind::Core(o) => match o {
             Core::ConstInt | Core::ConstFloat | Core::ConstBool | Core::ConstNil | Core::ConstStr => Vec::new(),
-            Core::Eq | Core::Ne | Core::Not | Core::Truthy | Core::Unpack => Vec::new(),
+            Core::Eq | Core::Ne | Core::Not | Core::Truthy | Core::IsNil | Core::Unpack => Vec::new(),
             Core::Lt | Core::Le | Core::Gt | Core::Ge | Core::RangeBounds => vec![fail],
-            Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::BitAnd | Core::BitOr | Core::BitXor | Core::Shl | Core::Shr | Core::Neg => vec![fail, alloc],
+            Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::BitAnd | Core::BitOr | Core::BitXor | Core::Shl | Core::Shr | Core::Neg | Core::BitNot => vec![fail, alloc],
             Core::GlobalGet => vec![e(Read, Resource::Global(op.a)), fail],
             Core::GlobalSet => vec![e(Write, Resource::Global(op.a)), fail],
             Core::CellNew | Core::Closure | Core::TupleMake | Core::ErrorTrace => vec![alloc],
@@ -63,7 +64,7 @@ pub fn of(u: &Unit, op: &Op) -> Vec<Effect> {
             Core::DeferPush | Core::DeferPushMethod => Vec::new(),
         },
         Kind::Num(o) => match o {
-            Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow => vec![fail],
+            Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr => vec![fail],
             Num::CallSelf => CALL.to_vec(),
             Num::ListLen => vec![e(Read, Resource::Unknown)],
             Num::ListGetI | Num::ListGetF | Num::ListGetB => vec![e(Read, Resource::Unknown), fail],

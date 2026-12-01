@@ -145,11 +145,18 @@ impl Infer<'_> {
 
     fn run(&mut self) {
         let u = self.u;
-        // every value only moves up a lattice of height 2
-        let bound = 2 * u.values.len() + 2;
+        // every value only moves up a lattice of height 2, every block becomes reachable once
+        let bound = 2 * u.values.len() + u.blocks.len() + 2;
+        // the blocks a path can reach, with what is known so far (the entry; then
+        // what its branches lead to)
+        let mut reach = vec![false; u.blocks.len()];
+        reach[0] = true;
         for _ in 0..bound {
             let mut changed = false;
-            for b in &u.blocks {
+            for (bi, b) in u.blocks.iter().enumerate() {
+                if !reach[bi] {
+                    continue;
+                }
                 for oi in b.first..b.end {
                     let op = &u.ops[oi as usize];
                     let l = |v: ValueId| self.lat[v as usize];
@@ -194,11 +201,27 @@ impl Infer<'_> {
                                 }]
                             }
                             Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow => vec![arith(l(op.a), l(op.b))],
+                            // bits: ints only (anything else is the interpreter's error)
+                            Core::BitAnd | Core::BitOr | Core::BitXor | Core::Shl | Core::Shr => vec![match (l(op.a), l(op.b)) {
+                                (L::Bot, _) | (_, L::Bot) => L::Bot,
+                                (L::Int, L::Int) => L::Int,
+                                _ => L::Top,
+                            }],
+                            Core::BitNot => vec![match l(op.a) {
+                                x @ (L::Bot | L::Int) => x,
+                                _ => L::Top,
+                            }],
                             Core::Lt | Core::Le | Core::Gt | Core::Ge => vec![compare(l(op.a), l(op.b), false)],
                             Core::Eq | Core::Ne => vec![compare(l(op.a), l(op.b), true)],
                             Core::Neg => vec![match l(op.a) {
                                 x if x.num() || x == L::Bot => x,
                                 _ => L::Top,
+                            }],
+                            // (a value whose type is known here is a number, a bool, a text, a slot: not nil)
+                            Core::IsNil => vec![match l(op.a) {
+                                L::Bot => L::Bot,
+                                L::Top => L::Top,
+                                _ => L::Bool,
                             }],
                             Core::Not | Core::Truthy => vec![match l(op.a) {
                                 L::Bot => L::Bot,
@@ -227,7 +250,24 @@ impl Infer<'_> {
                             _ => vec![L::Top; op.nres as usize],
                         },
                         Kind::Cf(Cf::Br | Cf::CondBr) => {
-                            for s in u.op_succs(op) {
+                            // `a ?? b`: the side that replaces a nil `a` is followed only once `a`
+                            // may be nil — a value of a known type never is. (Otherwise a `b` of
+                            // another type, never run, would decide the type of what follows.)
+                            let never_nil = op.kind() == Kind::Cf(Cf::CondBr) && {
+                                let c = &u.values[op.a as usize];
+                                c.origin == Origin::Result && {
+                                    let test = &u.ops[c.producer as usize];
+                                    test.kind() == Kind::Core(Core::IsNil) && self.lat[test.a as usize] != L::Top
+                                }
+                            };
+                            for (si, s) in u.op_succs(op).iter().enumerate() {
+                                if never_nil && si == 0 {
+                                    continue;
+                                }
+                                if !reach[s.block as usize] {
+                                    reach[s.block as usize] = true;
+                                    changed = true;
+                                }
                                 let passed: Vec<ValueId> = u.succ_values(s).to_vec();
                                 let targs: Vec<ValueId> = u.args_of(s.block).to_vec();
                                 for (p, a) in passed.iter().zip(&targs) {
@@ -239,6 +279,10 @@ impl Infer<'_> {
                         }
                         Kind::Cf(Cf::Try) => {
                             for s in u.op_succs(op) {
+                                if !reach[s.block as usize] {
+                                    reach[s.block as usize] = true;
+                                    changed = true;
+                                }
                                 let targs: Vec<ValueId> = u.args_of(s.block).to_vec();
                                 for a in targs {
                                     self.set(a, L::Top, &mut changed);
@@ -246,6 +290,7 @@ impl Infer<'_> {
                             }
                             Vec::new()
                         }
+                        Kind::Cf(Cf::NoMatch) => Vec::new(),
                         Kind::Cf(Cf::Ret) => {
                             let w: Vec<u32> = u.wide(op).to_vec();
                             for (i, v) in w.iter().enumerate() {
@@ -276,7 +321,7 @@ impl Infer<'_> {
 /// May an op of this kind fail for good (an overflow, a division by zero)?
 /// Such an op leaves a loop at the op, with its frame state if it has one (§16.5).
 pub fn may_stop(kind: Kind) -> bool {
-    matches!(kind, Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow) | Kind::Core(Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg))
+    matches!(kind, Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IShl | Num::IShr) | Kind::Core(Core::Add | Core::Sub | Core::Mul | Core::Div | Core::Rem | Core::Pow | Core::Neg | Core::Shl | Core::Shr) | Kind::Cf(Cf::NoMatch))
 }
 
 enum Plan {
@@ -310,6 +355,31 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
     }
     inf.run();
     let (lat, ret) = (inf.lat.clone(), inf.ret.clone());
+
+    // `a ?? b` where `a` is known not to be nil is `a`: the test is false, and the
+    // other side is not part of the unit (it is never run, whatever it is). The
+    // test is written as its constant, the unit simplified, and converted again
+    let known: Vec<OpId> = (0..u.ops.len() as OpId).filter(|oi| u.ops[*oi as usize].kind() == Kind::Core(Core::IsNil) && lat[u.ops[*oi as usize].a as usize].ty().is_some()).collect();
+    if !known.is_empty() {
+        let mut d = Draft::from_unit(u);
+        for b in &mut d.blocks {
+            for o in &mut b.ops {
+                if known.contains(&o.origin) {
+                    let mut c = DOp::new(Kind::Core(Core::ConstBool), o.line);
+                    c.a = 0;
+                    c.origin = o.origin;
+                    c.res = o.res.clone();
+                    *o = c;
+                }
+            }
+        }
+        let (simpler, _) = d.finish();
+        let (simpler, _) = crate::passes::fold_cleanup(&simpler);
+        let (simpler, _) = crate::passes::dce(&simpler);
+        let mut g2 = g.clone();
+        g2.units[idx] = simpler;
+        return convert(&g2, idx, facts);
+    }
 
     let mut d = Draft::new(&u.name, u.kind, Dialect::Num, &u.file);
     d.n_params = u.n_params;
@@ -585,6 +655,17 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                         };
                         out(&mut d, kind, resolve(op.a, line)?, resolve(op.b, line)?, Vec::new(), vec![r]);
                     }
+                    Core::BitAnd | Core::BitOr | Core::BitXor | Core::Shl | Core::Shr => {
+                        let kind = match o {
+                            Core::BitAnd => Num::IAnd,
+                            Core::BitOr => Num::IOr,
+                            Core::BitXor => Num::IXor,
+                            Core::Shl => Num::IShl,
+                            _ => Num::IShr,
+                        };
+                        out(&mut d, kind, resolve(op.a, line)?, resolve(op.b, line)?, Vec::new(), vec![new_res(0)?]);
+                    }
+                    Core::BitNot => out(&mut d, Num::INot, resolve(op.a, line)?, NONE, Vec::new(), vec![new_res(0)?]),
                     Core::Neg => {
                         let kind = if l(op.a) == L::Int { Num::INegOvf } else { Num::FNeg };
                         out(&mut d, kind, resolve(op.a, line)?, NONE, Vec::new(), vec![new_res(0)?]);
@@ -702,6 +783,13 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                         }
                         Cf::CondBr => o.a = resolve(op.a, line)?,
                         Cf::Br => {}
+                        // (it stops with the loop's variables, like an op that fails)
+                        Cf::NoMatch => {
+                            if u.stops(oi) {
+                                o.stops = true;
+                                o.state = state.clone();
+                            }
+                        }
                     }
                     for s in u.op_succs(op) {
                         let mut args = Vec::new();

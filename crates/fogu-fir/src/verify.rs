@@ -57,7 +57,8 @@ fn operand_tys(kind: Kind) -> Option<&'static [Ty]> {
         Kind::Core(Core::CellSet) => &[Cell, Any],
         Kind::Core(Core::ErrorTrace) => &[Error],
         Kind::Num(o) => match o {
-            Num::IAdd | Num::ISub | Num::IMul | Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::IDiv | Num::IRem | Num::IPow => &[Int, Int],
+            Num::IAdd | Num::ISub | Num::IMul | Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::IDiv | Num::IRem | Num::IPow | Num::IAnd | Num::IOr | Num::IXor | Num::IShl | Num::IShr => &[Int, Int],
+            Num::INot => &[Int],
             Num::ICmpEq | Num::ICmpNe | Num::ICmpLt | Num::ICmpLe | Num::ICmpGt | Num::ICmpGe => &[Int, Int],
             Num::FAdd | Num::FSub | Num::FMul | Num::FDiv | Num::FRem | Num::FPow => &[Float, Float],
             Num::FCmpEq | Num::FCmpNe | Num::FCmpLt | Num::FCmpLe | Num::FCmpGt | Num::FCmpGe => &[Float, Float],

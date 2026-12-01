@@ -153,7 +153,6 @@ fn golden_fir() {
 fn outside_the_subset_is_unsupported() {
     for (src, what) in [
         ("struct P { x: int }\n", "struct"),
-        ("const m = match 1 { 1 => 2, _ => 3 }\n", "match"),
         ("fn f() { return 1 }\nfg f()\n", "fg"),
         ("fn f(a: int) { return a }\n", "type annotations"),
         ("return 1\n", "'return' outside a function"),
@@ -666,4 +665,57 @@ fn a_sized_list_is_pushed_to_by_its_kind() {
     let facts = Facts { params: vec![Ty::Int, Ty::List], self_stable: false, ranges: vec![None; 2], elems: vec![None, Some(Ty::Int)], packed: vec![None, Some(STORE_INT)] };
     let e = num::specialize(&g, 0, &facts, true).unwrap_err().construct;
     assert!(e.contains("a value its kind does not hold"), "{}", e);
+}
+
+// ---------- more of the language (§16.10) ----------
+
+fn int_facts(n: usize) -> Facts {
+    Facts { params: vec![Ty::Int; n], self_stable: false, ranges: vec![None; n], elems: vec![None; n], packed: Vec::new() }
+}
+
+/// Bits: `& | ^ ~` cannot fail; a shift can (a negative count) and stops with its state.
+#[test]
+fn bit_operators_have_their_own_ops() {
+    let src = "let k = 0\nlet h = 7\nwhile k < 9 {\n    h = ((h ^ k) & 255) | (~k >> 1)\n    h = h << k\n    k = k + 1\n}\n";
+    let g = passes::optimize(&runtime_while(src, &["h", "k"]), true).unwrap();
+    let u = num::specialize(&g, 0, &int_facts(2), true).unwrap();
+    let text = print::group(&Group { units: vec![u.clone()] });
+    for want in ["i.xor", "i.and", "i.or", "i.not", "i.shr", "i.shl"] {
+        assert!(text.contains(want), "no {} in:\n{}", want, text);
+    }
+    assert!(u.stops(op_at(&u, Kind::Num(Num::IShl))) && u.stops(op_at(&u, Kind::Num(Num::IShr))));
+    assert!(!u.stops(op_at(&u, Kind::Num(Num::IAnd))));
+}
+
+/// `match`: tests with the ops of the language; a variable an arm assigns goes around the loop.
+#[test]
+fn match_is_control_flow() {
+    let src = "let k = 0\nlet big = 0\nlet small = 0\nwhile k < 9 {\n    match k % 3 {\n        0 => big = big + k\n        v if v > 1 => small = small + v\n        _ => k = k + 0\n    }\n    k = k + 1\n}\n";
+    let g = runtime_while(src, &["big", "k", "small"]);
+    verify::group(&g).unwrap();
+    let u0 = &g.units[0];
+    let mut carried: Vec<&str> = u0.live_out.iter().map(|n| u0.name_of(*n)).collect();
+    carried.sort();
+    assert_eq!(carried, ["big", "k", "small"], "what an arm assigns is carried by the loop");
+    // every arm is covered: no `no_match`
+    assert!(!print::group(&g).contains("no_match"));
+    let g = passes::optimize(&g, true).unwrap();
+    num::specialize(&g, 0, &int_facts(3), true).unwrap();
+    // without a last arm for everything, the unit ends with the error
+    let open = runtime_while("let k = 0\nwhile k < 9 {\n    k = k + match k { 0 => 1, 1 => 2 }\n}\n", &["k"]);
+    verify::group(&open).unwrap();
+    let text = print::group(&open);
+    assert!(text.contains("no_match() state ["), "{}", text);
+}
+
+/// `a ?? b` with `a` never nil is `a`: the other side is not in the unit.
+#[test]
+fn coalesce_of_a_number_is_the_number() {
+    let src = "let k = 0\nwhile k < 9 {\n    k = k + (k ?? \"none\") + 1\n}\n";
+    let g = runtime_while(src, &["k"]);
+    assert!(print::group(&g).contains("is_nil"));
+    let g = passes::optimize(&g, true).unwrap();
+    let u = num::specialize(&g, 0, &int_facts(1), true).unwrap();
+    let text = print::group(&Group { units: vec![u] });
+    assert!(!text.contains("s.const") && !text.contains("b.const"), "{}", text);
 }

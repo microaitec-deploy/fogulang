@@ -1,0 +1,57 @@
+// `a ?? b` in compiled code: `a` unless it is nil; `b` is not evaluated then
+fn sums(n) {
+    let m = {"hit": 5}
+    let xs = [1, 2, 3]
+    let a = 0
+    let b = 0.0
+    let on = false
+    for i in 0..n {
+        a = a + (i ?? 1000) + (m["hit"] ?? -1) + (xs[i % 3] ?? -1)
+        b = b + ((i * 0.5) ?? 9.0)
+        on = (i % 2 == 0) ?? on
+    }
+    print("sums", a, b, on)
+}
+sums(300)
+
+// the other side is not run when the value is there: no error, no effect
+fn lazy(n) {
+    let seen = []
+    let k = 0
+    for i in 0..n {
+        k = k + (i ?? 1 / (i - i))
+        k = (k + (k ?? seen.len() + "text")) % 1000003
+    }
+    print("lazy", k % 1000003, seen.len())
+}
+lazy(300)
+
+// the other side of another type: still the value
+fn typed(n) {
+    let t = 0
+    for i in 0..n {
+        t = t + (i ?? "none")
+        if (i > 3) ?? 1.5 { t = t + 1 }
+    }
+    return t
+}
+print("typed", typed(250))
+
+// a key that is not there: nil, so the other side
+fn sparse(n) {
+    let m = {"k0": 7, "k10": 3, "k20": 9}
+    let hits = 0
+    let misses = 0
+    for i in 0..n {
+        hits = hits + (m["k" + str(i)] ?? 0)
+        if (m["k" + str(i)] ?? -1) < 0 { misses = misses + 1 }
+    }
+    print("sparse", hits, misses)
+}
+sparse(100)
+
+// in a function called with numbers, and with nil
+fn or_zero(x) { return x ?? 0 }
+let total = 0
+for i in 0..400 { total = total + or_zero(i) }
+print(total, or_zero(nil), or_zero(2.5), or_zero("s"))
