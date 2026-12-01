@@ -1,0 +1,602 @@
+//! `fir.num` → machine code with Cranelift (docs/architecture/fir.md, step 1:
+//! the part that turns a unit into code; the runtime's JIT is not changed).
+//!
+//! A unit becomes one function. Errors go through a context, as in the
+//! runtime's JIT: a failing op stores the interpreter's error code and its
+//! line, and the function returns; a caller checks the context after a call.
+
+use crate::ir::*;
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::{self, types, AbiParam, BlockArg, InstBuilder, MemFlagsData, UserFuncName};
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_module::{FuncId, Linkage, Module};
+use fogu_core::runtime::ops;
+use fogu_core::runtime::value::Value;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+#[repr(C)]
+pub struct Ctx {
+    /// the interpreter's error code (`ops::code_message`), 0 = none
+    pub err: i64,
+    /// the line of the op that failed
+    pub line: i64,
+}
+
+thread_local! {
+    static ARGS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    static PRINT: Option<Value> = fogu_core::native::NativeContext::new().globals().into_iter().find(|(n, _)| n == "print").map(|(_, v)| v);
+}
+
+// ---------- what compiled code calls: the interpreter's own arithmetic ----------
+
+extern "C" fn h_idiv(ctx: *mut Ctx, a: i64, b: i64) -> i64 {
+    ops::int_div(a, b).unwrap_or_else(|c| {
+        unsafe { (*ctx).err = c };
+        0
+    })
+}
+extern "C" fn h_irem(ctx: *mut Ctx, a: i64, b: i64) -> i64 {
+    ops::int_rem(a, b).unwrap_or_else(|c| {
+        unsafe { (*ctx).err = c };
+        0
+    })
+}
+extern "C" fn h_ipow(ctx: *mut Ctx, a: i64, b: i64) -> i64 {
+    ops::int_pow(a, b).unwrap_or_else(|c| {
+        unsafe { (*ctx).err = c };
+        0
+    })
+}
+extern "C" fn h_fmod(a: f64, b: f64) -> f64 {
+    a % b
+}
+extern "C" fn h_fpow(a: f64, b: f64) -> f64 {
+    a.powf(b)
+}
+extern "C" fn h_arg_i(v: i64) {
+    ARGS.with(|a| a.borrow_mut().push(Value::Int(v)));
+}
+extern "C" fn h_arg_f(v: f64) {
+    ARGS.with(|a| a.borrow_mut().push(Value::Float(v)));
+}
+extern "C" fn h_arg_b(v: i64) {
+    ARGS.with(|a| a.borrow_mut().push(Value::Bool(v != 0)));
+}
+/// `print` of the collected arguments: the native itself, so the text is the interpreter's.
+extern "C" fn h_print() {
+    let args = ARGS.with(|a| std::mem::take(&mut *a.borrow_mut()));
+    PRINT.with(|p| {
+        if let Some(Value::NativeFn(f)) = p {
+            let _ = (f.func)(&args);
+        }
+    });
+}
+
+const HELPERS: &[(&str, &[ir::Type], Option<ir::Type>)] = &[
+    ("h_idiv", &[types::I64, types::I64, types::I64], Some(types::I64)),
+    ("h_irem", &[types::I64, types::I64, types::I64], Some(types::I64)),
+    ("h_ipow", &[types::I64, types::I64, types::I64], Some(types::I64)),
+    ("h_fmod", &[types::F64, types::F64], Some(types::F64)),
+    ("h_fpow", &[types::F64, types::F64], Some(types::F64)),
+    ("h_arg_i", &[types::I64], None),
+    ("h_arg_f", &[types::F64], None),
+    ("h_arg_b", &[types::I64], None),
+    ("h_print", &[], None),
+];
+
+fn helper_addr(name: &str) -> *const u8 {
+    match name {
+        "h_idiv" => h_idiv as *const u8,
+        "h_irem" => h_irem as *const u8,
+        "h_ipow" => h_ipow as *const u8,
+        "h_fmod" => h_fmod as *const u8,
+        "h_fpow" => h_fpow as *const u8,
+        "h_arg_i" => h_arg_i as *const u8,
+        "h_arg_f" => h_arg_f as *const u8,
+        "h_arg_b" => h_arg_b as *const u8,
+        _ => h_print as *const u8,
+    }
+}
+
+/// The int a value is, when an `i.const` defines it.
+fn const_int(u: &Unit, v: ValueId) -> Option<i64> {
+    let info = &u.values[v as usize];
+    if info.origin != Origin::Result {
+        return None;
+    }
+    let op = &u.ops[info.producer as usize];
+    match (op.kind(), u.consts.get(op.a as usize)) {
+        (Kind::Num(Num::IConst), Some(Const::Int(n))) => Some(*n),
+        _ => None,
+    }
+}
+
+fn clif(t: Ty) -> ir::Type {
+    match t {
+        Ty::Float => types::F64,
+        Ty::Bool => types::I8,
+        _ => types::I64,
+    }
+}
+
+/// A compiled unit.
+pub struct Code {
+    addr: usize,
+    params: Vec<Ty>,
+    results: Vec<Ty>,
+}
+
+impl Code {
+    /// Runs the unit: its results, or the interpreter's error message and the line.
+    pub fn call(&self, args: &[Value]) -> Result<Vec<Value>, (String, u32)> {
+        let bits: Vec<i64> = args
+            .iter()
+            .map(|v| match v {
+                Value::Int(n) => *n,
+                Value::Float(x) => x.to_bits() as i64,
+                Value::Bool(b) => *b as i64,
+                _ => 0,
+            })
+            .collect();
+        let mut out = vec![0i64; self.results.len().max(1)];
+        let mut ctx = Ctx { err: 0, line: 0 };
+        let f: extern "C" fn(*mut Ctx, *const i64, *mut i64) = unsafe { std::mem::transmute(self.addr) };
+        f(&mut ctx, bits.as_ptr(), out.as_mut_ptr());
+        if ctx.err != 0 {
+            return Err((ops::code_message(ctx.err).to_string(), ctx.line as u32));
+        }
+        debug_assert_eq!(args.len(), self.params.len());
+        Ok(self
+            .results
+            .iter()
+            .zip(&out)
+            .map(|(t, b)| match t {
+                Ty::Int => Value::Int(*b),
+                Ty::Float => Value::Float(f64::from_bits(*b as u64)),
+                Ty::Bool => Value::Bool(*b != 0),
+                _ => Value::Nil,
+            })
+            .collect())
+    }
+}
+
+pub struct Native {
+    module: JITModule,
+    helpers: HashMap<&'static str, FuncId>,
+    count: usize,
+}
+
+impl Native {
+    /// The same settings as the runtime's JIT (`jit.rs`, `Inner::new`).
+    pub fn new() -> Result<Self, String> {
+        let mut flags = settings::builder();
+        for (k, v) in [("use_colocated_libcalls", "false"), ("is_pic", "false"), ("opt_level", "speed"), ("unwind_info", "false")] {
+            flags.set(k, v).map_err(|e| e.to_string())?;
+        }
+        if !cfg!(debug_assertions) {
+            flags.set("enable_verifier", "false").map_err(|e| e.to_string())?;
+        }
+        let mut isa_builder = cranelift_native::builder().map_err(|e| e.to_string())?;
+        #[cfg(target_arch = "x86_64")]
+        for f in ["has_avx", "has_avx2", "has_fma", "has_avx512f", "has_avx512vl", "has_avx512dq", "has_avx512bitalg", "has_avx512vbmi"] {
+            let _ = isa_builder.set(f, "false");
+        }
+        let isa = isa_builder.finish(settings::Flags::new(flags)).map_err(|e| e.to_string())?;
+        let mut jb = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+        for (name, _, _) in HELPERS {
+            jb.symbol(*name, helper_addr(name));
+        }
+        let mut module = JITModule::new(jb);
+        let mut helpers = HashMap::new();
+        for (name, params, ret) in HELPERS {
+            let mut sig = module.make_signature();
+            for p in *params {
+                sig.params.push(AbiParam::new(*p));
+            }
+            if let Some(r) = ret {
+                sig.returns.push(AbiParam::new(*r));
+            }
+            let id = module.declare_function(name, Linkage::Import, &sig).map_err(|e| e.to_string())?;
+            helpers.insert(*name, id);
+        }
+        Ok(Native { module, helpers, count: 0 })
+    }
+
+    pub fn compile(&mut self, u: &Unit) -> Result<Code, String> {
+        if u.dialect != Dialect::Num {
+            return Err("only fir.num units are compiled".into());
+        }
+        self.count += 1;
+        let is_loop = u.kind == UnitKind::Loop;
+        let params: Vec<Ty> = u.params.iter().map(|p| u.values[*p as usize].ty).collect();
+        // the body: (ctx, [out,] params…) -> [result]
+        let mut sig = self.module.make_signature();
+        sig.params.push(AbiParam::new(types::I64));
+        if is_loop {
+            sig.params.push(AbiParam::new(types::I64));
+        }
+        for t in &params {
+            sig.params.push(AbiParam::new(clif(*t)));
+        }
+        if !is_loop {
+            sig.returns.push(AbiParam::new(clif(u.results[0])));
+        }
+        let body = self.module.declare_function(&format!("fir_{}", self.count), Linkage::Local, &sig).map_err(|e| e.to_string())?;
+        let mut ctx = self.module.make_context();
+        ctx.func.signature = sig;
+        ctx.func.name = UserFuncName::user(0, body.as_u32());
+        let mut fbc = FunctionBuilderContext::new();
+        {
+            let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+            Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ctx_ptr: None, out_ptr: None, ovf: None, fail: None, prop: None }.unit()?;
+        }
+        self.module.define_function(body, &mut ctx).map_err(|e| format!("{:?}", e))?;
+        self.module.clear_context(&mut ctx);
+
+        // the entry: (ctx, args*, out*) — loads the arguments, calls the body, stores the result
+        let mut tsig = self.module.make_signature();
+        for _ in 0..3 {
+            tsig.params.push(AbiParam::new(types::I64));
+        }
+        let thunk = self.module.declare_function(&format!("fir_entry_{}", self.count), Linkage::Local, &tsig).map_err(|e| e.to_string())?;
+        ctx.func.signature = tsig;
+        ctx.func.name = UserFuncName::user(0, thunk.as_u32());
+        {
+            let mut b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+            let entry = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.switch_to_block(entry);
+            let ps = b.block_params(entry).to_vec();
+            let mut args = vec![ps[0]];
+            if is_loop {
+                args.push(ps[2]);
+            }
+            for (i, t) in params.iter().enumerate() {
+                let off = (8 * i) as i32;
+                args.push(match t {
+                    Ty::Float => b.ins().load(types::F64, MemFlagsData::trusted(), ps[1], off),
+                    Ty::Bool => {
+                        let w = b.ins().load(types::I64, MemFlagsData::trusted(), ps[1], off);
+                        b.ins().ireduce(types::I8, w)
+                    }
+                    _ => b.ins().load(types::I64, MemFlagsData::trusted(), ps[1], off),
+                });
+            }
+            let fr = self.module.declare_func_in_func(body, b.func);
+            let inst = b.ins().call(fr, &args);
+            if !is_loop {
+                let r = b.inst_results(inst)[0];
+                let r = if u.results[0] == Ty::Bool { b.ins().uextend(types::I64, r) } else { r };
+                b.ins().store(MemFlagsData::trusted(), r, ps[2], 0);
+            }
+            b.ins().return_(&[]);
+            b.seal_all_blocks();
+            let cfg = self.module.target_config();
+            b.finalize(cfg);
+        }
+        self.module.define_function(thunk, &mut ctx).map_err(|e| format!("{:?}", e))?;
+        self.module.clear_context(&mut ctx);
+        self.module.finalize_definitions().map_err(|e| format!("{:?}", e))?;
+        Ok(Code { addr: self.module.get_finalized_function(thunk) as usize, params, results: u.results.clone() })
+    }
+}
+
+struct Gen<'a> {
+    u: &'a Unit,
+    b: FunctionBuilder<'a>,
+    module: &'a mut JITModule,
+    helpers: &'a HashMap<&'static str, FuncId>,
+    me: FuncId,
+    vals: Vec<Option<ir::Value>>,
+    blocks: Vec<ir::Block>,
+    ctx_ptr: Option<ir::Value>,
+    out_ptr: Option<ir::Value>,
+    /// cold exits: an overflow, a failed helper, an error of a callee
+    ovf: Option<ir::Block>,
+    fail: Option<ir::Block>,
+    prop: Option<ir::Block>,
+}
+
+impl Gen<'_> {
+    fn v(&self, v: ValueId) -> ir::Value {
+        self.vals[v as usize].expect("a value used before its definition was compiled")
+    }
+
+    fn zero_return(&mut self) {
+        if self.u.kind == UnitKind::Loop {
+            self.b.ins().return_(&[]);
+            return;
+        }
+        let z = match self.u.results[0] {
+            Ty::Float => self.b.ins().f64const(0.0),
+            Ty::Bool => self.b.ins().iconst(types::I8, 0),
+            _ => self.b.ins().iconst(types::I64, 0),
+        };
+        self.b.ins().return_(&[z]);
+    }
+
+    /// A cold block that leaves the function with an error: `code` stored if
+    /// given (else the helper or the callee stored it), the line if `with_line`.
+    fn exit_block(&mut self, code: Option<i64>, with_line: bool) -> ir::Block {
+        let cur = self.b.current_block().unwrap();
+        let blk = self.b.create_block();
+        self.b.set_cold_block(blk);
+        if with_line {
+            self.b.append_block_param(blk, types::I64);
+        }
+        self.b.switch_to_block(blk);
+        let ctx = self.ctx_ptr.unwrap();
+        if let Some(c) = code {
+            let c = self.b.ins().iconst(types::I64, c);
+            self.b.ins().store(MemFlagsData::trusted(), c, ctx, 0);
+        }
+        if with_line {
+            let line = self.b.block_params(blk)[0];
+            self.b.ins().store(MemFlagsData::trusted(), line, ctx, 8);
+        }
+        self.zero_return();
+        self.b.switch_to_block(cur);
+        blk
+    }
+
+    fn line_arg(&mut self, line: u32) -> BlockArg {
+        BlockArg::Value(self.b.ins().iconst(types::I64, line as i64))
+    }
+
+    fn trap_overflow(&mut self, of: ir::Value, line: u32) {
+        let eb = match self.ovf {
+            Some(b) => b,
+            None => {
+                let b = self.exit_block(Some(ops::CODE_OVERFLOW), true);
+                self.ovf = Some(b);
+                b
+            }
+        };
+        let cont = self.b.create_block();
+        let l = self.line_arg(line);
+        self.b.ins().brif(of, eb, &[l], cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    /// After a helper that may have stored an error.
+    fn check_helper(&mut self, line: u32) {
+        let eb = match self.fail {
+            Some(b) => b,
+            None => {
+                let b = self.exit_block(None, true);
+                self.fail = Some(b);
+                b
+            }
+        };
+        let e = self.b.ins().load(types::I64, MemFlagsData::trusted(), self.ctx_ptr.unwrap(), 0);
+        let cont = self.b.create_block();
+        let l = self.line_arg(line);
+        self.b.ins().brif(e, eb, &[l], cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    /// After a call of a compiled function: its error, and its line, stand.
+    fn check_callee(&mut self) {
+        let eb = match self.prop {
+            Some(b) => b,
+            None => {
+                let b = self.exit_block(None, false);
+                self.prop = Some(b);
+                b
+            }
+        };
+        let e = self.b.ins().load(types::I64, MemFlagsData::trusted(), self.ctx_ptr.unwrap(), 0);
+        let cont = self.b.create_block();
+        self.b.ins().brif(e, eb, &[], cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    fn helper(&mut self, name: &'static str, args: &[ir::Value]) -> Option<ir::Value> {
+        let fr = self.module.declare_func_in_func(self.helpers[name], self.b.func);
+        let inst = self.b.ins().call(fr, args);
+        self.b.inst_results(inst).first().copied()
+    }
+
+    fn succ_args(&self, s: &Succ) -> Vec<BlockArg> {
+        self.u.succ_values(s).iter().map(|v| BlockArg::Value(self.v(*v))).collect()
+    }
+
+    fn unit(mut self) -> Result<(), String> {
+        let u = self.u;
+        for bi in 0..u.blocks.len() {
+            let blk = self.b.create_block();
+            if bi > 0 {
+                for a in u.args_of(bi as u32) {
+                    self.b.append_block_param(blk, clif(u.values[*a as usize].ty));
+                }
+            }
+            self.blocks.push(blk);
+        }
+        let entry = self.blocks[0];
+        self.b.append_block_params_for_function_params(entry);
+        let ps = self.b.block_params(entry).to_vec();
+        self.ctx_ptr = Some(ps[0]);
+        let first = if u.kind == UnitKind::Loop {
+            self.out_ptr = Some(ps[1]);
+            2
+        } else {
+            1
+        };
+        for (i, p) in u.params.iter().enumerate() {
+            self.vals[*p as usize] = Some(ps[first + i]);
+        }
+        for bi in 1..u.blocks.len() {
+            let bp = self.b.block_params(self.blocks[bi]).to_vec();
+            for (a, v) in u.args_of(bi as u32).iter().zip(bp) {
+                self.vals[*a as usize] = Some(v);
+            }
+        }
+        // reverse post-order: a block after the blocks that dominate it
+        let mut order = Vec::new();
+        let mut seen = vec![false; u.blocks.len()];
+        fn dfs(u: &Unit, b: u32, seen: &mut [bool], order: &mut Vec<u32>) {
+            seen[b as usize] = true;
+            for s in u.op_succs(u.terminator(b)) {
+                if !seen[s.block as usize] {
+                    dfs(u, s.block, seen, order);
+                }
+            }
+            order.push(b);
+        }
+        dfs(u, 0, &mut seen, &mut order);
+        order.reverse();
+
+        for bi in order {
+            self.b.switch_to_block(self.blocks[bi as usize]);
+            let blk = u.blocks[bi as usize];
+            for oi in blk.first..blk.end {
+                let op = &u.ops[oi as usize];
+                let line = u.lines[oi as usize];
+                let Kind::Num(o) = op.kind() else {
+                    self.terminator(op)?;
+                    continue;
+                };
+                let res = u.results(op).next();
+                // the operands of an op with one or two of them
+                let (x, y) = match op.kind().shape() {
+                    Shape::Fixed(1) => (Some(self.v(op.a)), None),
+                    Shape::Fixed(_) => (Some(self.v(op.a)), Some(self.v(op.b))),
+                    _ => (None, None),
+                };
+                let out: Option<ir::Value> = match o {
+                    Num::IConst => match &u.consts[op.a as usize] {
+                        Const::Int(n) => Some(self.b.ins().iconst(types::I64, *n)),
+                        _ => return Err("i.const without an int".into()),
+                    },
+                    Num::FConst => match &u.consts[op.a as usize] {
+                        Const::Float(x) => Some(self.b.ins().f64const(*x)),
+                        _ => return Err("f.const without a float".into()),
+                    },
+                    Num::BConst => Some(self.b.ins().iconst(types::I8, op.a as i64)),
+                    Num::IAddOvf | Num::ISubOvf | Num::IMulOvf => {
+                        let (a, b) = (x.unwrap(), y.unwrap());
+                        let (r, of) = match o {
+                            Num::IAddOvf => self.b.ins().sadd_overflow(a, b),
+                            Num::ISubOvf => self.b.ins().ssub_overflow(a, b),
+                            _ => self.b.ins().smul_overflow(a, b),
+                        };
+                        self.trap_overflow(of, line);
+                        Some(r)
+                    }
+                    Num::INegOvf => {
+                        let z = self.b.ins().iconst(types::I64, 0);
+                        let a = x.unwrap();
+                        let (r, of) = self.b.ins().ssub_overflow(z, a);
+                        self.trap_overflow(of, line);
+                        Some(r)
+                    }
+                    // a constant divisor that is not 0 or -1 cannot fail: the instruction itself
+                    Num::IDiv | Num::IRem if const_int(u, op.b).is_some_and(|d| d != 0 && d != -1) => {
+                        let (a, b) = (x.unwrap(), y.unwrap());
+                        Some(if o == Num::IDiv { self.b.ins().sdiv(a, b) } else { self.b.ins().srem(a, b) })
+                    }
+                    Num::IDiv | Num::IRem | Num::IPow => {
+                        let name = match o {
+                            Num::IDiv => "h_idiv",
+                            Num::IRem => "h_irem",
+                            _ => "h_ipow",
+                        };
+                        let args = [self.ctx_ptr.unwrap(), x.unwrap(), y.unwrap()];
+                        let r = self.helper(name, &args);
+                        self.check_helper(line);
+                        r
+                    }
+                    Num::FAdd => Some(self.b.ins().fadd(x.unwrap(), y.unwrap())),
+                    Num::FSub => Some(self.b.ins().fsub(x.unwrap(), y.unwrap())),
+                    Num::FMul => Some(self.b.ins().fmul(x.unwrap(), y.unwrap())),
+                    Num::FDiv => Some(self.b.ins().fdiv(x.unwrap(), y.unwrap())),
+                    Num::FRem => self.helper("h_fmod", &[x.unwrap(), y.unwrap()]),
+                    Num::FPow => self.helper("h_fpow", &[x.unwrap(), y.unwrap()]),
+                    Num::FNeg => Some(self.b.ins().fneg(x.unwrap())),
+                    Num::ICmpEq | Num::BCmpEq => Some(self.b.ins().icmp(IntCC::Equal, x.unwrap(), y.unwrap())),
+                    Num::ICmpNe | Num::BCmpNe => Some(self.b.ins().icmp(IntCC::NotEqual, x.unwrap(), y.unwrap())),
+                    Num::ICmpLt => Some(self.b.ins().icmp(IntCC::SignedLessThan, x.unwrap(), y.unwrap())),
+                    Num::ICmpLe => Some(self.b.ins().icmp(IntCC::SignedLessThanOrEqual, x.unwrap(), y.unwrap())),
+                    Num::ICmpGt => Some(self.b.ins().icmp(IntCC::SignedGreaterThan, x.unwrap(), y.unwrap())),
+                    Num::ICmpGe => Some(self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, x.unwrap(), y.unwrap())),
+                    Num::FCmpEq => Some(self.b.ins().fcmp(FloatCC::Equal, x.unwrap(), y.unwrap())),
+                    Num::FCmpNe => Some(self.b.ins().fcmp(FloatCC::NotEqual, x.unwrap(), y.unwrap())),
+                    Num::FCmpLt => Some(self.b.ins().fcmp(FloatCC::LessThan, x.unwrap(), y.unwrap())),
+                    Num::FCmpLe => Some(self.b.ins().fcmp(FloatCC::LessThanOrEqual, x.unwrap(), y.unwrap())),
+                    Num::FCmpGt => Some(self.b.ins().fcmp(FloatCC::GreaterThan, x.unwrap(), y.unwrap())),
+                    Num::FCmpGe => Some(self.b.ins().fcmp(FloatCC::GreaterThanOrEqual, x.unwrap(), y.unwrap())),
+                    Num::IToF => Some(self.b.ins().fcvt_from_sint(types::F64, x.unwrap())),
+                    Num::BNot => Some(self.b.ins().icmp_imm_u(IntCC::Equal, x.unwrap(), 0)),
+                    Num::CallSelf => {
+                        let mut args = vec![self.ctx_ptr.unwrap()];
+                        args.extend(u.wide(op).iter().map(|v| self.v(*v)));
+                        let fr = self.module.declare_func_in_func(self.me, self.b.func);
+                        let inst = self.b.ins().call(fr, &args);
+                        let r = self.b.inst_results(inst)[0];
+                        self.check_callee();
+                        Some(r)
+                    }
+                    Num::CallNative => {
+                        for a in &u.wide(op)[1..] {
+                            let v = self.v(*a);
+                            match u.values[*a as usize].ty {
+                                Ty::Float => self.helper("h_arg_f", &[v]),
+                                Ty::Bool => {
+                                    let w = self.b.ins().uextend(types::I64, v);
+                                    self.helper("h_arg_b", &[w])
+                                }
+                                _ => self.helper("h_arg_i", &[v]),
+                            };
+                        }
+                        self.helper("h_print", &[]);
+                        Some(self.b.ins().iconst(types::I64, 0))
+                    }
+                };
+                if let (Some(r), Some(v)) = (res, out) {
+                    self.vals[r as usize] = Some(v);
+                }
+            }
+        }
+        self.b.seal_all_blocks();
+        let cfg = self.module.target_config();
+        self.b.finalize(cfg);
+        Ok(())
+    }
+
+    fn terminator(&mut self, op: &Op) -> Result<(), String> {
+        let u = self.u;
+        match op.kind() {
+            Kind::Cf(Cf::Br) => {
+                let s = &u.op_succs(op)[0];
+                let args = self.succ_args(s);
+                self.b.ins().jump(self.blocks[s.block as usize], &args);
+            }
+            Kind::Cf(Cf::CondBr) => {
+                let ss = u.op_succs(op);
+                let (ta, fa) = (self.succ_args(&ss[0]), self.succ_args(&ss[1]));
+                let c = self.v(op.a);
+                self.b.ins().brif(c, self.blocks[ss[0].block as usize], &ta, self.blocks[ss[1].block as usize], &fa);
+            }
+            Kind::Cf(Cf::Ret) => {
+                let w = u.wide(op);
+                if u.kind == UnitKind::Loop {
+                    let out = self.out_ptr.unwrap();
+                    for (i, v) in w.iter().enumerate() {
+                        let x = self.v(*v);
+                        let x = if u.values[*v as usize].ty == Ty::Bool { self.b.ins().uextend(types::I64, x) } else { x };
+                        self.b.ins().store(MemFlagsData::trusted(), x, out, (8 * i) as i32);
+                    }
+                    self.b.ins().return_(&[]);
+                } else {
+                    let x = self.v(w[0]);
+                    self.b.ins().return_(&[x]);
+                }
+            }
+            other => return Err(format!("'{}' is not compiled", other.text())),
+        }
+        Ok(())
+    }
+}

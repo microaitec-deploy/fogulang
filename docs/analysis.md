@@ -726,3 +726,9 @@ after each, specializes it to `fir.num` and evaluates it against the interpreter
 - Decided: the exit conditions are met; step 1 (the JIT from `fir.num`) may start when the
   stabilization phase allows it. Details, findings and the duplication that remains:
   `docs/architecture/fir-prototype.md` §14.
+- Step 1, first part (same day): `codegen.rs` compiles `fir.num` units with Cranelift, in
+  the prototype only. Same output, messages and lines as the interpreter on 18 programs in 7
+  modes. Whole-process time against the runtime's JIT: fib(32) 15.9 ms vs 14.3, mandel 7.6
+  vs 7.9, loop 36.6 vs 20.5. The loop is slower because the runtime's JIT divides by a
+  constant with a multiply and drops overflow checks it can prove away (range facts); until
+  FIR has both, the runtime's JIT stays as it is.

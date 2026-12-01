@@ -2,7 +2,7 @@
 //!
 //!   fir-proto print   <file.fg> [--fn name | --loop n] [--osr] [--opt] [--num --types int,float]
 //!   fir-proto verify  <file.fg>
-//!   fir-proto eval    <file.fg> [--osr] [--num] [--no-opt]
+//!   fir-proto eval    <file.fg> [--osr] [--num | --native] [--no-opt]     --native: fir.num as machine code
 //!   fir-proto interp  <file.fg>            the interpreter itself, without the JIT
 //!   fir-proto measure <file.fg> (--fn name | --loop n) [--types int,float] [--runs 200]
 
@@ -24,6 +24,7 @@ struct Args {
     opt: bool,
     no_opt: bool,
     num: bool,
+    native: bool,
     types: Vec<Ty>,
     runs: usize,
 }
@@ -36,7 +37,7 @@ fn usage() -> ! {
 fn args() -> Args {
     let mut it = std::env::args().skip(1);
     let cmd = it.next().unwrap_or_else(|| usage());
-    let mut a = Args { cmd, file: String::new(), func: None, looop: None, osr: false, opt: false, no_opt: false, num: false, types: Vec::new(), runs: 200 };
+    let mut a = Args { cmd, file: String::new(), func: None, looop: None, osr: false, opt: false, no_opt: false, num: false, native: false, types: Vec::new(), runs: 200 };
     while let Some(x) = it.next() {
         match x.as_str() {
             "--fn" => a.func = it.next(),
@@ -45,6 +46,10 @@ fn args() -> Args {
             "--opt" => a.opt = true,
             "--no-opt" => a.no_opt = true,
             "--num" => a.num = true,
+            "--native" => {
+                a.num = true;
+                a.native = true;
+            }
             "--runs" => a.runs = it.next().and_then(|n| n.parse().ok()).unwrap_or(200),
             "--types" => {
                 a.types = it
@@ -136,6 +141,9 @@ fn main() {
             verify::group(&p.group).unwrap_or_else(|e| die(4, e));
             let g = if a.no_opt { p.group } else { passes::optimize(&p.group, true).unwrap_or_else(|e| die(4, e)) };
             let mut m = Machine::new(&g, a.num);
+            if a.native {
+                m.use_native().unwrap_or_else(|e| die(3, e));
+            }
             let r = m.run_top(&p.top);
             let _ = std::io::stdout().flush();
             if std::env::var("FIR_STATS").is_ok() {

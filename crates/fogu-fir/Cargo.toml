@@ -9,6 +9,12 @@ publish = false
 
 [dependencies]
 fogu-core = { path = "../fogu-core" }
+# the code generator of the runtime's own JIT, at the same versions
+cranelift-codegen = "0.136.2"
+cranelift-frontend = "0.136.2"
+cranelift-jit = "0.136.2"
+cranelift-module = "0.136.2"
+cranelift-native = "0.136.2"
 
 [features]
 # layout B of fir-prototype.md §3.7: an op's results in a side table (any ids),

@@ -49,6 +49,9 @@ pub struct Machine<'g> {
     cache: HashMap<(usize, Facts), Option<Rc<Unit>>>,
     /// how many units ran as `fir.num`
     pub specialized: usize,
+    /// run `fir.num` units as machine code (`codegen.rs`) instead of evaluating them
+    native: Option<crate::codegen::Native>,
+    codes: HashMap<(usize, Facts), Rc<crate::codegen::Code>>,
 }
 
 type Res<T> = Result<T, Stop>;
@@ -77,7 +80,13 @@ fn ty_of(v: &EV) -> Option<Ty> {
 impl<'g> Machine<'g> {
     pub fn new(g: &'g Group, num: bool) -> Self {
         let natives = fogu_core::native::NativeContext::new().globals().into_iter().collect();
-        Machine { g, globals: HashMap::new(), natives, interp: Interpreter::new(), num, cache: HashMap::new(), specialized: 0 }
+        Machine { g, globals: HashMap::new(), natives, interp: Interpreter::new(), num, cache: HashMap::new(), specialized: 0, native: None, codes: HashMap::new() }
+    }
+
+    /// From now on a `fir.num` unit runs as machine code.
+    pub fn use_native(&mut self) -> Result<(), String> {
+        self.native = Some(crate::codegen::Native::new()?);
+        Ok(())
     }
 
     /// Runs the top-level units of a module, in order.
@@ -129,6 +138,18 @@ impl<'g> Machine<'g> {
                 }
                 if let Some(nu) = self.cache[&key].clone() {
                     self.specialized += 1;
+                    if let Some(native) = &mut self.native {
+                        if !self.codes.contains_key(&key) {
+                            let code = native.compile(&nu).map_err(|e| Stop::Harness(format!("codegen: {}", e)))?;
+                            self.codes.insert(key.clone(), Rc::new(code));
+                        }
+                        let code = self.codes[&key].clone();
+                        let vals: Vec<Value> = args.iter().map(plain).collect::<Res<_>>()?;
+                        return match code.call(&vals) {
+                            Ok(out) => Ok(out.into_iter().map(EV::V).collect()),
+                            Err((msg, line)) => Err(Stop::Runtime { msg, line }),
+                        };
+                    }
                     return self.exec(&nu, args, caps);
                 }
             }

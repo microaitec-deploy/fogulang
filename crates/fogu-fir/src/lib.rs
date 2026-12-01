@@ -5,6 +5,7 @@
 //! interpreter's own functions of `fogu-core`; it adds one representation that
 //! engines can consume instead of each walking the AST.
 
+pub mod codegen;
 pub mod effects;
 pub mod eval;
 pub mod ir;

@@ -4,7 +4,7 @@
 | --- | --- |
 | **Implements** | step 0 of [fir.md](fir.md) (§11) |
 | **Status** | Implemented on the branch `fir-prototype` (`crates/fogu-fir`), 2026-12-01; results in §14. Not part of the `fogu` executable |
-| **Sections** | §1–§3, §5, §7, §9 and §10 written; §4, §6, §8, §11–§13 drafts; §14: what the implementation found and measured |
+| **Sections** | §1–§3, §5, §7, §9 and §10 written; §4, §6, §8, §11–§13 drafts; §14: what the implementation found and measured; §15: the first part of step 1 (machine code from `fir.num`) |
 | **Written** | 2026-12-01 |
 
 ## How to read this document
@@ -1028,3 +1028,70 @@ arithmetic and comparisons, destructuring, truthiness, the natives, method dispa
 allows it. What step 1 has to settle first: columns in the AST; deoptimization and the JIT's
 range facts as `fir.num` ops (§5.1); sharing `neg` and `propagate` with the interpreter;
 and whether the passes edit in place.
+
+## 15. Step 1, first part: machine code from `fir.num` (2026-12-01)
+
+`crates/fogu-fir/src/codegen.rs` (about 600 lines) turns a `fir.num` unit into machine code
+with Cranelift, at the versions and with the settings of the runtime's JIT. **The runtime's
+JIT is not changed**: this is the code generator step 1 needs, built and measured in the
+prototype first. `fir-proto eval --native` runs a module with its `fir.num` units as machine
+code and everything else on the reference evaluator.
+
+### 15.1 How a unit becomes code
+
+| FIR | Cranelift |
+| --- | --- |
+| a unit | one function `(ctx, [out,] params…) -> [result]`, and an entry `(ctx, args*, out*)` that loads the arguments, calls it and stores the result |
+| a block and its arguments | a block and its parameters; blocks are emitted in reverse post-order, so a definition is compiled before its uses |
+| `int` / `float` / `bool` | `i64` / `f64` / `i8` |
+| `i.add.ovf` `i.sub.ovf` `i.mul.ovf` `i.neg.ovf` | the overflow instructions, and a branch to a cold block that stores the interpreter's error code and the op's line in the context |
+| `i.div` `i.rem` by a constant that is not 0 or −1 | the instruction itself (it cannot fail) |
+| other `i.div` `i.rem`, `i.pow` | a call of `ops::int_div` / `int_rem` / `int_pow` — the interpreter's own functions — then a test of the context |
+| `f.*`, comparisons, `i.to_f`, `b.not` | the instructions (`f.rem`, `f.pow`: a call, as the runtime's JIT does) |
+| `call.self` | a direct call of the function, then a test of the context (the callee's error and line stand) |
+| `call.native @print` | the arguments handed to the native `print` itself, so the text is the interpreter's |
+| a loop unit's `ret` | the live-out values stored through `out` |
+
+Errors are reported exactly as the interpreter reports them, because the code and the line
+come from the same `ops.rs` codes and the op's own line.
+
+### 15.2 Tests
+
+The evaluator-against-interpreter test now runs 18 programs in 7 modes: the 5 of §14.2 plus
+`--native` and `--osr --native`. Two programs were added for the code generator: recursion
+with an overflow raised inside it (`fib25.fg`), and loops with ints, floats and a division
+by zero raised in a compiled loop (`bench/loop.fg` of the tests). Output, messages, lines and
+exit codes are identical in every mode, on both result layouts.
+
+### 15.3 Speed of the code, against the runtime's JIT
+
+Whole-process wall time (start, parse, lower, compile, run), minimum of 9 interleaved runs
+(`bench/cmp.py`), this machine under load:
+
+| Program | `fogu` (the runtime's JIT) | `fir-proto eval --native` | ratio |
+| --- | --- | --- | --- |
+| `bench/fib.fg` — fib(32) | 14.3 ms | 15.9 ms | 1.11× |
+| `bench/mandel.fg` | 7.9 ms | 7.6 ms | 0.96× |
+| `bench/loop.fg` — 20 million iterations | 20.5 ms | 36.6 ms | 1.79× |
+
+So code generated from FIR is already as fast as the runtime's JIT where the work is plain
+arithmetic (`mandel`), close on calls (`fib`), and clearly slower on `loop`. The reasons are
+known, and each is something the runtime's JIT does today that this generator does not yet:
+
+| What the runtime's JIT does | Effect here | Where it belongs in FIR |
+| --- | --- | --- |
+| division and remainder by a constant as a multiply-high (`div_magic`) | `i % 7` costs a real division in every iteration of `loop` | the code generator |
+| range facts: `x % 7`, constants and the counter of a `for` over constant bounds lie in a range, so `+ - *` on them need no overflow check | every `+` and `*` of `loop` is checked | a pass over `fir.num` that turns `i.add.ovf` into `i.add` (§5.1, "step 1 only") |
+| inlining of small functions into their callers | each `fib` call is a call | a pass, or Cranelift's inliner as today |
+| a branch that can leave a loop leaves through its first target (`order_branches`) | loop-invariant code is not hoisted | the code generator |
+
+**This is why the runtime's JIT is not replaced yet**: by the fundamental rule, it can be
+switched to FIR only when no `bench/` program is slower. The list above is the work that
+remains for that, and it is exactly where FIR is meant to help: range facts become one
+pass every engine reads, instead of logic inside `jit.rs`.
+
+### 15.4 `fogu build --build`
+
+Not started ([native-build.md](native-build.md)): it needs this generator to write object
+code instead of code in memory, types proved at build time, and the calling convention with
+the runtime. The generator of this section is its first building block.

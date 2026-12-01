@@ -15,6 +15,8 @@ fn root() -> PathBuf {
 fn programs() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = std::fs::read_dir(root().join("tests/fir")).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "fg")).collect();
     out.push(root().join("../../bench/mandel.fg"));
+    out.push(root().join("tests/fir/bench/fib25.fg"));
+    out.push(root().join("tests/fir/bench/loop.fg"));
     out.sort();
     out
 }
@@ -39,7 +41,8 @@ fn lower_file(name: &str) -> (Vec<fogu_core::runtime::ast::Stmt>, ModuleContext)
 fn evaluator_agrees_with_the_interpreter() {
     for f in programs() {
         let want = run(&["interp"], &f);
-        for mode in [&[][..], &["--osr"], &["--num"], &["--osr", "--num"], &["--no-opt"]] {
+        // (--native: the fir.num units as machine code made by Cranelift)
+        for mode in [&[][..], &["--osr"], &["--num"], &["--osr", "--num"], &["--no-opt"], &["--native"], &["--osr", "--native"]] {
             let mut args = vec!["eval"];
             args.extend_from_slice(mode);
             let got = run(&args, &f);

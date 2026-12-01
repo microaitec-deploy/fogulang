@@ -2203,6 +2203,11 @@ dependencies = [
 name = "fogu-fir"
 version = "0.0.1"
 dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "cranelift-native",
  "fogu-core",
 ]
 

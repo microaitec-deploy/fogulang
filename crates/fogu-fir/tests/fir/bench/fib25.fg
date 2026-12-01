@@ -1,0 +1,12 @@
+// recursion as machine code: fib(25), and an overflow inside it
+fn fib(n) {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+print(fib(25))
+fn grow(n, acc) {
+    if n == 0 { return acc }
+    return grow(n - 1, acc * 1000000)
+}
+print(grow(2, 3))
+print(grow(9, 3))

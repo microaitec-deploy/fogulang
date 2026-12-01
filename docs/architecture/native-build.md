@@ -4,7 +4,7 @@
 | --- | --- |
 | **Purpose** | Compile a Fogu program to machine code when it is built, instead of when it runs |
 | **Kind of change** | Architectural: a new way a program reaches the processor |
-| **Status** | Design note, asked for on 2026-12-01. **Not implemented**: it depends on step 1 of [fir.md](fir.md), which does not exist yet |
+| **Status** | Design note, asked for on 2026-12-01. **Not implemented**. Its first building block exists in the prototype: machine code from `fir.num` ([fir-prototype.md](fir-prototype.md) §15) |
 | **Rule** | `fogu build --compile` stays exactly as it is |
 
 ## 1. What exists today
@@ -42,6 +42,21 @@ source ─▶ parser ─▶ resolver ─▶ FIR (fir.core) ─▶ passes ─▶ 
 What it does **not** do, and must not be described as doing: remove the runtime. A program
 that uses strings, lists, maps, closures, tasks or I/O needs the runtime's functions whether
 its code is interpreted or compiled.
+
+### The size of the executable: what already exists
+
+`fogu build --compile` already chooses the runtime by what the program imports
+(`src/toolkit/build.rs`): the standard library is split into areas (`network`, `database`,
+`messaging`, `ops`, `hardware`, `ai`, `media`, `rpc`), and a program that imports none of
+them gets the `core` runtime — 16 MB instead of 61 MB on Linux x64 — downloaded from the
+release or, with `--minimal`, compiled for exactly the areas it uses. The analysis is by
+`import`, transitive over the program's files and packages, and conservative (`fogu:vm` can
+import anything at run time, so it keeps the full runtime).
+
+What FIR could add to that, later and only with measurements: a finer grain than a whole
+area (which natives are reachable), and leaving the JIT — or the interpreter — out of an
+executable whose code was all compiled ahead of time. Reducing the runtime and compiling
+ahead of time are two independent gains; neither needs the other.
 
 ## 3. What it needs, in order
 
