@@ -22,39 +22,194 @@ thread_local! {
 /// Installs FIR as the first compiler of the runtime's JIT.
 pub fn install() {
     fogu_core::runtime::jit::set_alt_compiler(compile);
+    fogu_core::runtime::jit::set_alt_loop_compiler(compile_loop);
 }
 
-fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> Option<(usize, u8)> {
-    let env = f.closure.as_ref()?;
-    // the natives a unit calls by name must be the natives: a program that
-    // redefines `print` makes the name its own
+/// The natives a unit calls by name that are not the natives in this environment.
+fn shadowed(env: &Rc<RefCell<fogu_core::runtime::environment::Environment>>) -> HashSet<String> {
     let mut names = HashSet::new();
     for n in NATIVES {
         if !matches!(env.borrow().get(n), Some(Value::NativeFn(_))) {
             names.insert(n.to_string());
         }
     }
+    names
+}
+
+fn ty_of(code: u8) -> Option<Ty> {
+    match code {
+        1 => Some(Ty::Int),
+        2 => Some(Ty::Float),
+        3 => Some(Ty::Bool),
+        _ => None,
+    }
+}
+
+/// May an op of this kind hand the iteration back to the interpreter: an op
+/// that may fail, or a read that speculates a type?
+pub fn may_leave(kind: crate::ir::Kind) -> bool {
+    use crate::ir::{Kind, Num};
+    matches!(
+        kind,
+        Kind::Num(Num::IAddOvf | Num::ISubOvf | Num::IMulOvf | Num::INegOvf | Num::IDiv | Num::IRem | Num::IPow | Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB)
+    )
+}
+
+/// Something an iteration does that redoing it would do again.
+fn visible(kind: crate::ir::Kind) -> bool {
+    use crate::ir::{Kind, Num};
+    matches!(kind, Kind::Num(Num::CallNative | Num::ListPushI | Num::ListPushF | Num::ListPushB))
+}
+
+/// Can an op that may leave run after a visible effect of the same iteration
+/// of the loop whose header is `header`? Then the loop cannot be handed back
+/// to the interpreter soundly: it would do the effect twice.
+fn leaves_after_effect(u: &crate::ir::Unit, header: u32) -> bool {
+    let n = u.blocks.len();
+    let mut preds: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for b in 0..n as u32 {
+        for s in u.op_succs(u.terminator(b)) {
+            preds[s.block as usize].push(b);
+        }
+    }
+    // out[b]: an effect may have happened in this iteration when b ends
+    let mut out = vec![false; n];
+    loop {
+        let mut changed = false;
+        for b in 0..n {
+            // a new iteration starts clean at the header
+            let mut state = b as u32 != header && preds[b].iter().any(|p| out[*p as usize]);
+            let blk = u.blocks[b];
+            for oi in blk.first..blk.end {
+                let k = u.ops[oi as usize].kind();
+                if state && may_leave(k) {
+                    return true;
+                }
+                state |= visible(k);
+            }
+            if state != out[b] {
+                out[b] = state;
+                changed = true;
+            }
+        }
+        if !changed {
+            return false;
+        }
+    }
+}
+
+/// A hot loop: `while`, `for a..b`, `for x in list`, over slots that are
+/// numbers or lists of numbers.
+fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool>)> {
+    use crate::lower::{Outer, RuntimeLoop};
+    use fogu_core::runtime::jit::LoopKind;
+    let (rt, counter) = match a.kind {
+        LoopKind::While { cond, body } => (RuntimeLoop::While { cond, body }, false),
+        LoopKind::For { var, body, .. } => (RuntimeLoop::For { var, body }, true),
+        LoopKind::ForList { var, body, .. } => (RuntimeLoop::ForList { var, body }, true),
+        _ => return None,
+    };
+    let names: Vec<String> = a.slots.iter().map(|s| s.0.clone()).collect();
+    let slot_ty = |code: u8| match code {
+        4 => Some(Ty::List),
+        c => ty_of(c),
+    };
+    let mut params: Vec<Ty> = a.slots.iter().map(|s| slot_ty(s.1)).collect::<Option<_>>()?;
+    // the element type the loop speculates for each list slot
+    let mut elems: Vec<Option<Ty>> = a.slots.iter().map(|s| a.spec.iter().find(|(n, _)| *n == s.0).and_then(|(_, t)| ty_of(*t))).collect();
+    let mut ranges: Vec<Option<(i64, i64)>> = vec![None; params.len()];
+    match a.kind {
+        // bounds that are small and not negative: the fact the JIT keys such a loop on (`LoopKey::small`)
+        LoopKind::For { lo, hi, .. } => {
+            params.extend([Ty::Int, Ty::Int]);
+            let small = (*lo >= 0 && *hi <= 1 << 31).then_some((0, 1 << 31));
+            ranges.extend([small, small]);
+            elems.extend([None, None]);
+        }
+        // the snapshot and its length
+        LoopKind::ForList { .. } => {
+            params.extend([Ty::List, Ty::Int]);
+            ranges.extend([None, Some((0, i64::MAX))]);
+            elems.extend([Some(ty_of(a.elem)?), None]);
+        }
+        _ => {}
+    }
+    // what the loop reads from outside and is not a slot: a number that cannot change
+    let body = match a.kind {
+        LoopKind::While { body, .. } | LoopKind::For { body, .. } | LoopKind::ForList { body, .. } => *body,
+        _ => return None,
+    };
+    let (mut free, _) = crate::scan::free_names(&[], std::slice::from_ref(body));
+    if let LoopKind::While { cond, .. } = a.kind {
+        crate::scan::expr(cond, &mut |ev| {
+            if let crate::scan::Ev::Use(n) = ev {
+                free.push(n.to_string());
+            }
+        });
+    }
+    let mut consts: Vec<(String, Outer)> = Vec::new();
+    for n in free {
+        if names.contains(&n) || consts.iter().any(|(c, _)| *c == n) {
+            continue;
+        }
+        if let Some(b) = a.env.borrow().lookup(&n) {
+            if !b.mutable && b.stable {
+                match b.value {
+                    Value::Int(x) => consts.push((n, Outer::Int(x))),
+                    Value::Float(x) => consts.push((n, Outer::Float(x))),
+                    Value::Bool(x) => consts.push((n, Outer::Bool(x))),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let ctx = ModuleContext { file: "<loop>".to_string(), names: shadowed(a.env) };
+    let group = lower::lower_runtime_loop(&rt, &names, &consts, &ctx).ok()?;
+    let check = cfg!(debug_assertions);
+    if check {
+        crate::verify::group(&group).ok()?;
+    }
+    let group = passes::optimize(&group, check).ok()?;
+    let unit = num::specialize(&group, 0, &Facts { params, self_stable: false, ranges, elems }, check).ok()?;
+    let t = unit.terminator(0);
+    if t.kind() != crate::ir::Kind::Cf(crate::ir::Cf::Br) {
+        return None;
+    }
+    // an op that leaves hands the iteration back to the interpreter, which redoes
+    // it: nothing the iteration did before may be visible (a `print`, a `push`)
+    if leaves_after_effect(&unit, unit.op_succs(t)[0].block) {
+        return None;
+    }
+    let out_index: Vec<u32> = unit.live_out.iter().map(|n| names.iter().position(|s| s == unit.name_of(*n)).map(|i| i as u32)).collect::<Option<_>>()?;
+    let assigned: Vec<bool> = (0..names.len() as u32).map(|i| out_index.contains(&i)).collect();
+    NATIVE.with(|n| {
+        let mut n = n.borrow_mut();
+        if !matches!(&*n, Some((at, _)) if *at == a.limit_addr) {
+            *n = Some((a.limit_addr, Native::for_runtime(a.limit_addr, a.line_offset).ok()?));
+        }
+        let addr = n.as_mut()?.1.compile_runtime_loop(&unit, &out_index, counter, a.resume_offset, a.deopt_offset).ok()?;
+        Some((addr, assigned))
+    })
+}
+
+/// A hot function called with numbers.
+fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32) -> Option<(usize, u8)> {
+    let env = f.closure.as_ref()?;
     // a call of the function through its own name is a call of itself only
     // while that binding holds it (the JIT forgets everything when it changes)
     let self_stable = matches!(env.borrow().get(&f.name), Some(Value::Fn(g)) if Rc::ptr_eq(&g, f));
     let file = f.module.as_deref().unwrap_or("<fn>").to_string();
-    let ctx = ModuleContext { file, names };
+    // (the natives a unit calls by name must be the natives: a program that
+    // redefines `print` makes the name its own)
+    let ctx = ModuleContext { file, names: shadowed(env) };
     let group = lower::lower_body(&f.name, &f.params, &f.body, &ctx).ok()?;
     let check = cfg!(debug_assertions);
     if check {
         crate::verify::group(&group).ok()?;
     }
     let group = passes::optimize(&group, check).ok()?;
-    let params: Vec<Ty> = tys
-        .iter()
-        .map(|t| match t {
-            1 => Some(Ty::Int),
-            2 => Some(Ty::Float),
-            3 => Some(Ty::Bool),
-            _ => None,
-        })
-        .collect::<Option<_>>()?;
-    let unit = num::specialize(&group, 0, &Facts { params, self_stable }, check).ok()?;
+    let params: Vec<Ty> = tys.iter().map(|t| ty_of(*t)).collect::<Option<_>>()?;
+    let unit = num::specialize(&group, 0, &Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new() }, check).ok()?;
     let ret = match unit.results.first()? {
         Ty::Int => 1,
         Ty::Float => 2,

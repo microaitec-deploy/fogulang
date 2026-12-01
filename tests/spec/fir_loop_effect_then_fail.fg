@@ -1,0 +1,10 @@
+// an effect, then a failure, in the same iteration: the effect must happen once
+let d = 250
+let acc = 0
+for k in 0..1000 {
+    d = d - 1
+    print("iteration", k)
+    acc = acc + 100000 / d
+    if k > 251 { break }
+}
+print(acc)

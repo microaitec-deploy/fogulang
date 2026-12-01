@@ -85,6 +85,8 @@ fn result(u: &Unit, op: &Op, a: Option<Range>, b: Option<Range>) -> Option<Range
                 _ => Some((-m, m)),
             }
         }
+        // a length is never negative
+        Num::ListLen => Some((0, i64::MAX)),
         Num::IDiv => {
             let d = const_int(u, op.b)?;
             let (al, ah) = a?;
@@ -104,6 +106,10 @@ pub fn analyze(u: &Unit) -> Ranges {
         for s in u.op_succs(u.terminator(b)) {
             preds[s.block as usize].push((b, u.succ_values(s).to_vec()));
         }
+    }
+    // what the requester knows of the parameters
+    for (p, known) in u.params.iter().zip(&u.param_ranges) {
+        r.global[*p as usize] = *known;
     }
     // a few rounds: a bound found in one round is the limit of a counter in the next
     for _ in 0..3 {

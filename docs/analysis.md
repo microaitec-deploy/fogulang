@@ -745,3 +745,15 @@ after each, specializes it to `fir.num` and evaluates it against the interpreter
   `tests/spec` go through FIR, 120 stay with the JIT; fib(38) takes 199.8 ms with it and
   199.9 ms without. Loops and the rest of the JIT's subset are next; until then the JIT's
   own front stays, and FIR is an opt-in.
+- Loops through FIR inside `fogu` (stage 1 of the migration): the JIT's slot protocol, an
+  op that fails deoptimizes to the start of its iteration and the interpreter reports the
+  error. With the "small bounds" fact the JIT keys on, `bench/loop.fg` takes 19.0 ms with
+  FIR and 19.3 without, 400 million iterations 339 and 336 ms; without that fact the loop
+  was 1.5× slower. Stages left: lists/maps/texts with speculation, `match` and natives,
+  calls between functions, deadlines, then the removal of the AST front of `jit.rs`.
+- Lists of numbers through FIR (stage 2, first part): `xs.len()`, `xs[i]`, `xs.push(n)`,
+  `for x in list`, with the JIT's own helpers. The element type is an assumption checked
+  at every read; a failed one hands the iteration back to the interpreter. A read that may
+  leave after a `push` or a `print` of the same iteration makes FIR decline the loop.
+  The spec suite got a fourth mode (`jit+fir`) and six programs for loops and lists.
+  Known gap: an arithmetic error after an effect in the same iteration needs frame states.

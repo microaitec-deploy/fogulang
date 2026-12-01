@@ -26,6 +26,8 @@ pub enum Ty {
     Fn,
     Error,
     Cell,
+    /// a list a loop holds in a slot (never made, never reassigned by the unit)
+    List,
 }
 
 impl Ty {
@@ -41,6 +43,7 @@ impl Ty {
             Ty::Fn => "fn",
             Ty::Error => "error",
             Ty::Cell => "cell",
+            Ty::List => "list",
         }
     }
 }
@@ -138,6 +141,10 @@ opcodes!(Core {
     DeferPush = "defer.push",
     DeferPushMethod = "defer.push.method",
     RangeBounds = "range.bounds",
+    Index = "index",
+    CallMethod = "call.method",
+    // the element of a list snapshot a `for x in list` walks
+    Elem = "elem",
 });
 
 // fir.num: what the JIT compiles.
@@ -181,6 +188,18 @@ opcodes!(Num {
     BNot = "b.not",
     CallSelf = "call.self",
     CallNative = "call.native",
+    // a list held by a loop slot: reads that speculate an element type (they
+    // hand the iteration back to the interpreter when it is another), pushes
+    ListLen = "list.len",
+    ListGetI = "list.get.i",
+    ListGetF = "list.get.f",
+    ListGetB = "list.get.b",
+    ListPushI = "list.push.i",
+    ListPushF = "list.push.f",
+    ListPushB = "list.push.b",
+    SnapGetI = "snap.get.i",
+    SnapGetF = "snap.get.f",
+    SnapGetB = "snap.get.b",
 });
 
 /// The kind of an op: its dialect and opcode.
@@ -238,14 +257,14 @@ impl Kind {
                 Core::GlobalSet => NameValue,
                 Core::Closure => Wide(Lead::Unit),
                 Core::Call | Core::DeferPush => Wide(Lead::Value),
-                Core::CallNative | Core::DeferPushMethod => Wide(Lead::Name),
+                Core::CallNative | Core::DeferPushMethod | Core::CallMethod => Wide(Lead::Name),
                 Core::TupleMake => Wide(Lead::None),
                 Core::Unpack => Unpack,
                 _ => Fixed(2),
             },
             Kind::Num(o) => match o {
                 Num::IConst | Num::FConst | Num::BConst => Imm,
-                Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot => Fixed(1),
+                Num::INegOvf | Num::FNeg | Num::IToF | Num::BNot | Num::ListLen => Fixed(1),
                 Num::CallSelf => Wide(Lead::None),
                 Num::CallNative => Wide(Lead::Name),
                 _ => Fixed(2),
@@ -379,6 +398,8 @@ pub struct Unit {
     pub lines: Vec<u32>,
     pub names: Vec<Box<str>>,
     pub defers: bool,
+    /// what the requester knows of each parameter's range (a fact of a `fir.num` unit; empty: nothing)
+    pub param_ranges: Vec<Option<(i64, i64)>>,
 }
 
 impl Unit {
@@ -630,6 +651,7 @@ pub struct Draft {
     pub consts: Vec<Const>,
     pub names: Vec<Box<str>>,
     pub defers: bool,
+    pub param_ranges: Vec<Option<(i64, i64)>>,
     /// ops and blocks of the unit this draft was made from
     pub src_ops: usize,
     pub src_blocks: usize,
@@ -664,6 +686,7 @@ impl Draft {
             consts: Vec::new(),
             names: Vec::new(),
             defers: false,
+            param_ranges: Vec::new(),
             src_ops: 0,
             src_blocks: 0,
         }
@@ -710,6 +733,7 @@ impl Draft {
         d.consts = u.consts.clone();
         d.names = u.names.clone();
         d.defers = u.defers;
+        d.param_ranges = u.param_ranges.clone();
         d.src_ops = u.ops.len();
         d.src_blocks = u.blocks.len();
         d.values = u.values.iter().map(|v| DValue { ty: v.ty, origin: v.origin }).collect();
@@ -799,6 +823,7 @@ impl Draft {
             lines: Vec::with_capacity(next_op as usize),
             names: std::mem::take(&mut self.names),
             defers: self.defers,
+            param_ranges: std::mem::take(&mut self.param_ranges),
         };
         let vmap = |v: ValueId| -> ValueId {
             let n = maps.values[v as usize];

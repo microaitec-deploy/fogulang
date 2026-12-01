@@ -15,6 +15,10 @@ be incompatible changes (spec §75).
 - **`FOGU_FIR=1`**: the JIT asks FIR first for numeric functions (lowered, specialized with range and condition
   facts, compiled with Cranelift); what FIR does not take is compiled as before. An opt-in: without the variable
   nothing changes. The spec suite passes with it on the three engines; fib(38) takes the same time either way.
+  Hot loops of numbers (`while`, `for a..b`) go through FIR too: an op that fails in one hands the iteration
+  back to the interpreter, which reports the error. So do loops over lists of numbers (`xs.len()`, `xs[i]`,
+  `xs.push(n)`, `for x in list`): the element type is assumed and checked at every read.
+- The spec suite runs every program a fourth time, with `FOGU_FIR=1`.
 
 ### Fixed
 

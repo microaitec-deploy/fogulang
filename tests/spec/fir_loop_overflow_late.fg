@@ -1,0 +1,10 @@
+// an overflow many iterations in: everything before it stands
+let big = 1
+let steps = 0
+for i in 0..100000 {
+    steps = steps + 1
+    if i > 99000 {
+        big = big * 1000003
+    }
+}
+print(big, steps)

@@ -1,7 +1,8 @@
 //! Conformance suite (spec §70).
 //!
-//! Each `tests/spec/<name>.fg` runs three times — with `--no-jit`, with the JIT
-//! and on the bytecode VM (`--engine=vm`) — and every run must produce:
+//! Each `tests/spec/<name>.fg` runs four times — with `--no-jit`, with the JIT,
+//! on the bytecode VM (`--engine=vm`) and with the JIT asking FIR first
+//! (`FOGU_FIR=1`) — and every run must produce:
 //!
 //! * `<name>.out` — the expected stdout (required);
 //! * `<name>.err` — if present, the program must fail and stderr must
@@ -27,13 +28,19 @@ struct Run {
     stderr: String,
 }
 
-fn run(file: &Path, jit: bool, vm: bool) -> Run {
+/// `fir`: with `FOGU_FIR=1`, the JIT asks FIR first (`crates/fogu-fir`).
+fn run(file: &Path, jit: bool, vm: bool, fir: bool) -> Run {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fogu"));
     if !jit {
         cmd.arg("--no-jit");
     }
     if vm {
         cmd.arg("--engine=vm");
+    }
+    if fir {
+        cmd.env("FOGU_FIR", "1");
+    } else {
+        cmd.env_remove("FOGU_FIR");
     }
     let out = cmd
         .arg(file.file_name().unwrap())
@@ -74,7 +81,7 @@ fn check_one(file: &Path, bless: bool) -> Vec<String> {
     let err_path = file.with_extension("err");
     let expected_err = fs::read_to_string(&err_path).ok().map(|s| normalize(&s));
 
-    let interp = run(file, false, false);
+    let interp = run(file, false, false, false);
     remove_tmp_files(file.parent().unwrap());
     if bless {
         fs::write(&out_path, &interp.stdout).unwrap();
@@ -87,11 +94,14 @@ fn check_one(file: &Path, bless: bool) -> Vec<String> {
         }
     };
 
-    let jit = run(file, true, false);
+    let jit = run(file, true, false, false);
     remove_tmp_files(file.parent().unwrap());
-    let vm = run(file, true, true);
+    let vm = run(file, true, true, false);
     remove_tmp_files(file.parent().unwrap());
-    for (label, r) in [("interpreter", &interp), ("jit", &jit), ("vm", &vm)] {
+    // the JIT with FIR in front of it: what FIR takes and what it leaves give the same
+    let fir = run(file, true, false, true);
+    remove_tmp_files(file.parent().unwrap());
+    for (label, r) in [("interpreter", &interp), ("jit", &jit), ("vm", &vm), ("jit+fir", &fir)] {
         if r.stdout != expected_out {
             errors.push(format!(
                 "{} [{}]: different stdout\n--- expected\n{}--- got\n{}--- stderr\n{}",

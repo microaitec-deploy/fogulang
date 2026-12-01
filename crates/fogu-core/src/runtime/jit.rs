@@ -1294,9 +1294,56 @@ pub type AltFnCompiler = fn(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line
 
 static ALT: OnceLock<AltFnCompiler> = OnceLock::new();
 
+/// What the alternative compiler is given of a hot loop.
+pub struct AltLoop<'a> {
+    pub kind: &'a LoopKind<'a>,
+    pub env: &'a Rc<RefCell<Environment>>,
+    /// the slots: name, type (1 int, 2 float, 3 bool, 4 list, 5 map, 6 text), mutable
+    pub slots: &'a [(String, u8, bool)],
+    /// the element type speculated for a list slot (1 int, 2 float, 3 bool)
+    pub spec: &'a [(String, u8)],
+    /// `for x in list`: the element type of the snapshot (0: not such a loop)
+    pub elem: u8,
+    pub limit_addr: usize,
+    /// offsets in the context: the line of an error, the iteration to resume
+    /// at, the flag a helper sets when a speculation fails
+    pub line_offset: i32,
+    pub resume_offset: i32,
+    pub deopt_offset: i32,
+}
+
+/// The same for a loop (`while`, `for a..b`, `for x in list`): it gives the
+/// address of a loop function of this JIT's shape — `(ctx, slots*) -> i64`,
+/// the slots read at entry (after them, a `for`'s bounds, or the snapshot and
+/// its length), written back before it returns, 0 when the loop ended and 1
+/// with `ctx.resume` set when the interpreter must go on from that iteration —
+/// and which slots it assigns.
+pub type AltLoopCompiler = fn(&AltLoop) -> Option<(usize, Vec<bool>)>;
+
+static ALT_LOOP: OnceLock<AltLoopCompiler> = OnceLock::new();
+
+/// Installs the alternative loop compiler (once, before any program runs).
+pub fn set_alt_loop_compiler(c: AltLoopCompiler) {
+    let _ = ALT_LOOP.set(c);
+}
+
 /// Installs the alternative compiler (once, before any program runs).
 pub fn set_alt_compiler(c: AltFnCompiler) {
     let _ = ALT.set(c);
+}
+
+/// The helpers compiled code calls (lists, maps, texts, printing): the name it
+/// is linked by, its address, its parameters and what it returns. For a code
+/// generator outside this module, so that it calls the very same functions.
+#[doc(hidden)]
+pub fn helper_table() -> Vec<(&'static str, usize, Vec<ir::Type>, Option<ir::Type>)> {
+    Helper::ALL
+        .iter()
+        .map(|h| {
+            let (params, ret) = h.params_ret();
+            (h.name(), h.addr() as usize, params, ret)
+        })
+        .collect()
 }
 
 /// The inlining of [`Inner::inline_calls`] for one function that calls itself:
@@ -4832,20 +4879,56 @@ impl Jit {
 
         if !inner.loops.contains_key(&key) {
             let t0 = Instant::now();
-            let entry = match inner.compile_loop(&kind, env, &key) {
-                Ok((addr, assigned)) => {
-                    let us = t0.elapsed().as_micros();
+            // the alternative compiler first: a loop of numbers only, without a deadline
+            let alt = match ALT_LOOP.get() {
+                // (sized lists keep this JIT's code for now)
+                Some(compile) if deadline.is_none() && key.packed.is_empty() && !key.elem_packed => {
+                    let code = |t: &Ty| match t {
+                        Ty::Int => 1u8,
+                        Ty::Float => 2,
+                        Ty::Bool => 3,
+                        Ty::List => 4,
+                        Ty::Map => 5,
+                        Ty::Str => 6,
+                        Ty::Unit => 0,
+                    };
+                    let coded: Vec<(String, u8, bool)> = slots.iter().map(|(n, t, m)| (n.clone(), code(t), *m)).collect();
+                    let spec: Vec<(String, u8)> = key.spec.iter().map(|(n, t)| (n.clone(), code(t))).collect();
+                    compile(&AltLoop {
+                        kind: &kind,
+                        env,
+                        slots: &coded,
+                        spec: &spec,
+                        elem: key.elem.as_ref().map(code).unwrap_or(0),
+                        limit_addr: inner.limit_addr,
+                        line_offset: OFF_LINE,
+                        resume_offset: OFF_RESUME,
+                        deopt_offset: OFF_DEOPT,
+                    })
+                }
+                _ => None,
+            };
+            let entry = match alt {
+                Some((addr, assigned)) => {
                     inner.stats.loops_compiled += 1;
-                    inner.stats.compile_time_us += us;
-                    inner.log(format!("loop #{} compiled in {}µs ({} variables)", id, us, slots.len()));
+                    inner.log(format!("loop #{} compiled from FIR ({} variables)", id, slots.len()));
                     LoopEntry::Done { addr, assigned }
                 }
-                Err(b) => {
-                    let m = bail_msg(&b);
-                    inner.log(format!("loop #{} not compiled: {}", id, m));
-                    inner.stats.bails.push(format!("loop #{}: {}", id, m));
-                    LoopEntry::Failed
-                }
+                None => match inner.compile_loop(&kind, env, &key) {
+                    Ok((addr, assigned)) => {
+                        let us = t0.elapsed().as_micros();
+                        inner.stats.loops_compiled += 1;
+                        inner.stats.compile_time_us += us;
+                        inner.log(format!("loop #{} compiled in {}µs ({} variables)", id, us, slots.len()));
+                        LoopEntry::Done { addr, assigned }
+                    }
+                    Err(b) => {
+                        let m = bail_msg(&b);
+                        inner.log(format!("loop #{} not compiled: {}", id, m));
+                        inner.stats.bails.push(format!("loop #{}: {}", id, m));
+                        LoopEntry::Failed
+                    }
+                },
             };
             inner.loops.insert(key.clone(), entry);
         }

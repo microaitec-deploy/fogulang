@@ -102,6 +102,12 @@ struct Fx<'a, 'm> {
     /// `return` and `?` are not allowed (top-level code, a loop unit)
     no_return: bool,
     nested: usize,
+    /// bindings of the outside that cannot change (a loop the runtime hands over)
+    consts: Vec<(String, Outer)>,
+    /// the variables the outermost loop of the unit carries, in the order of its header's arguments
+    outer_carried: Option<Vec<String>>,
+    /// the snapshot whose elements the next `for` walks (`for x in list`)
+    for_elem: Option<ValueId>,
 }
 
 fn unsupported<T>(what: impl Into<String>, line: u32) -> Result<T, Unsupported> {
@@ -159,6 +165,92 @@ pub fn lower_function(program: &[Stmt], name: &str, ctx: &ModuleContext) -> Resu
 pub fn lower_body(name: &str, params: &[String], body: &[Stmt], ctx: &ModuleContext) -> Result<Group, Unsupported> {
     let mut lw = Lowerer { ctx, units: Vec::new() };
     lw.function(name, params, body, &[], 0)?;
+    Ok(lw.group())
+}
+
+/// A loop as the runtime's JIT sees it when it becomes hot.
+pub enum RuntimeLoop<'a> {
+    While { cond: &'a Expr, body: &'a Stmt },
+    /// `for var in lo..hi`: the bounds are already numbers (two more parameters)
+    For { var: &'a str, body: &'a Stmt },
+    /// `for var in list`: a snapshot of the list and its length (two more parameters)
+    ForList { var: &'a str, body: &'a Stmt },
+}
+
+/// A constant the loop reads from outside: a binding that cannot change.
+#[derive(Clone, Debug)]
+pub enum Outer {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+}
+
+/// A hot loop, as a loop unit whose parameters are the runtime's slots (then
+/// the bounds of a `for`) and whose results are the slots it assigns, in the
+/// order of the loop header's arguments (`Unit::live_out`).
+pub fn lower_runtime_loop(kind: &RuntimeLoop, slots: &[String], consts: &[(String, Outer)], ctx: &ModuleContext) -> Result<Group, Unsupported> {
+    let mut lw = Lowerer { ctx, units: Vec::new() };
+    lw.units.push(None);
+    let mut d = Draft::new("loop", UnitKind::Loop, Dialect::Core, &ctx.file);
+    let mut fx = Fx::new(&mut lw, std::mem::replace(&mut d, Draft::new("", UnitKind::Loop, Dialect::Core, "")));
+    fx.no_return = true;
+    fx.line = 1;
+    fx.consts = consts.to_vec();
+    for n in slots {
+        let v = fx.d.value(Ty::Any, Origin::Param);
+        fx.d.params.push(v);
+        fx.d.n_params += 1;
+        let ni = fx.d.name(n);
+        fx.d.live_in.push(ni);
+        fx.vars.push(Var { name: n.clone(), kind: VarKind::Ssa(v) });
+    }
+    match kind {
+        RuntimeLoop::While { cond, body } => fx.while_loop(cond, body)?,
+        RuntimeLoop::For { var, body } => {
+            let bound = |fx: &mut Fx, name: &str| {
+                let v = fx.d.value(Ty::Int, Origin::Param);
+                fx.d.params.push(v);
+                fx.d.n_params += 1;
+                let ni = fx.d.name(name);
+                fx.d.live_in.push(ni);
+                v
+            };
+            let lo = bound(&mut fx, "<lo>");
+            let hi = bound(&mut fx, "<hi>");
+            fx.for_values(var, lo, hi, body)?;
+        }
+        RuntimeLoop::ForList { var, body } => {
+            let items = fx.d.value(Ty::Any, Origin::Param);
+            fx.d.params.push(items);
+            let len = fx.d.value(Ty::Int, Origin::Param);
+            fx.d.params.push(len);
+            fx.d.n_params += 2;
+            for n in ["<items>", "<len>"] {
+                let ni = fx.d.name(n);
+                fx.d.live_in.push(ni);
+            }
+            // the index runs over the snapshot; the variable is its element
+            let k = fx.d.konst(Const::Int(0));
+            let zero = fx.emit(Kind::Core(Core::ConstInt), k, NONE, Vec::new(), &[Ty::Int]);
+            fx.for_elem = Some(items);
+            fx.for_values(var, zero, len, body)?;
+        }
+    }
+    let carried = fx.outer_carried.clone().unwrap_or_default();
+    if let Some(b) = fx.cur {
+        let mut op = DOp::new(Kind::Cf(Cf::Ret), fx.line);
+        for n in &carried {
+            op.wide.push(fx.read(n));
+        }
+        fx.d.blocks[b].ops.push(op);
+    }
+    for n in &carried {
+        let ni = fx.d.name(n);
+        fx.d.live_out.push(ni);
+    }
+    fx.d.results = vec![Ty::Any; carried.len()];
+    let (u, _) = fx.d.finish();
+    lw.units[0] = Some(u);
     Ok(lw.group())
 }
 
@@ -296,7 +388,7 @@ impl<'m> Lowerer<'m> {
 impl<'a, 'm> Fx<'a, 'm> {
     fn new(lw: &'a mut Lowerer<'m>, mut d: Draft) -> Self {
         let entry = d.block();
-        Fx { lw, d, vars: Vec::new(), scopes: Vec::new(), cur: Some(entry), line: 0, cells: HashSet::new(), loops: Vec::new(), main: false, no_return: false, nested: 0 }
+        Fx { lw, d, vars: Vec::new(), scopes: Vec::new(), cur: Some(entry), line: 0, cells: HashSet::new(), loops: Vec::new(), main: false, no_return: false, nested: 0, consts: Vec::new(), outer_carried: None, for_elem: None }
     }
 
     // ---------- emitting ----------
@@ -356,6 +448,19 @@ impl<'a, 'm> Fx<'a, 'm> {
             Some(VarKind::Ssa(v)) => v,
             Some(VarKind::Cell(c)) => self.emit(Kind::Core(Core::CellGet), c, NONE, Vec::new(), &[Ty::Any]),
             None => {
+                if let Some((_, c)) = self.consts.iter().find(|(n, _)| n == name).cloned() {
+                    return match c {
+                        Outer::Int(n) => {
+                            let k = self.d.konst(Const::Int(n));
+                            self.emit(Kind::Core(Core::ConstInt), k, NONE, Vec::new(), &[Ty::Int])
+                        }
+                        Outer::Float(x) => {
+                            let k = self.d.konst(Const::Float(x));
+                            self.emit(Kind::Core(Core::ConstFloat), k, NONE, Vec::new(), &[Ty::Float])
+                        }
+                        Outer::Bool(b) => self.emit(Kind::Core(Core::ConstBool), b as u32, NONE, Vec::new(), &[Ty::Bool]),
+                    };
+                }
                 let n = self.d.name(name);
                 self.emit(Kind::Core(Core::GlobalGet), n, NONE, Vec::new(), &[Ty::Any])
             }
@@ -644,6 +749,9 @@ impl<'a, 'm> Fx<'a, 'm> {
 
     fn while_loop(&mut self, cond: &Expr, body: &Stmt) -> Result<(), Unsupported> {
         let carried = self.carried(body, Some(cond));
+        if self.loops.is_empty() && self.outer_carried.is_none() {
+            self.outer_carried = Some(carried.iter().map(|i| self.vars[*i].name.clone()).collect());
+        }
         let has_break = scan::has_break(body);
         let header = self.d.block();
         let args: Vec<ValueId> = carried.iter().map(|_| self.d.block_arg(header, Ty::Any)).collect();
@@ -685,8 +793,15 @@ impl<'a, 'm> Fx<'a, 'm> {
         op.res = vec![self.d.value(Ty::Int, Origin::Result), self.d.value(Ty::Int, Origin::Result)];
         let (lo, hi) = (op.res[0], op.res[1]);
         self.push(op);
+        self.for_values(var, lo, hi, body)
+    }
 
+    /// `for var in lo..hi` with the bounds already values of the unit.
+    fn for_values(&mut self, var: &str, lo: ValueId, hi: ValueId, body: &Stmt) -> Result<(), Unsupported> {
         let carried = self.carried(body, None);
+        if self.loops.is_empty() && self.outer_carried.is_none() {
+            self.outer_carried = Some(carried.iter().map(|i| self.vars[*i].name.clone()).collect());
+        }
         let has_break = scan::has_break(body);
         let header = self.d.block();
         let counter = self.d.block_arg(header, Ty::Int);
@@ -710,7 +825,11 @@ impl<'a, 'm> Fx<'a, 'm> {
         self.cur = Some(body_b);
         // a fresh binding of the variable in every iteration
         self.scopes.push(self.vars.len());
-        self.declare(var, counter);
+        let item = match self.for_elem.take() {
+            Some(items) => self.emit(Kind::Core(Core::Elem), items, counter, Vec::new(), &[Ty::Any]),
+            None => counter,
+        };
+        self.declare(var, item);
         let r = self.scoped(body);
         let mark = self.scopes.pop().unwrap();
         self.vars.truncate(mark);
@@ -874,8 +993,13 @@ impl<'a, 'm> Fx<'a, 'm> {
                         return Ok(self.emit(Kind::Core(Core::CallNative), NONE, NONE, wide, &[ty]));
                     }
                 }
-                if matches!(&**callee, Expr::Access { .. }) {
-                    return unsupported("method calls", self.line);
+                if let Expr::Access { target, field } = &**callee {
+                    let recv = self.expr(target)?;
+                    let mut wide = vec![self.d.name(field), recv];
+                    for a in args {
+                        wide.push(self.expr(a)?);
+                    }
+                    return Ok(self.emit(Kind::Core(Core::CallMethod), NONE, NONE, wide, &[Ty::Any]));
                 }
                 let mut wide = vec![self.expr(callee)?];
                 for a in args {
@@ -920,7 +1044,11 @@ impl<'a, 'm> Fx<'a, 'm> {
             Expr::List(_) => return unsupported("list literal", self.line),
             Expr::Map(_) => return unsupported("map literal", self.line),
             Expr::Range { .. } => return unsupported("a range outside 'for'", self.line),
-            Expr::Index { .. } => return unsupported("indexing", self.line),
+            Expr::Index { target, index } => {
+                let t = self.expr(target)?;
+                let i = self.expr(index)?;
+                self.emit(Kind::Core(Core::Index), t, i, Vec::new(), &[Ty::Any])
+            }
             Expr::Access { .. } | Expr::OptAccess { .. } | Expr::OptChain(_) => return unsupported("field access", self.line),
             Expr::Template(_) => return unsupported("string template", self.line),
             Expr::Duration(_) => return unsupported("duration literal", self.line),

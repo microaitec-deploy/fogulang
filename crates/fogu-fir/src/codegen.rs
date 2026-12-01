@@ -226,8 +226,24 @@ impl Native {
         for (name, _, _) in HELPERS {
             jb.symbol(*name, helper_addr(name));
         }
+        // the runtime's own helpers (lists, maps, texts): the very same functions
+        let theirs = fogu_core::runtime::jit::helper_table();
+        for (name, addr, _, _) in &theirs {
+            jb.symbol(*name, *addr as *const u8);
+        }
         let mut module = JITModule::new(jb);
         let mut helpers = HashMap::new();
+        for (name, _, params, ret) in &theirs {
+            let mut sig = module.make_signature();
+            for p in params {
+                sig.params.push(AbiParam::new(*p));
+            }
+            if let Some(r) = ret {
+                sig.returns.push(AbiParam::new(*r));
+            }
+            let id = module.declare_function(name, Linkage::Import, &sig).map_err(|e| e.to_string())?;
+            helpers.insert(*name, id);
+        }
         for (name, params, ret) in HELPERS {
             let mut sig = module.make_signature();
             for p in *params {
@@ -242,6 +258,55 @@ impl Native {
         let limit = std::rc::Rc::new(std::sync::atomic::AtomicI64::new(0));
         let limit_addr = std::rc::Rc::as_ptr(&limit) as i64;
         Ok(Native { module, helpers, count: 0, limit, limit_addr, line_off: 8 })
+    }
+
+    /// A loop for the runtime's JIT: one function `(ctx, slots*) -> i64` that
+    /// reads its parameters from the slots, writes the slots it assigns before
+    /// it returns 0, and returns 1 with the slots as they were when the current
+    /// iteration began (and `resume` set) when an op of that iteration fails.
+    /// `out_index`: the slot of each live-out; `counter`: a `for` loop.
+    pub fn compile_runtime_loop(&mut self, u: &Unit, out_index: &[u32], counter: bool, resume_off: i32, deopt_off: i32) -> Result<usize, String> {
+        if u.dialect != Dialect::Num || u.kind != UnitKind::Loop {
+            return Err("only a fir.num loop unit".into());
+        }
+        let t = u.terminator(0);
+        if t.kind() != Kind::Cf(Cf::Br) {
+            return Err("the loop does not start with its header".into());
+        }
+        let header = u.op_succs(t)[0].block;
+        if u.args_of(header).len() != out_index.len() + usize::from(counter) {
+            return Err("the header does not carry the loop's variables".into());
+        }
+        // an op that may fail must be inside the loop: its exit reads the header's arguments
+        let dom = u.dominators();
+        for (bi, b) in u.blocks.iter().enumerate() {
+            for oi in b.first..b.end {
+                let fallible = crate::runtime::may_leave(u.ops[oi as usize].kind());
+                if fallible && !dom[bi][header as usize] {
+                    return Err("an op that may fail outside the loop".into());
+                }
+            }
+        }
+        self.count += 1;
+        let mut sig = self.module.make_signature();
+        sig.params.push(AbiParam::new(types::I64));
+        sig.params.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::I64));
+        let id = self.module.declare_function(&format!("fir_loop_{}", self.count), Linkage::Local, &sig).map_err(|e| e.to_string())?;
+        let mut ctx = self.module.make_context();
+        ctx.func.signature = sig;
+        ctx.func.name = UserFuncName::user(0, id.as_u32());
+        let mut fbc = FunctionBuilderContext::new();
+        {
+            let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+            let rt = RtLoop { out_index: out_index.to_vec(), counter, resume_off, deopt_off, header, slots: None, deopt: None };
+            Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: id, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: Some(rt), ctx_ptr: None, out_ptr: None, ovf: None, fail: None, prop: None }.unit()?;
+        }
+        fogu_core::runtime::jit::order_branches(&mut ctx.func);
+        self.module.define_function(id, &mut ctx).map_err(|e| format!("{:?}", e))?;
+        self.module.clear_context(&mut ctx);
+        self.module.finalize_definitions().map_err(|e| format!("{:?}", e))?;
+        Ok(self.module.get_finalized_function(id) as usize)
     }
 
     pub fn compile(&mut self, u: &Unit) -> Result<Code, String> {
@@ -270,7 +335,7 @@ impl Native {
         let mut fbc = FunctionBuilderContext::new();
         {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-            Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, ctx_ptr: None, out_ptr: None, ovf: None, fail: None, prop: None }.unit()?;
+            Gen { u, b, module: &mut self.module, helpers: &self.helpers, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: None, ctx_ptr: None, out_ptr: None, ovf: None, fail: None, prop: None }.unit()?;
         }
         // a function that calls itself gets its own body at its call sites (the runtime's own rule)
         fogu_core::runtime::jit::inline_self(&mut ctx, body.as_u32())?;
@@ -327,6 +392,21 @@ impl Native {
     }
 }
 
+/// How a loop talks to the runtime's JIT: its slots, and what it does when an op fails.
+struct RtLoop {
+    /// the slot of each live-out variable
+    out_index: Vec<u32>,
+    /// the header's first argument is the counter of a `for`
+    counter: bool,
+    /// where the context keeps the iteration the interpreter resumes at, and
+    /// the flag a helper sets when what it read is not what the loop assumed
+    resume_off: i32,
+    deopt_off: i32,
+    header: u32,
+    slots: Option<ir::Value>,
+    deopt: Option<ir::Block>,
+}
+
 struct Gen<'a> {
     u: &'a Unit,
     b: FunctionBuilder<'a>,
@@ -340,6 +420,8 @@ struct Gen<'a> {
     ranges: crate::ranges::Ranges,
     limit_addr: i64,
     line_off: i32,
+    /// a loop compiled for the runtime's JIT (`Native::compile_runtime_loop`)
+    rt: Option<RtLoop>,
     /// cold exits: an overflow, a failed helper, an error of a callee
     ovf: Option<ir::Block>,
     fail: Option<ir::Block>,
@@ -392,7 +474,50 @@ impl Gen<'_> {
         BlockArg::Value(self.b.ins().iconst(types::I64, line as i64))
     }
 
+    /// A runtime loop does not report an error itself: it gives the iteration
+    /// back to the interpreter, as it was when it began (the header's
+    /// arguments), and the interpreter redoes it and reports what it finds.
+    fn deopt_block(&mut self) -> ir::Block {
+        if let Some(b) = self.rt.as_ref().and_then(|r| r.deopt) {
+            return b;
+        }
+        let cur = self.b.current_block().unwrap();
+        let blk = self.b.create_block();
+        self.b.set_cold_block(blk);
+        self.b.switch_to_block(blk);
+        let (header, counter, resume_off, slots) = {
+            let r = self.rt.as_ref().unwrap();
+            (r.header, r.counter, r.resume_off, r.slots.unwrap())
+        };
+        let ctx = self.ctx_ptr.unwrap();
+        let args = self.u.args_of(header).to_vec();
+        let first = usize::from(counter);
+        for (k, a) in args[first..].iter().enumerate() {
+            let x = self.v(*a);
+            let x = if self.u.values[*a as usize].ty == Ty::Bool { self.b.ins().uextend(types::I64, x) } else { x };
+            let at = self.rt.as_ref().unwrap().out_index[k] as i32;
+            self.b.ins().store(MemFlagsData::trusted(), x, slots, 8 * at);
+        }
+        let resume = if counter { self.v(args[0]) } else { self.b.ins().iconst(types::I64, 0) };
+        self.b.ins().store(MemFlagsData::trusted(), resume, ctx, resume_off);
+        // (a helper may have stored its error: the interpreter will find it itself)
+        let zero = self.b.ins().iconst(types::I64, 0);
+        self.b.ins().store(MemFlagsData::trusted(), zero, ctx, 0);
+        let one = self.b.ins().iconst(types::I64, 1);
+        self.b.ins().return_(&[one]);
+        self.b.switch_to_block(cur);
+        self.rt.as_mut().unwrap().deopt = Some(blk);
+        blk
+    }
+
     fn trap_overflow(&mut self, of: ir::Value, line: u32) {
+        if self.rt.is_some() {
+            let eb = self.deopt_block();
+            let cont = self.b.create_block();
+            self.b.ins().brif(of, eb, &[], cont, &[]);
+            self.b.switch_to_block(cont);
+            return;
+        }
         let eb = match self.ovf {
             Some(b) => b,
             None => {
@@ -409,6 +534,14 @@ impl Gen<'_> {
 
     /// After a helper that may have stored an error.
     fn check_helper(&mut self, line: u32) {
+        if self.rt.is_some() {
+            let eb = self.deopt_block();
+            let e = self.b.ins().load(types::I64, MemFlagsData::trusted(), self.ctx_ptr.unwrap(), 0);
+            let cont = self.b.create_block();
+            self.b.ins().brif(e, eb, &[], cont, &[]);
+            self.b.switch_to_block(cont);
+            return;
+        }
         let eb = match self.fail {
             Some(b) => b,
             None => {
@@ -517,6 +650,20 @@ impl Gen<'_> {
         self.b.switch_to_block(cont);
     }
 
+    /// After a helper that speculates: if what it read is not what the loop
+    /// assumed, the iteration goes back to the interpreter.
+    fn check_guard(&mut self) -> Result<(), String> {
+        let Some(off) = self.rt.as_ref().map(|r| r.deopt_off) else {
+            return Err("a speculating read outside a runtime loop".into());
+        };
+        let eb = self.deopt_block();
+        let dflag = self.b.ins().load(types::I64, MemFlagsData::trusted(), self.ctx_ptr.unwrap(), off);
+        let cont = self.b.create_block();
+        self.b.ins().brif(dflag, eb, &[], cont, &[]);
+        self.b.switch_to_block(cont);
+        Ok(())
+    }
+
     fn helper(&mut self, name: &'static str, args: &[ir::Value]) -> Option<ir::Value> {
         let fr = self.module.declare_func_in_func(self.helpers[name], self.b.func);
         let inst = self.b.ins().call(fr, args);
@@ -542,14 +689,32 @@ impl Gen<'_> {
         self.b.append_block_params_for_function_params(entry);
         let ps = self.b.block_params(entry).to_vec();
         self.ctx_ptr = Some(ps[0]);
-        let first = if u.kind == UnitKind::Loop {
-            self.out_ptr = Some(ps[1]);
-            2
+        if self.rt.is_some() {
+            // (ctx, slots*): the parameters are read from the slots
+            self.b.switch_to_block(entry);
+            self.rt.as_mut().unwrap().slots = Some(ps[1]);
+            for (i, p) in u.params.iter().enumerate() {
+                let off = (8 * i) as i32;
+                let v = match u.values[*p as usize].ty {
+                    Ty::Float => self.b.ins().load(types::F64, MemFlagsData::trusted(), ps[1], off),
+                    Ty::Bool => {
+                        let w = self.b.ins().load(types::I64, MemFlagsData::trusted(), ps[1], off);
+                        self.b.ins().ireduce(types::I8, w)
+                    }
+                    _ => self.b.ins().load(types::I64, MemFlagsData::trusted(), ps[1], off),
+                };
+                self.vals[*p as usize] = Some(v);
+            }
         } else {
-            1
-        };
-        for (i, p) in u.params.iter().enumerate() {
-            self.vals[*p as usize] = Some(ps[first + i]);
+            let first = if u.kind == UnitKind::Loop {
+                self.out_ptr = Some(ps[1]);
+                2
+            } else {
+                1
+            };
+            for (i, p) in u.params.iter().enumerate() {
+                self.vals[*p as usize] = Some(ps[first + i]);
+            }
         }
         for bi in 1..u.blocks.len() {
             let bp = self.b.block_params(self.blocks[bi]).to_vec();
@@ -608,6 +773,28 @@ impl Gen<'_> {
                         let (r, of) = self.b.ins().ssub_overflow(z, a);
                         self.trap_overflow(of, line);
                         Some(r)
+                    }
+                    Num::ListLen => self.helper("fogu_list_len", &[x.unwrap()]),
+                    Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB => {
+                        let name = match o {
+                            Num::ListGetI => "fogu_list_get_i64",
+                            Num::ListGetF => "fogu_list_get_f64",
+                            Num::ListGetB => "fogu_list_get_bool",
+                            Num::SnapGetI => "fogu_elem_i64",
+                            Num::SnapGetF => "fogu_elem_f64",
+                            _ => "fogu_elem_bool",
+                        };
+                        let args = [self.ctx_ptr.unwrap(), x.unwrap(), y.unwrap()];
+                        let r = self.helper(name, &args).unwrap();
+                        self.check_guard()?;
+                        // (the helpers give a bool as an int)
+                        Some(if matches!(o, Num::ListGetB | Num::SnapGetB) { self.b.ins().ireduce(types::I8, r) } else { r })
+                    }
+                    Num::ListPushI => self.helper("fogu_list_push_i64", &[x.unwrap(), y.unwrap()]),
+                    Num::ListPushF => self.helper("fogu_list_push_f64", &[x.unwrap(), y.unwrap()]),
+                    Num::ListPushB => {
+                        let w = self.b.ins().uextend(types::I64, y.unwrap());
+                        self.helper("fogu_list_push_bool", &[x.unwrap(), w])
                     }
                     Num::IAdd => Some(self.b.ins().iadd(x.unwrap(), y.unwrap())),
                     Num::ISub => Some(self.b.ins().isub(x.unwrap(), y.unwrap())),
@@ -702,7 +889,17 @@ impl Gen<'_> {
             }
             Kind::Cf(Cf::Ret) => {
                 let w = u.wide(op);
-                if u.kind == UnitKind::Loop {
+                if let Some(r) = &self.rt {
+                    // the slots it assigns, then "the loop ended"
+                    let (slots, index) = (r.slots.unwrap(), r.out_index.clone());
+                    for (k, v) in w.iter().enumerate() {
+                        let x = self.v(*v);
+                        let x = if u.values[*v as usize].ty == Ty::Bool { self.b.ins().uextend(types::I64, x) } else { x };
+                        self.b.ins().store(MemFlagsData::trusted(), x, slots, 8 * index[k] as i32);
+                    }
+                    let zero = self.b.ins().iconst(types::I64, 0);
+                    self.b.ins().return_(&[zero]);
+                } else if u.kind == UnitKind::Loop {
                     let out = self.out_ptr.unwrap();
                     for (i, v) in w.iter().enumerate() {
                         let x = self.v(*v);

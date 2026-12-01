@@ -1,0 +1,22 @@
+// state the loop shares with a function and with a closure
+let total = 0
+fn bump(by) {
+    total = total + by
+    return total
+}
+let last = 0
+for i in 0..5000 {
+    last = bump(i % 7)
+}
+print(total, last)
+fn make() {
+    let hits = 0
+    const hit = fn() { hits = hits + 1 }
+    let i = 0
+    while i < 3000 {
+        hit()
+        i = i + 1
+    }
+    return hits
+}
+print(make())

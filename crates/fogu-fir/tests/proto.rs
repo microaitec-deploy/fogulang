@@ -81,11 +81,11 @@ fn hot_units_are_specialized() {
     assert!(err.contains("1 unit runs as fir.num"), "{}", err);
     let (program, ctx) = lower_file("bench/fib.fg");
     let g = lower::lower_function(&program, "fib", &ctx).unwrap();
-    let n = num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: true }).unwrap();
+    let n = num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: true, ranges: Vec::new(), elems: Vec::new() }).unwrap();
     assert_eq!(n.results, vec![Ty::Int]);
     assert!(n.ops.iter().all(|o| !matches!(o.kind(), Kind::Core(_))), "a fir.core op survived");
     // without a stable binding, or for a float, the call through the global cannot be a self call
-    assert!(num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false }).is_err());
+    assert!(num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false, ranges: Vec::new(), elems: Vec::new() }).is_err());
     // the fir.core unit is untouched by a conversion, failed or not
     assert_eq!(print::group(&g), print::group(&lower::lower_function(&program, "fib", &ctx).unwrap()));
 }
@@ -103,7 +103,7 @@ fn golden_fir() {
         ("fib.num", Box::new(|| {
             let (p, c) = lower_file("bench/fib.fg");
             let g = passes::optimize(&lower::lower_function(&p, "fib", &c).unwrap(), true).unwrap();
-            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: true }).unwrap()] })
+            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: true, ranges: Vec::new(), elems: Vec::new() }).unwrap()] })
         })),
         ("loop.core", Box::new(|| {
             let (p, c) = lower_file("bench/loop.fg");
@@ -112,12 +112,12 @@ fn golden_fir() {
         ("loop.num", Box::new(|| {
             let (p, c) = lower_file("bench/loop.fg");
             let g = passes::optimize(&lower::lower_loop(&p, 0, &c).unwrap(), true).unwrap();
-            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false }).unwrap()] })
+            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false, ranges: Vec::new(), elems: Vec::new() }).unwrap()] })
         })),
         ("mandel.num", Box::new(|| {
             let (p, c) = lower_file("bench/mandel.fg");
             let g = passes::optimize(&lower::lower_loop(&p, 0, &c).unwrap(), true).unwrap();
-            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false }).unwrap()] })
+            print::group(&Group { units: vec![num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false, ranges: Vec::new(), elems: Vec::new() }).unwrap()] })
         })),
         ("closure.core", Box::new(|| {
             let (p, c) = lower_file("closure.fg");
@@ -342,7 +342,7 @@ fn range_facts_are_proved() {
     use fogu_fir::ranges;
     let (p, c) = lower_file("bench/loop.fg");
     let g = passes::optimize(&lower::lower_loop(&p, 0, &c).unwrap(), true).unwrap();
-    let before = num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false }).unwrap();
+    let before = num::convert(&g, 0, &Facts { params: vec![Ty::Int], self_stable: false, ranges: Vec::new(), elems: Vec::new() }).unwrap();
     let (after, maps) = ranges::run(&before);
     assert_eq!(rule_of(passes::check_step(&before, &after, &maps, Step::Ranges)), "accepted");
     let count = |u: &Unit, k: Num| u.ops.iter().filter(|o| o.kind() == Kind::Num(k)).count();

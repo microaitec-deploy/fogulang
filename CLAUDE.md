@@ -33,8 +33,8 @@ FOGU_BLESS=1 cargo test --release     # regenerate the .out files (review the di
 ```
 
 **Tests**: `tests/cli.rs` covers `init`, `test` and `build --compile` on temp
-projects. `tests/spec.rs` runs each `tests/spec/<name>.fg` three times — without
-the JIT, with it (low thresholds, to force compilation) and with `--engine=vm` —
+projects. `tests/spec.rs` runs each `tests/spec/<name>.fg` four times — without
+the JIT, with it (low thresholds, to force compilation), with `--engine=vm` and with `FOGU_FIR=1` —
 and compares stdout with
 `<name>.out`; if `<name>.err` exists the program must fail and stderr must
 contain every line. `_name.fg` are helper modules; `*.tmp.*` data files are

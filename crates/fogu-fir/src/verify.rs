@@ -43,6 +43,7 @@ fn nres_of(kind: Kind) -> Option<u8> {
         Kind::Core(Core::Unpack) => return None,
         Kind::Core(Core::RangeBounds) => 2,
         Kind::Core(Core::GlobalSet | Core::CellSet | Core::DeferPush | Core::DeferPushMethod) => 0,
+        Kind::Num(Num::ListPushI | Num::ListPushF | Num::ListPushB) => 0,
         _ => 1,
     })
 }
@@ -62,6 +63,10 @@ fn operand_tys(kind: Kind) -> Option<&'static [Ty]> {
             Num::FCmpEq | Num::FCmpNe | Num::FCmpLt | Num::FCmpLe | Num::FCmpGt | Num::FCmpGe => &[Float, Float],
             Num::BCmpEq | Num::BCmpNe => &[Bool, Bool],
             Num::INegOvf | Num::IToF => &[Int],
+            Num::ListLen => &[List],
+            Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB | Num::ListPushI => &[List, Int],
+            Num::ListPushF => &[List, Float],
+            Num::ListPushB => &[List, Bool],
             Num::FNeg => &[Float],
             Num::BNot => &[Bool],
             _ => return None,

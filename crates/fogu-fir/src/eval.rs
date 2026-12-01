@@ -124,7 +124,7 @@ impl<'g> Machine<'g> {
                     (Some(c), Some(EV::Clos(gc))) => Rc::ptr_eq(c, gc),
                     _ => false,
                 };
-                let facts = Facts { params, self_stable };
+                let facts = Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new() };
                 let key = (idx, facts.clone());
                 if !self.cache.contains_key(&key) {
                     let nu = match num::specialize(g, idx, &facts, true) {
@@ -359,6 +359,7 @@ impl<'g> Machine<'g> {
                             }
                             _ => return Err(fail("range '..' requires integers".into())),
                         },
+                        Core::Index | Core::CallMethod | Core::Elem => return harness("lists are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)"),
                         _ => {
                             let a = plain(&get(vals, op.a))?;
                             let b = if kind.shape() == Shape::Fixed(2) { Some(plain(&get(vals, op.b))?) } else { None };
@@ -373,6 +374,9 @@ impl<'g> Machine<'g> {
                             eval_binary(plain(&get(vals, op.a))?, b, plain(&get(vals, op.b))?).map(EV::V).map_err(|msg| Stop::Runtime { msg, line })
                         };
                         let v = match o {
+                            Num::ListLen | Num::ListGetI | Num::ListGetF | Num::ListGetB | Num::ListPushI | Num::ListPushF | Num::ListPushB | Num::SnapGetI | Num::SnapGetF | Num::SnapGetB => {
+                                return harness("lists are not run by the reference evaluator (they are tested inside fogu, with FOGU_FIR=1)");
+                            }
                             Num::IConst | Num::FConst | Num::BConst => EV::V(sem::constant(u, op).unwrap()),
                             Num::IAddOvf | Num::FAdd => bin(vals, B::Add)?,
                             Num::ISubOvf | Num::FSub => bin(vals, B::Sub)?,
@@ -416,7 +420,9 @@ impl<'g> Machine<'g> {
                                 self.native(u.name_of(w[0]), &args, line)?
                             }
                         };
-                        vals[res[0] as usize] = Some(v);
+                        if let Some(r) = res.first() {
+                            vals[*r as usize] = Some(v);
+                        }
                     }
                 }
             }

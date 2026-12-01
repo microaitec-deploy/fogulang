@@ -13,6 +13,8 @@ pub enum L {
     Bool,
     Int,
     Float,
+    /// a list a loop holds in a slot
+    List,
     Top,
 }
 
@@ -30,6 +32,7 @@ impl L {
             Ty::Bool => L::Bool,
             Ty::Int => L::Int,
             Ty::Float => L::Float,
+            Ty::List => L::List,
             _ => L::Top,
         }
     }
@@ -39,6 +42,7 @@ impl L {
             L::Bool => Some(Ty::Bool),
             L::Int => Some(Ty::Int),
             L::Float => Some(Ty::Float),
+            L::List => Some(Ty::List),
             _ => None,
         }
     }
@@ -55,6 +59,10 @@ pub struct Facts {
     pub params: Vec<Ty>,
     /// the module binding named like the unit is stable and holds this function
     pub self_stable: bool,
+    /// the range a parameter is known to lie in (empty: nothing known)
+    pub ranges: Vec<Option<(i64, i64)>>,
+    /// the element type speculated for a list parameter (empty: none)
+    pub elems: Vec<Option<Ty>>,
 }
 
 fn arith(a: L, b: L) -> L {
@@ -94,6 +102,16 @@ impl Infer<'_> {
             let p = &self.u.ops[callee.producer as usize];
             p.kind() == Kind::Core(Core::GlobalGet) && self.u.name_of(p.a) == self.u.name && w.len() - 1 == self.u.n_params as usize
         }
+    }
+
+    /// The element type speculated for `v`, when it is a list parameter itself
+    /// (a list that went through anything else is not known to be one).
+    fn elem_of(&self, v: ValueId) -> Option<L> {
+        let i = self.u.params.iter().position(|p| *p == v)?;
+        if self.lat[v as usize] != L::List {
+            return None;
+        }
+        self.facts.elems.get(i).copied().flatten().map(L::of)
     }
 
     fn set(&mut self, v: ValueId, l: L, changed: &mut bool) {
@@ -137,6 +155,14 @@ impl Infer<'_> {
                                 _ => vec![L::Top, L::Top],
                             },
                             Core::Call if self.self_call(op) => vec![self.ret.first().copied().unwrap_or(L::Top)],
+                            // a read of a list slot: the element type the loop speculates
+                            Core::Index if l(op.b) == L::Int => vec![self.elem_of(op.a).unwrap_or(L::Top)],
+                            Core::Index if l(op.b) == L::Bot => vec![L::Bot],
+                            Core::Elem => vec![self.elem_of(op.a).unwrap_or(L::Top)],
+                            Core::CallMethod => {
+                                let w = u.wide(op);
+                                vec![if u.name_of(w[0]) == "len" && w.len() == 2 && l(w[1]) == L::List { L::Int } else { L::Top }]
+                            }
                             _ => vec![L::Top; op.nres as usize],
                         },
                         Kind::Cf(Cf::Br | Cf::CondBr) => {
@@ -223,6 +249,7 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
     d.names = u.names.clone();
     d.live_in = u.live_in.clone();
     d.live_out = u.live_out.clone();
+    d.param_ranges = facts.ranges.clone();
     for r in &ret {
         d.results.push(r.ty().ok_or_else(|| no("a result whose type is not known", 0))?);
     }
@@ -253,6 +280,8 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                 plan[res[1] as usize] = Plan::Alias(op.b);
             }
             Kind::Core(Core::CallNative) => plan[res[0] as usize] = Plan::New(d.value(Ty::Nil, Origin::Result)),
+            // `xs.push(v)`: no value in fir.num
+            Kind::Core(Core::CallMethod) if u.name_of(u.wide(op)[0]) == "push" => {}
             _ => {
                 for r in res {
                     if let Some(t) = lat[r as usize].ty() {
@@ -397,6 +426,43 @@ pub fn convert(g: &Group, idx: usize, facts: &Facts) -> Result<Unit, Unsupported
                             wide.push(resolve(*a, line)?);
                         }
                         out(&mut d, Num::CallNative, NONE, NONE, wide, vec![new_res(0)?]);
+                    }
+                    Core::Index | Core::Elem => {
+                        let Some(t) = inf.elem_of(op.a).and_then(|e| e.ty()) else {
+                            return Err(no("a read of something that is not a list slot with a known element type", line));
+                        };
+                        let kind = match (o, t) {
+                            (Core::Index, Ty::Int) => Num::ListGetI,
+                            (Core::Index, Ty::Float) => Num::ListGetF,
+                            (Core::Index, _) => Num::ListGetB,
+                            (_, Ty::Int) => Num::SnapGetI,
+                            (_, Ty::Float) => Num::SnapGetF,
+                            _ => Num::SnapGetB,
+                        };
+                        if l(op.b) != L::Int {
+                            return Err(no("an index that is not an int", line));
+                        }
+                        out(&mut d, kind, resolve(op.a, line)?, resolve(op.b, line)?, Vec::new(), vec![new_res(0)?]);
+                    }
+                    Core::CallMethod => {
+                        let w = u.wide(op);
+                        let (name, recv) = (u.name_of(w[0]), w[1]);
+                        if l(recv) != L::List || !u.params.contains(&recv) {
+                            return Err(no("a method of something that is not a list slot", line));
+                        }
+                        match (name, &w[2..]) {
+                            ("len", []) => out(&mut d, Num::ListLen, resolve(recv, line)?, NONE, Vec::new(), vec![new_res(0)?]),
+                            ("push", [v]) => {
+                                let kind = match l(*v) {
+                                    L::Int => Num::ListPushI,
+                                    L::Float => Num::ListPushF,
+                                    L::Bool => Num::ListPushB,
+                                    _ => return Err(no("a push of something that is not a number or a bool", line)),
+                                };
+                                out(&mut d, kind, resolve(recv, line)?, resolve(*v, line)?, Vec::new(), Vec::new());
+                            }
+                            _ => return Err(no(&format!("the list method '{}'", name), line)),
+                        }
                     }
                     other => return Err(no(&format!("'{}' has no fir.num form here", other.text()), line)),
                 },

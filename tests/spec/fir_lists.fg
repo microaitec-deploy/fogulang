@@ -1,0 +1,35 @@
+// lists of numbers in loops: len, index, push, for x in list
+let values = []
+for i in 0..2000 {
+    values.push(i * 3 % 17)
+}
+let total = 0
+for i in 0..values.len() {
+    total = total + values[i]
+}
+print(total, values.len())
+let fs = [0.5]
+let acc = 0.0
+for k in 0..500 {
+    fs.push(k / 4.0)
+}
+for x in fs {
+    acc = acc + x * 2.0
+}
+print(acc, fs.len())
+let flags = [true]
+let yes = 0
+for b in flags {
+    if b { yes = yes + 1 }
+}
+for n in values {
+    if n > 8 { yes = yes + 1 }
+}
+print(yes)
+let w = 0
+let seen = 0
+while w < values.len() {
+    seen = seen + values[w] * 2
+    w = w + 3
+}
+print(seen, w)

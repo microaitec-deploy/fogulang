@@ -1159,16 +1159,145 @@ holds that function.
 | --- | --- |
 | `cargo test --release` with `FOGU_FIR=1` in the environment: every `tests/spec` program on the three engines, the CLI tests, the rest | passes, with the same expected outputs |
 | the same without the variable | passes |
-| how much of `tests/spec` goes through FIR | 67 functions compiled from FIR, 120 left to the JIT (lists, maps, texts, `match`, natives, sized numbers: §15.4) |
+| how much of `tests/spec` goes through FIR (functions) | 67 functions compiled from FIR, 120 left to the JIT (lists, maps, texts, `match`, natives, sized numbers: §15.4) |
 | `fogu` with and without `FOGU_FIR=1`: fib(38) | 199.8 ms and 199.9 ms |
 | the same: `bench/fib.fg`, `bench/startup.fg` | 14.5 and 14.8 ms; 3.3 and 3.3 ms |
 | the size of the executable | 65.70 MB, 0.44 MB more than before (0.7%) |
 | errors through FIR code inside `fogu`: an overflow in a recursion, a recursion too deep | the interpreter's message and line, rendered as usual |
 
-### 16.3 What it does not do yet
+### 16.3 Loops (stage 1 of the migration)
 
-- **Loops** (OSR) still go to the JIT only: the hook is for functions. `fir-proto` compiles
-  loop units; connecting them needs the JIT's slot protocol and deoptimization.
+A hot `while` or `for a..b` whose slots are all numbers goes to FIR too
+(`jit::set_alt_loop_compiler`), with the JIT's own loop protocol: one function
+`(ctx, slots*) -> i64` that reads the variables from the slots (a `for`: its bounds after
+them), writes the ones it assigns before it returns 0, and is cached by the JIT under the
+same key as its own loops.
+
+| Question | Answer |
+| --- | --- |
+| the unit | the loop lowered with the slots as parameters (`lower_runtime_loop`); the variables its header carries are its results, in that order |
+| a binding the loop reads that is not a slot | a number that cannot change (not mutable, in a stable environment) becomes a constant of the unit; anything else (a function, a list) makes FIR decline the loop |
+| an op that fails in the loop (an overflow, a division by zero) | **the loop does not report it.** It writes the slots as they were when the current iteration began — the arguments of the loop's header — sets the iteration to resume at and returns 1: the JIT's deoptimization. The interpreter redoes the iteration and reports the error itself, with its own state and line |
+| why that is sound | the iteration has done nothing visible before the failing op: a loop that prints and has an op that may fail is declined. An op that may fail outside the loop's header (before it starts) is declined too |
+| facts | the types of the slots; for a `for` whose bounds are small and not negative, that fact (the JIT's `LoopKey::small`), kept in the unit as the range of its bound parameters — without it the counter has no range and the loop is 1.5× slower than the JIT's |
+
+Checked: the spec suite with `FOGU_FIR=1` on the three engines; loops that fail midway give
+the interpreter's output and error. Inside `fogu`, with and without FIR: `bench/loop.fg`
+19.0 and 19.3 ms; 400 million iterations 339 and 336 ms; `bench/mandel.fg` 7.8 and 7.5 ms
+(machine under heavy load: differences within the noise).
+
+### 16.4 Lists of numbers (stage 2, first part)
+
+A loop whose slots include lists goes to FIR when what it does with them is: `xs.len()`,
+`xs[i]`, `xs.push(number)`, and `for x in list` over a list of numbers.
+
+| Layer | What was added |
+| --- | --- |
+| `fir.core` | `index %xs, %i`, `call.method %recv, @name(args)`, `elem %items, %i` (the element of the snapshot a `for x in list` walks). They say what the program does, with no assumption |
+| facts | a slot that is a list, and the element type the loop **speculates** for it (the type of its first element, as the JIT takes it) |
+| `fir.num` | `list.len`, `list.get.{i,f,b}`, `list.push.{i,f,b}`, `snap.get.{i,f,b}`. Only for a value that **is** a list slot of the unit: a list that went through anything else is not known to be one, and the loop is declined |
+| code | the JIT's own helpers, called by name (`jit::helper_table`): the reads, the pushes and the length are the very same functions the JIT's code calls |
+
+**What FIR knows, and what it only assumes.** The two are kept apart, and treated
+differently:
+
+| | Example | In the unit | At run time |
+| --- | --- | --- | --- |
+| **proved** | a loop's counter is in `0 ..= hi - 1`; `i % 7` is in `0 ..= 6` | a range (`ranges.rs`), checked by the pass check | not checked: the check was removed because it cannot fail |
+| **assumed** | the elements of `xs` are ints; `xs[i]` is in range | a typed read (`list.get.i`) | **checked at every read**, by the helper: another type or an index out of range sets the JIT's deoptimization flag, and the iteration goes back to the interpreter |
+
+So a speculation can stop being true at any time — an element of another type, a list
+that shrank — and nothing wrong happens: the read that finds it leaves, the slots are put
+back as they were when the iteration began, and the interpreter redoes the iteration with
+the list as it is.
+
+**Effects are never repeated.** A read that may leave must not come after something the
+iteration already did that redoing would do again (a `push`, a `print`). FIR computes, over
+the unit's blocks, whether an op that may leave is reachable after a visible effect of the
+same iteration (`runtime::leaves_after_effect`; an inner loop's back edge counts); if it is,
+FIR declines the loop and the JIT compiles it as before.
+
+**Tests.** The spec suite now runs every program a **fourth** time, with `FOGU_FIR=1`
+(`tests/spec.rs`, the mode `jit+fir`), and new programs pin this stage:
+
+| Program | What it pins |
+| --- | --- |
+| `fir_lists.fg` | `push`, `len`, index, `for x in list` over ints, floats and bools; a `while` over a list |
+| `fir_lists_deopt.fg` | an element of another type and a text in the middle of a list; the list unchanged afterwards; the same loop called with lists of ints and of floats in turn; an index out of range reported at its line |
+| `fir_loop_effect_then_fail.fg` | a `print` then a division by zero in one iteration: 250 lines, each once |
+| `fir_loop_overflow_late.fg` | an overflow after 99,000 iterations |
+| `fir_loop_successive.fg` | one loop entered several times, one of the runs failing |
+| `fir_loop_shared.fg` | loops that call a function or a closure: declined by FIR, same result |
+
+### 16.5 Three contracts for leaving compiled code
+
+Every structure FIR compiles from here on (lists of texts, maps, texts, whatever follows)
+rests on the same three contracts. They are fixed here so that each new op only has to say
+which case it is.
+
+**Contract 1 — the state an exit hands over.** Compiled code leaves a unit early in exactly
+two ways, and each says what the interpreter finds:
+
+| Exit | When | What is handed over | Who reports |
+| --- | --- | --- | --- |
+| **restart** — back to the start of the iteration | a speculation fails: an element of another type, an index out of range, a missing key | the loop's variables **as they were when the iteration began** (the header's arguments), and the iteration to resume at. The interpreter redoes the iteration | the interpreter, if redoing it fails |
+| **stop** — out at the op | an op fails for good: an overflow, a division by zero | the loop's variables **as they are at that op** (its *frame state*), the interpreter's error code and the op's line | compiled code: the error is the result of the loop |
+
+A *frame state* is part of the IR: an op that may fail in a loop unit carries, as extra
+operands, the current value of every variable the loop carries. They are uses like any
+other — verified for dominance, renamed by passes, kept alive by `dce` — so no pass can
+lose them. This is what the JIT does today when it "writes the variables back even on
+error"; in FIR it is stated per op instead of being a property of the code generator.
+
+> **State of the implementation.** Only the *restart* exit exists so far: an op that fails
+> for good restarts its iteration too (§16.3), which is why a loop where such an op follows
+> a visible effect is declined. The *stop* exit and its frame states are the next step.
+
+**Contract 2 — identity.** A list or a map that a unit touches is the program's own object,
+reached through its slot: compiled code never copies one, never makes a private version and
+never holds one across a call back into the interpreter. So whatever compiled code did to
+it before leaving is in the very object the interpreter then sees — nothing to write back,
+nothing to reconcile — and whatever the interpreter does next is on the same object. The
+only values written back are the numbers in slots. A snapshot (`for x in list`) is the
+interpreter's own snapshot, kept alive by it for the whole loop.
+
+**Contract 3 — effects.** Every op is one of four kinds, and the kind decides what may
+follow it:
+
+| Kind | Examples | Rule |
+| --- | --- | --- |
+| **repeatable** | arithmetic, comparisons, `list.len`, a read that did not leave | doing it again gives the same: free |
+| **may restart** | `list.get`, `snap.get`, `map.get`, `map.len` | allowed only where no *visible* op of the same iteration can have run before it; otherwise FIR declines the loop (the iteration would be done twice) |
+| **may stop** | `i.add.ovf`, `i.div`, `i.pow` | allowed anywhere: it leaves at the op, with its frame state (until frame states exist: treated as *may restart*) |
+| **visible** | `list.push`, `map.set`, `print` | done exactly once: after it, the iteration may no longer restart |
+
+`runtime::leaves_after_effect` enforces the second row over the unit's blocks. A call of
+unknown code is visible and may stop; until calls are compiled (stage 4) it makes FIR
+decline.
+
+### 16.6 The stages of the migration
+
+The work for 0.8.8 is done when one understanding of the language feeds the engines: FIR
+takes everything the JIT compiles, and the part of `jit.rs` that walks the AST is removed.
+
+| Stage | What | State |
+| --- | --- | --- |
+| functions of numbers | lowering, facts, code, the hook | done (§16.1) |
+| 1. loops | `while`, `for a..b` over number slots | done (§16.3) |
+| 2. dynamic structures | lists of numbers: done (§16.4). To do: sized lists, lists of texts, maps (with their keys built from texts), texts; errors after an effect (frame states) | in progress |
+| 3. more of the language | `match`, the `math` and typed natives, sized numbers and annotations | to do |
+| 4. calls | between different compiled functions; mutual recursion | to do |
+| 5. deadlines | the checks of a run with a time limit (`fogu:vm`) | to do |
+| 6. consolidation | FIR the default; the AST front of `jit.rs` removed; everything validated again | to do |
+
+**Nothing the JIT supports may disappear silently.** Before stage 6, for every program of
+`tests/spec`, `bench/` and `examples/`, what `--jit-debug` reports as compiled without FIR
+must be compiled with FIR too (by FIR or, until then, by the JIT behind it); the comparison
+is a test, not an impression.
+
+### 16.7 What it does not do yet
+
+
 - **The rest of the JIT's subset** (§15.4) is still compiled by the JIT from the AST. So the
   AST-walking front of `jit.rs` cannot be removed yet, and FIR is an addition until it can:
   the redundancy it is meant to remove is still there.

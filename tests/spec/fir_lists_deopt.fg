@@ -1,0 +1,50 @@
+// what the loop assumed stops being true: another type, an index out of range
+let mixed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+for i in 0..30 {
+    mixed.push(i)
+}
+mixed.push(2.5)
+mixed.push("text")
+mixed.push(7)
+let s = 0
+let texts = 0
+for x in mixed {
+    if typeof(x) == "str" {
+        texts = texts + 1
+    } else {
+        s = s + x
+    }
+}
+print(s, texts)
+// the list is what it was: nothing lost, nothing done twice
+print(mixed.len(), mixed[0], mixed[51], mixed[52])
+// the same loop with lists of other types, call after call
+fn sum(xs) {
+    let t = 0
+    for x in xs {
+        t = t + x
+    }
+    return t
+}
+let ints = [1, 2, 3, 4, 5, 6, 7, 8]
+let floats = [0.5, 1.5, 2.5, 3.5]
+print(sum(ints), sum(floats), sum(ints), sum(floats), sum(ints))
+// a push in the loop, then the list read after it
+let grown = [1]
+for i in 0..300 {
+    grown.push(i * 2)
+}
+let g = 0
+for i in 0..grown.len() {
+    g = g + grown[i]
+}
+print(g, grown.len(), grown[300])
+let xs = [5, 6, 7]
+for i in 0..40 {
+    xs.push(i)
+}
+let t = 0
+for i in 0..60 {
+    t = t + xs[i]
+}
+print(t)
