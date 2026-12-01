@@ -42,7 +42,8 @@ fn run(file: &Path, jit: bool, vm: bool, fir: bool) -> Run {
     }
     if fir {
         // (with what each compiler took, and why FIR left a unit: the parity check reads it)
-        cmd.env("FOGU_FIR", "1").env("FOGU_FIR_DEBUG", "1").arg("--jit-debug");
+        // and with the verifier and the pass check on every unit FIR builds (`FOGU_FIR_CHECK`)
+        cmd.env("FOGU_FIR", "1").env("FOGU_FIR_DEBUG", "1").env("FOGU_FIR_CHECK", "1").arg("--jit-debug");
     } else {
         cmd.env_remove("FOGU_FIR");
     }
@@ -167,6 +168,11 @@ fn check_one(file: &Path, bless: bool, left: &mut Vec<(String, Left)>) -> Vec<St
     let fir = run(file, true, false, true);
     remove_tmp_files(file.parent().unwrap());
     left.extend(left_to_the_old_jit(&fir.stderr).into_iter().map(|l| (name.clone(), l)));
+    // every unit FIR builds verifies: one that does not is a fault of FIR, even
+    // though the program still runs right (the unit is not taken, the old path is)
+    for line in fir.stderr.lines().filter(|l| l.starts_with("[fir] ") && l.contains("fir verify:")) {
+        errors.push(format!("{} [jit+fir]: a unit that does not verify\n{}", name, line));
+    }
     for (label, r) in [("interpreter", &interp), ("jit", &jit), ("vm", &vm), ("jit+fir", &fir)] {
         if r.stdout != expected_out {
             errors.push(format!(

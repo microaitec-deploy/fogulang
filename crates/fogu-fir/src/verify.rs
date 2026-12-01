@@ -354,10 +354,8 @@ impl V<'_> {
                                 return self.err("closure.captures", Some(oi), format!("{} captures given, @{} takes {}", caps.len(), target.name, target.n_captures));
                             }
                             for (i, c) in caps.iter().enumerate() {
+                                // (two names of the unit may hold one value: it is then given twice)
                                 self.exists(oi, *c)?;
-                                if caps[..i].contains(c) {
-                                    return self.err("closure.captures", Some(oi), format!("%{} is captured twice", c));
-                                }
                                 let want = target.values[target.params[target.n_params as usize + i] as usize].ty;
                                 if !accepts(want, u.values[*c as usize].ty) {
                                     return self.err("closure.captures", Some(oi), format!("capture {} is not a {}", i, want.name()));

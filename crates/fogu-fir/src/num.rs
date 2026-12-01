@@ -578,6 +578,10 @@ fn convert_in<'r>(g: &Group, idx: usize, facts: &Facts, callee: &std::cell::RefC
             return Err(no("a new list or map held by a variable across paths", 0));
         }
     }
+    // a function hands back a number or a bool; a loop, the numbers of its slots
+    if d.results.iter().any(|t| !matches!(t, Ty::Int | Ty::Float | Ty::Bool)) {
+        return Err(no("a result that is not a number or a bool", 0));
+    }
     // plan every value first: blocks are not in dominance order
     let mut plan: Vec<Plan> = (0..u.values.len()).map(|_| Plan::None).collect();
     for p in &u.params {

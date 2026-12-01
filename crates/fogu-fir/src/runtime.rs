@@ -77,6 +77,15 @@ fn why<T, E: std::fmt::Display>(what: &str, r: Result<T, E>) -> Option<T> {
     }
 }
 
+/// Are the verifier and the pass check run on every unit? In debug builds
+/// always; in a release build when `FOGU_FIR_CHECK` is set (the spec suite is
+/// run that way before a release: a unit that does not verify is not taken, and
+/// says why with `FOGU_FIR_DEBUG`).
+fn checks() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| cfg!(debug_assertions) || std::env::var_os("FOGU_FIR_CHECK").is_some())
+}
+
 /// Installs FIR as the first compiler of the runtime's JIT.
 pub fn install() {
     fogu_core::runtime::jit::set_alt_compiler(compile);
@@ -360,11 +369,11 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     }
     let ctx = ModuleContext { file: "<loop>".to_string(), names: shadowed(a.env), checked: a.checked };
     let group = why("loop", lower::lower_runtime_loop(&rt, &names, &consts, &ctx))?;
-    let check = cfg!(debug_assertions);
+    let check = checks();
     if check {
-        crate::verify::group(&group).ok()?;
+        why("unit", crate::verify::group(&group))?;
     }
-    let group = passes::optimize(&group, check).ok()?;
+    let group = why("unit", passes::optimize(&group, check))?;
     let mut callees = Vec::new();
     let natives = natives_of(&group.units[0], a.env, None, &mut callees);
     let facts = Facts { params, self_stable: false, ranges, elems, packed, natives };
@@ -515,7 +524,7 @@ fn cycle(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
     for m in &mut members {
         m.spec = sess.native.declare(&m.tys, ty(m.ret)?).ok()?;
     }
-    let check = cfg!(debug_assertions);
+    let check = checks();
     let mut units = Vec::new();
     for i in 0..members.len() {
         let m = &members[i];
@@ -582,11 +591,11 @@ fn prepare(f: &Rc<FnValue>, tys: &[Ty], checked: bool) -> Option<(crate::ir::Gro
         }
     }
     let group = why(&f.name, lower::lower_body_with(&f.name, &f.params, &f.body, &ctx, &consts))?;
-    let check = cfg!(debug_assertions);
+    let check = checks();
     if check {
-        crate::verify::group(&group).ok()?;
+        why("unit", crate::verify::group(&group))?;
     }
-    let group = passes::optimize(&group, check).ok()?;
+    let group = why("unit", passes::optimize(&group, check))?;
     let mut callees = Vec::new();
     let natives = natives_of(&group.units[0], env, Some(f), &mut callees);
     let facts = Facts { params: tys.to_vec(), self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives };
@@ -595,7 +604,7 @@ fn prepare(f: &Rc<FnValue>, tys: &[Ty], checked: bool) -> Option<(crate::ir::Gro
 
 fn build(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
     let (group, facts, callees) = prepare(f, tys, sess.checked)?;
-    let check = cfg!(debug_assertions);
+    let check = checks();
     let unit = why(&f.name, num::specialize_with(&group, 0, &facts, check, &mut |g, tys| function(sess, &callees[g as usize], tys).map(|(s, t)| (s, num::L::of(t)))))?;
     let ret = match unit.results.first()? {
         t @ (Ty::Int | Ty::Float | Ty::Bool) => *t,

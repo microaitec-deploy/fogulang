@@ -727,7 +727,7 @@ has a name, used in `VerifyError` and in the negative tests (§12).
 | | `cf.returns` | a `Function`'s `ret` has one operand of its result type; a `Loop`'s `ret` has one per live-out, in order, of their types |
 | SSA | `ssa.dominance` | every use is dominated by its definition (a block argument is defined at the start of its block; a parameter everywhere) |
 | | `ssa.cross_block` | a value used in a block other than its own is defined in a block that dominates it; values reach merges and loop headers only through block arguments |
-| Closures | `closure.captures` | a `closure` lists each value at most once, and as many as the target unit's captures, of the matching types |
+| Closures | `closure.captures` | a `closure` gives as many values as the target unit has captures, of the matching types (two names that hold one value give it twice) |
 | Frame states (§16.5) | `state.shape` | the table of frame states is ordered by op and stays inside the unit |
 | | `state.op` | only an op that may stop (an arithmetic op that can overflow or divide by zero) carries a state |
 | | `state.complete` | a state is in a loop unit and has one value per variable the loop carries |
@@ -1470,12 +1470,27 @@ FIR said. `tests/fir_parity.txt` holds those counts.
 | what it counts | compilations that happened (`compiled in …µs`), not the absence of a refusal |
 | the end | the file lists no program on the day the AST front of `jit.rs` can be removed (stage 6) |
 
+**Every unit verifies.** The same run sets `FOGU_FIR_CHECK=1`: the verifier and the pass
+check, which a release build skips, run on every unit FIR builds for the 264 programs, and
+a unit that does not verify fails the suite. The first such run (2026-12-03) found three
+faults that the release path had let through, in 23 programs: ops emitted before the first
+statement of a function had no line (they now carry the mark of the caller's line,
+`LINE_OUTER`); a function whose result is a text reached the verifier instead of being
+declined by the conversion; and the rule `closure.captures` refused two names that hold
+one value, which is legal.
+
 On 2026-12-01, after sized lists: **56 functions and 32 loops** in 30 programs of
 `tests/spec`. By reason: 37 functions and 7 loops never offered to FIR (a callee compiled
 with its caller, a run with a deadline); 25 units whose result type FIR does not know (bit
 operators, `math`, the result of another function); 6 with type annotations; 5 loops that
 read a global (`math`, another function); 3 pushes to something that is not a slot; 3 with
 `??`; 2 with `match`. The file itself carries this table, rewritten at every bless.
+
+On 2026-12-03, after stages 3 to 5: **one function**, in `sync_worker_fn.fg` — and it is a
+counting artifact, not code FIR lacks: the JIT compiles a callee (`square`) while trying,
+and failing, to compile its caller, which returns a list. Every function and loop of
+`bench/` that the JIT compiles is compiled by FIR too (measured by hand: `bench/` is not
+part of the suite's run).
 
 The count is of compilations in `tests/spec`, a sample: it says what is left of *this*
 suite, not what share of the language FIR covers.

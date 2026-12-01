@@ -341,7 +341,9 @@ impl<'m> Lowerer<'m> {
         let d = Draft::new(name, UnitKind::Function, Dialect::Core, &self.ctx.file);
         let mut fx = Fx::new(self, d);
         fx.consts = fx.lw.outer.clone();
-        fx.line = line;
+        // (a function the runtime hands over: until a statement gives a line, the
+        // line is the caller's — an error before the first statement is reported there)
+        fx.line = if line == 0 { LINE_OUTER } else { line };
         fx.cells = Self::cells_of(body);
         fx.d.results = vec![Ty::Any];
         for _ in params {

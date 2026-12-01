@@ -230,6 +230,8 @@ impl<'g> Machine<'g> {
             for oi in b.first..b.end {
                 let op = &u.ops[oi as usize];
                 let line = u.lines[oi as usize];
+                // (before the first statement of a function: the line is the caller's)
+                let line = if line == LINE_OUTER { 0 } else { line };
                 let get = |vals: &[Option<EV>], v: ValueId| -> EV { vals[v as usize].clone().expect("a value read before it is defined") };
                 let fail = |msg: String| Stop::Runtime { msg, line };
                 let kind = op.kind();
