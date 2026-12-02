@@ -266,6 +266,39 @@ fn build_build_stores_native_code_the_executable_uses() {
     assert!(err.contains("fib: code compiled ahead of time"), "{}", err);
     assert!(err.contains("sq: code compiled ahead of time"), "{}", err);
 
+    // Stored code that is not the program's is not used. The executable carries
+    // the source and the set side by side; changed in place (same length):
+    let built = fs::read(&exe).unwrap();
+    let swap = |from: &[u8], to: &[u8]| {
+        assert_eq!(from.len(), to.len());
+        let at = built.windows(from.len()).rposition(|w| w == from).unwrap_or_else(|| panic!("{:?} not in the executable", String::from_utf8_lossy(from)));
+        let mut bytes = built.clone();
+        bytes[at..at + to.len()].copy_from_slice(to);
+        fs::write(&exe, bytes).unwrap();
+    };
+    // 1. another body for `sq`: its stored code is for `x * x`, so it is refused
+    //    (and compiled as always); `fib`, unchanged, still uses its own
+    swap(b"return x * x }", b"return x + x }");
+    d.write("changed.fg", &src.replace("return x * x }", "return x + x }"));
+    let changed = fogu(d.path(), &["--no-jit", "changed.fg"]);
+    assert!(changed.status.success(), "{}", text(&changed));
+    assert_ne!(changed.stdout, expected.stdout);
+    let (out, err) = run(elsewhere.path());
+    assert_eq!(out, String::from_utf8_lossy(&changed.stdout).replace("\r\n", "\n"));
+    assert!(!err.contains("sq: code compiled ahead of time"), "{}", err);
+    assert!(err.contains("fib: code compiled ahead of time"), "{}", err);
+    // 2. a set made by another version of Fogu ("FOGUAOT1", a length, then the
+    //    version, in hex): no set at all
+    let magic: String = b"FOGUAOT1".iter().map(|b| format!("{:02x}", b)).collect();
+    let at = built.windows(magic.len()).rposition(|w| w == magic.as_bytes()).expect("the set in the executable");
+    let digit = at + magic.len() + 8;
+    let mut bytes = built.clone();
+    bytes[digit + 1] = if bytes[digit + 1] == b'0' { b'1' } else { b'0' };
+    fs::write(&exe, bytes).unwrap();
+    let (out, err) = run(elsewhere.path());
+    assert_eq!(out, String::from_utf8_lossy(&expected.stdout).replace("\r\n", "\n"));
+    assert!(!err.contains("compiled ahead of time"), "{}", err);
+
     // without --build nothing is stored: same output, compiled when hot
     let o = fogu(d.path(), &["build", "--compile"]);
     assert!(o.status.success(), "{}", text(&o));

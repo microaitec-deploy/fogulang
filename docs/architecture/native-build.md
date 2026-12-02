@@ -146,5 +146,8 @@ ahead and why not the rest; the executable gives the interpreter's output and us
 stored code for the declared functions; the same program built with `--compile` stores
 none.
 
-Not tested yet: a whole program whose stored code is refused at run time because a
-binding differs from the build's mirror (only the fingerprint's parts are tested apart).
+The same test then changes the built executable in place and runs it again: with another
+body for one function (the source inside the bundle, same length) that function's stored
+code is refused and the output is the changed program's, while an unchanged function still
+uses its own; with the set's version altered there is no set at all and the output is the
+original's.
