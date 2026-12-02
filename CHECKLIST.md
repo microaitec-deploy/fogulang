@@ -188,6 +188,7 @@ Fundamental API (§44):
 - [x] Extras: `-e`, `-p`, `--watch`, `fogu.json` scripts, JIT flags
 - [x] CLI integration tests (`tests/cli.rs`): `init`, `test`, `build --compile`
 - [x] `fogu check` (§62) — syntax, undeclared names, use before declaration, unknown types, `?` misuse, non-exhaustive `match`, and warnings (unused variables and imports, unreachable code, shadowing); a conservative static type inference reports operators on incompatible types, annotation/argument/return mismatches and wrong argument counts; folders, `--json`, `--strict`, `--quiet`, `--watch`
+- [x] FIR, the Fogu intermediate representation: the JIT compiles from it and only from it; its compiler from the AST is removed (0.8.8, `docs/architecture/fir.md`, `crates/fogu-fir`, `tests/spec/fir_*.fg`)
 - [x] `fogu check --escape` — escape analysis (`runtime/escape.rs`, phase 1 of `docs/architecture/memory-scopes.md`): per function, the lists, maps and structs it makes, `scoped` or `shared` with the reason and its line; analysis only, nothing at run time uses it (0.8.7, `tests/escape/handler.fg`)
 - [x] `fogu test` with `*.test.fg` files and `fogu:test` (`test`, `skip`, `expect(v).toBe/…`, `.not`), `-t` filter (§63) — `tests/cli.rs`
 - [x] `fogu fmt` (§61) — token-based, verified against the lexer; `tests/cli.rs`

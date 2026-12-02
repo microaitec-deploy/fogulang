@@ -6,6 +6,8 @@ be incompatible changes (spec §75).
 
 ## [Unreleased]
 
+## [0.8.8] - 2026-12-02
+
 ### Added
 
 - **FIR, a prototype of the Fogu intermediate representation** (`crates/fogu-fir`, `docs/architecture/fir.md`,
