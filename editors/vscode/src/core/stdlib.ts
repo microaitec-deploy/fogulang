@@ -8,6 +8,8 @@ export interface Member {
   returns?: string;
   doc?: string;
   kind: "function" | "property";
+  /** the type (a key of `stdlib.types`) of what it returns, or of the property */
+  type?: string;
 }
 export interface ModuleInfo {
   name: string;
@@ -15,10 +17,22 @@ export interface ModuleInfo {
   summary: string;
   members: Member[];
 }
+/** A type of the standard library: `App` of fogu:web, `str`, the `Fogu` object, `Fogu.signal` … */
+export interface TypeInfo {
+  name: string;
+  /** the module that documents it; "" for the built-in types and the Fogu object */
+  module: string;
+  doc?: string;
+  members: Member[];
+}
 export interface StdlibData {
   globals: Member[];
   fogu: Member[];
   modules: ModuleInfo[];
+  /** keyed `web.App`, `str`, `Fogu`, `Fogu.signal`, `system.info` … */
+  types: Record<string, TypeInfo>;
+  /** per module, the variable names its objects are written as (`ctx` → `web.Context`) */
+  objects: Record<string, Record<string, string>>;
 }
 
 export const stdlib = data as StdlibData;
@@ -142,6 +156,9 @@ export function completionContext(before: string, line: string): CompletionConte
   if (insideStringOrComment(before)) return { kind: "none" };
   const mem = /([A-Za-z_]\w*)\s*\??\.\s*(\w*)$/.exec(before);
   if (mem) return { kind: "member", object: mem[1], prefix: mem[2] };
+  // the member of a call, an index, a literal: `web.app().`, `xs[0].`, `"a,b".`
+  const after = /[)\]"'}`]\s*\??\.\s*(\w*)$/.exec(before);
+  if (after) return { kind: "member", object: "", prefix: after[1] };
   const word = /(\w*)$/.exec(before);
   return { kind: "general", prefix: word ? word[1] : "" };
 }
@@ -195,5 +212,14 @@ export function membersOf(object: string, imports: Map<string, string>): Member[
 
 export function memberMarkdown(m: Member): string {
   const sig = "```fogu\n" + m.signature + (m.returns ? ` → ${m.returns}` : "") + "\n```";
-  return m.doc ? `${sig}\n\n${m.doc}` : sig;
+  const type = m.type && !m.returns ? `\n\n*${typeLabel(m.type)}*` : "";
+  return (m.doc ? `${sig}\n\n${m.doc}` : sig) + type;
+}
+
+/** How a type is named to the user: `App (fogu:web)`, `str`, `Fogu.signal`. */
+export function typeLabel(key: string): string {
+  const t = stdlib.types[key];
+  if (!t) return key;
+  if (t.module === "Fogu") return t.name.startsWith("Fogu.") ? t.name : `Fogu.${t.name}`;
+  return t.module && !t.name.includes(".") ? `${t.name} (fogu:${t.module})` : t.name;
 }

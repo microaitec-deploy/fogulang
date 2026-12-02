@@ -59,6 +59,17 @@ In a WSL window, install Fogu inside WSL (not only on Windows).
   `mcu`, `desktop`, `gpio`, `datascience/array`, …; after `mcu.` or `desktop.` come
   their functions, and after an object their READMEs document (`pin.`, `card.`,
   `w.` …) its methods, all with the descriptions of the library's API tables.
+- **The types of the standard library** — every value the `Fogu` object and the
+  `fogu:*` modules give has its type, with its methods and fields (138 types, from
+  the standard library reference): `const app = web.app()` makes `app.` offer the
+  methods of fogu:web's App, and `app.get(…)` returns an App again; `const [db, err]
+  = sql.open(url)` makes `db` a Database; `Fogu.signal.`, `Fogu.file(p).`,
+  `system.info.`, `ctx.req.`, `tc.ui.` are namespaces; `"a,b".split(",")` is a
+  list; chains complete too (`web.app().`, `time.Date().`). A callback's
+  parameter named as the reference names an object of an imported module is that
+  object (`(ctx) =>` with fogu:web is a Context, `(req) =>` with fogu:http a
+  Request). Hover on a variable shows its type and members; parameter hints
+  work on these methods. What cannot be told stays unknown: nothing is guessed.
 - **Your own code** — the declarations of the file and of the files it imports,
   with their types:
   - `import { … } from "./shapes.fg"` lists what that file exports (`export fn`,

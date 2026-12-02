@@ -131,9 +131,9 @@ describe("symbols: what a document can name", () => {
 
 describe("symbols: the call at the cursor", () => {
   test("name, object and argument index", () => {
-    expect(callAt("print(circle(1, ")).toEqual({ object: undefined, name: "circle", arg: 1, isNew: false });
-    expect(callAt("const p = new Point(1, [2, 3], ")).toEqual({ object: undefined, name: "Point", arg: 2, isNew: true });
-    expect(callAt('fs.readText("a,b", ')).toEqual({ object: "fs", name: "readText", arg: 1, isNew: false });
+    expect(callAt("print(circle(1, ")).toMatchObject({ object: undefined, name: "circle", arg: 1, isNew: false });
+    expect(callAt("const p = new Point(1, [2, 3], ")).toMatchObject({ object: undefined, name: "Point", arg: 2, isNew: true });
+    expect(callAt('fs.readText("a,b", ')).toMatchObject({ object: "fs", name: "readText", arg: 1, isNew: false });
     expect(callAt("x = f(1) + ")).toBeUndefined();
     expect(callAt("if (a, ")).toBeUndefined();
   });

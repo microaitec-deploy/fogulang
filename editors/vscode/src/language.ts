@@ -13,6 +13,7 @@ import {
   TYPES,
   type Member,
 } from "./core/stdlib";
+import { chainBefore, membersOfRef, receiverType, refLabel, typeMarkdown, variableType, type TypeRef } from "./core/types";
 import {
   callAt,
   enclosingStruct,
@@ -23,6 +24,7 @@ import {
   parseSymbols,
   pathCandidates,
   resolveImport,
+  scan,
   scopeOf,
   splitParams,
   symbolMarkdown,
@@ -53,12 +55,28 @@ function libItem(spec: string, alias: string, summary: string, version: string):
   return item;
 }
 
+/** The receiver before the `.` that ends `before` (a line up to the cursor's word): `web.app()`, `ctx.req`. */
+function receiverOf(before: string): { chain: string; at: number } | undefined {
+  const code = scan(before).code;
+  const dot = /\??\.\s*\w*$/.exec(code);
+  if (!dot) return undefined;
+  const chain = chainBefore(code.slice(0, dot.index));
+  return chain ? { chain, at: dot.index } : undefined;
+}
+
+/** What `chain` is at a position of the document: a module, the Fogu object, or a type of the standard library. */
+function stdReceiver(doc: vscode.TextDocument, line: number, before: string): TypeRef | undefined {
+  const r = receiverOf(before);
+  if (!r) return undefined;
+  return receiverType(doc.getText(), r.chain, doc.offsetAt(new vscode.Position(line, r.at)));
+}
+
 function memberItem(m: Member): vscode.CompletionItem {
   const item = new vscode.CompletionItem(
     m.name,
-    m.kind === "function" ? vscode.CompletionItemKind.Function : vscode.CompletionItemKind.Property
+    m.kind === "function" ? vscode.CompletionItemKind.Method : m.type && /^[a-z]/.test(m.type.split(".").pop() ?? "") && !["str", "list", "map", "buffer"].includes(m.type) ? vscode.CompletionItemKind.Module : vscode.CompletionItemKind.Property
   );
-  item.detail = m.signature + (m.returns ? ` → ${m.returns}` : "");
+  item.detail = m.signature + (m.returns ? ` → ${m.returns}` : m.type ? `: ${refLabel({ kind: "type", key: m.type })}` : "");
   if (m.doc) item.documentation = new vscode.MarkdownString(m.doc);
   if (m.kind === "function") {
     item.insertText = new vscode.SnippetString(`${m.name}($0)`);
@@ -166,9 +184,18 @@ export class FoguCompletion implements vscode.CompletionItemProvider {
           .map(([name, sym]) => symbolItem(doc, name, sym, scope, false));
       }
       case "member": {
-        const std = membersOf(ctx.object, importedModules(doc.getText()));
-        if (std) return std.map(memberItem);
-        return localMembers(doc.getText(), file, ctx.object, doc.offsetAt(pos))?.map(memberItem);
+        const text = doc.getText();
+        if (ctx.object) {
+          // a module, the Fogu object, an object a library documents
+          const std = membersOf(ctx.object, importedModules(text));
+          if (std) return std.map(memberItem);
+          // the user's own values: a struct, a module of the project
+          const local = localMembers(text, file, ctx.object, doc.offsetAt(pos));
+          if (local) return local.map(memberItem);
+        }
+        // a value of the standard library: `app.`, `web.app().`, `ctx.req.`, `"a".`
+        const ref = stdReceiver(doc, pos.line, before);
+        return ref ? membersOfRef(ref)?.map(memberItem) : undefined;
       }
       case "general": {
         const items: vscode.CompletionItem[] = [];
@@ -288,9 +315,16 @@ export class FoguHover implements vscode.HoverProvider {
       const m = membersOf(obj[1], imports)?.find((x) => x.name === word);
       if (m) return new vscode.Hover(new vscode.MarkdownString(memberMarkdown(m)), range);
       const local = findLocal(doc, range, word);
-      return local ? new vscode.Hover(new vscode.MarkdownString(local.markdown), range) : undefined;
+      if (local) return new vscode.Hover(new vscode.MarkdownString(local.markdown), range);
     }
-    if (/\.\s*$/.test(before)) return undefined;
+    if (/\.\s*$/.test(before)) {
+      // a member of a value of the standard library: `app.get`, `web.app().listen`
+      const ref = stdReceiver(doc, pos.line, before);
+      const m = ref ? membersOfRef(ref)?.find((x) => x.name === word) : undefined;
+      if (!m || !ref) return undefined;
+      const owner = refLabel(ref);
+      return new vscode.Hover(new vscode.MarkdownString(memberMarkdown(m) + (ref.kind === "type" ? `\n\n*member of ${owner}*` : "")), range);
+    }
     const mod = imports.get(word);
     if (mod) {
       const info = moduleByName(mod);
@@ -299,7 +333,18 @@ export class FoguHover implements vscode.HoverProvider {
         return new vscode.Hover(new vscode.MarkdownString(`**${title}** — ${info.summary}`), range);
       }
     }
-    if (word === "Fogu") return new vscode.Hover(new vscode.MarkdownString("**Fogu** — runtime helpers available everywhere, without an import."), range);
+    if (word === "Fogu") return new vscode.Hover(new vscode.MarkdownString(typeMarkdown({ kind: "type", key: "Fogu" })), range);
+    // a variable (or a parameter) holding a value of the standard library: its type
+    const text = doc.getText();
+    const declared = scopeOf(text, fileOf(doc)).names.get(word);
+    if (!declared || declared.kind === "let" || declared.kind === "const") {
+      const t = variableType(text, word, doc.offsetAt(range.start));
+      if (t) {
+        const kind = declared?.kind ?? (/^\s*=>|^\s*\)?\s*=>/.test(line.slice(range.end.character)) ? "param" : "");
+        const title = `${kind ? kind + " " : ""}${word}: ${refLabel(t)}`;
+        return new vscode.Hover(new vscode.MarkdownString(typeMarkdown(t, title) + (declared?.doc ? `\n\n${declared.doc}` : "")), range);
+      }
+    }
     const local = findLocal(doc, range, word);
     if (local) return new vscode.Hover(new vscode.MarkdownString(local.markdown), range);
     const g = stdlib.globals.find((x) => x.name === word);
@@ -343,7 +388,18 @@ export class FoguSignatureHelp implements vscode.SignatureHelpProvider {
       return open >= 0 && close > open ? signature.slice(open + 1, close) : "";
     };
     const scope = scopeOf(text, fileOf(doc));
-    if (call.object) {
+    // a method of a value of the standard library: `app.get(`, `web.app().listen(`, `ctx.req.json(`
+    const slice = text.slice(Math.max(0, offset - 3000), offset);
+    const head = scan(slice).code.slice(0, call.open);
+    const dot = new RegExp(`\\??\\.\\s*${call.name}\\s*(?:<[^>]*>)?\\s*$`).exec(head);
+    const chain = dot ? chainBefore(head.slice(0, dot.index)) : undefined;
+    const ref = chain ? receiverType(text, chain, offset - slice.length + dot!.index) : undefined;
+    const typed = ref ? membersOfRef(ref)?.find((m) => m.name === call.name) : undefined;
+    if (typed && (!call.object || !membersOf(call.object, importedModules(text)))) {
+      label = typed.signature + (typed.returns ? ` → ${typed.returns}` : "");
+      params = paramsOf(typed.signature);
+      docText = typed.doc;
+    } else if (call.object) {
       const std = membersOf(call.object, importedModules(text))?.find((m) => m.name === call.name);
       const mod = scope.modules.get(call.object)?.exports.get(call.name);
       if (std) {

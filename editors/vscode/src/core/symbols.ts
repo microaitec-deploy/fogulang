@@ -767,7 +767,7 @@ export function pathCandidates(fromFile: string, typed: string): { label: string
  * The call the cursor is inside of: the name being called (with its object,
  * `obj.method`) and the index of the argument at the cursor.
  */
-export function callAt(before: string): { object?: string; name: string; arg: number; isNew: boolean } | undefined {
+export function callAt(before: string): { object?: string; name: string; arg: number; isNew: boolean; open: number } | undefined {
   const code = scan(before).code;
   let depth = 0;
   let arg = 0;
@@ -784,7 +784,7 @@ export function callAt(before: string): { object?: string; name: string; arg: nu
       }
       const m = new RegExp(`(?:(\\bnew)\\s+)?(?:(${IDENT})\\s*\\??\\.\\s*)?(${IDENT})\\s*(?:<[^>]*>)?\\s*$`).exec(code.slice(0, i));
       if (!m || ["if", "while", "for", "match", "fn", "return", "in"].includes(m[3])) return undefined;
-      return { object: m[2], name: m[3], arg, isNew: !!m[1] };
+      return { object: m[2], name: m[3], arg, isNew: !!m[1], open: i };
     } else if (c === "," && depth === 0) arg++;
     else if (c === "\n" && depth === 0 && i < code.length - 2000) return undefined;
   }

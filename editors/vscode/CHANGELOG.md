@@ -2,7 +2,23 @@
 
 ## 0.8.8
 
-For Fogu 0.8.8 (no change to the language's syntax: the same grammar and completions).
+For Fogu 0.8.8 (no change to the language's syntax).
+
+- **The types of the `Fogu` object and of every `fogu:*` module.** The standard library data now has the type of
+  what each function returns and the members of each of those types — 138 types, 1,177 members, from the
+  reference (`scripts/gen-stdlib.ts`; an object the reference writes that has no type is an error of the
+  generator). Completion, hover and parameter hints use them:
+  - variables: `const app = web.app()` → App, `const [db, err] = sql.open(u)` → Database (the value of
+    `Database · error`), `let s: str`, `x = …` (the last assignment before the cursor);
+  - chains: `web.app().get(…).`, `sql.open(u)?.`, `time.Date().`, `"a,b".split(",").`, `[…].`, `{…}.`;
+  - namespaces: `Fogu.signal.`, `Fogu.host.`, `system.info.`, `ctx.req.`, `ctx.set.`, `tc.ui.`, `test.skip`;
+  - callback parameters named as the reference names an object of an imported module: `(ctx) =>` with
+    fogu:web, `(req) =>` with fogu:http, `(socket) =>` with fogu:socketio;
+  - types the reference describes in a sentence (`sync.Mutex()` → `lock() unlock() tryLock()`, field
+    `locked`) have those members too;
+  - hover on a variable shows `const app: App (fogu:web)` and its members.
+- The test of the libraries' data reads `../libs` of the project, as the generator does (it read `lang/libs`,
+  which holds only a copy of desktop); `libs.json` regenerated.
 
 ## 0.8.7
 

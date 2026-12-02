@@ -61,7 +61,8 @@ describe("gen-libs: README API tables", () => {
   });
 
   test("the repository's libraries parse and the generated data is current", () => {
-    const root = join(import.meta.dir, "../../../libs");
+    // the libraries are developed in ../libs of the project (lang/libs holds a copy of desktop only)
+    const root = join(import.meta.dir, "../../../../libs");
     if (!existsSync(root)) return;
     const data = parseLibs(root);
     const names = data.libs.map((l) => l.name);
