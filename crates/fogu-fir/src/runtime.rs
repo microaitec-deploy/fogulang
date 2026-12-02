@@ -72,6 +72,8 @@ fn why<T, E: std::fmt::Display>(what: &str, r: Result<T, E>) -> Option<T> {
             if std::env::var_os("FOGU_FIR_DEBUG").is_some() {
                 eprintln!("[fir] {} not taken: {}", what, e);
             }
+            // (what `--jit-debug` and the JIT's report show)
+            fogu_core::runtime::jit::note_refusal(e.to_string());
             None
         }
     }
@@ -372,6 +374,11 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     let timing = std::env::var_os("FOGU_FIR_TIMES").is_some();
     let group = why("loop", lower::lower_runtime_loop(&rt, &names, &consts, &ctx))?;
     let t_lower = t0.elapsed();
+    // a list or a map is the program's own object in its slot: a loop that gives the
+    // variable another one is not compiled (it is said by name: what the reader looks for)
+    if let Some(n) = group.units[0].live_out.iter().map(|n| group.units[0].name_of(*n)).find(|n| a.slots.iter().any(|s| s.0 == *n && matches!(s.1, 4 | 5))) {
+        return why("loop", Err(format!("assignment to '{}', which compiled code only reads", n)));
+    }
     let check = checks();
     if check {
         why("unit", crate::verify::group(&group))?;

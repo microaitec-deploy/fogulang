@@ -4,7 +4,7 @@
 | --- | --- |
 | **Purpose** | Control the representation of the language and feed the engines |
 | **Kind of change** | Architectural (a new fundamental between the parser and the engines) |
-| **Status** | In progress. Step 0 (the prototype) met its exit conditions ([fir-prototype.md](fir-prototype.md) §14). Step 1 has begun: numeric functions can be compiled from FIR inside `fogu`, as an opt-in (`FOGU_FIR=1`, §16); the JIT's own front is still there |
+| **Status** | Step 1 done (2026-12-03): the JIT compiles from FIR, and its own compiler from the AST is removed (`jit.rs`: 5,252 → about 2,400 lines — what is left is the runtime's side: the context, the helpers, the slots of a loop, the caches, the deadline watchdog). The report of how it got there, stage by stage, is [fir-prototype.md](fir-prototype.md) §16. The bytecode VM and the other engines still read the AST: the next steps of §11 |
 | **Written** | 2026-12-01, revised after three reviews the same day |
 
 Three conditions hold through every step:

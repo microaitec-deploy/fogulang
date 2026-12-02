@@ -1458,6 +1458,10 @@ range checks), to be proposed on its own, not a step of removing the AST front.
 
 ### 16.9 Parity: what is left, as a test
 
+> This test existed while the JIT had two compilers (2026-12-01 to 2026-12-03). It was
+> removed with the old one (§16.14): the section is the record of how the migration was
+> measured. The verification of every unit, below, stays in the suite.
+
 The spec suite's run with FIR (`tests/spec.rs`, the mode `jit+fir`) is made with
 `FOGU_FIR_DEBUG=1 --jit-debug`, and its log is read: every function and loop that the JIT
 compiled **from the AST although FIR was asked first** is counted, per program, with what
@@ -1724,18 +1728,42 @@ takes everything the JIT compiles, and the part of `jit.rs` that walks the AST i
 | 3. more of the language | bit operators, `match`, `??`, `math`, `int` / `float`, sized conversions, annotations, typed natives (§16.10) | done |
 | 4. calls | between different compiled functions, a function that calls itself, functions that call each other in a cycle (§16.11) | done |
 | 5. deadlines | the checks of a run with a time limit (`fogu:vm`): `cancel.point` (§16.12) | done |
-| 6. consolidation | FIR the default (2026-12-03; `FOGU_FIR=0` is the way back): done. To do: the AST front of `jit.rs` removed; everything validated again | in progress |
+| 6. consolidation | FIR the default; the AST front of `jit.rs` removed; everything validated again (§16.14) | done |
 
 **Nothing the JIT supports may disappear silently.** Before stage 6, for every program of
 `tests/spec`, `bench/` and `examples/`, what `--jit-debug` reports as compiled without FIR
 must be compiled with FIR too (by FIR or, until then, by the JIT behind it); the comparison
 is a test, not an impression: §16.9.
 
-### 16.14 What it does not do yet
+### 16.14 Consolidation (stage 6): the JIT has one compiler
 
+Done on 2026-12-03, in this order, each step verified before the next:
 
-- **The rest of the JIT's subset** (§15.4) is still compiled by the JIT from the AST. So the
-  AST-walking front of `jit.rs` cannot be removed yet, and FIR is an addition until it can:
-  the redundancy it is meant to remove is still there.
-- **Not the default.** It becomes the default — and then the only path — when FIR covers
-  the JIT's whole subset and `bench/` shows no program slower (§15.5).
+1. **every unit the suite builds is verified** (`FOGU_FIR_CHECK=1` in the suite's run, §16.9);
+2. **FIR the default**, the old compiler one environment variable away (`FOGU_FIR=0`), and
+   the two compared: FIR compiles a unit in the time the old compiler took (about 1 ms for
+   the loop of `bench/mandel.fg` in both — `FOGU_FIR_TIMES=1` prints where the time goes:
+   lowering 0.05 ms, passes and facts 0.11 ms, `fir.num` 0.06 ms, Cranelift 0.54 ms);
+3. **the old compiler removed.** `jit.rs` lost its code generator from the AST (`Gen`, 2,150
+   lines), the specialization by guessed result types with its provisional entries, its own
+   Cranelift module, its thunks and its inlining table: 5,252 lines → about 2,400. What it
+   keeps is the runtime's side of compiled code — the context errors are reported through,
+   the helpers (lists, maps, texts, `math`), how a loop's variables go to slots and back,
+   the caches by key, the deadline watchdog — and the rules FIR shares with it
+   (`annotation_for`, `inline_into`, `order_branches`, `div_magic`). `FOGU_FIR=0` and the
+   parity file went with it: there is nothing left to compare with. The spec suite runs
+   each program three times again (no JIT, JIT, bytecode VM), the JIT's run with the
+   verifier on.
+
+So the redundancy this note set out to remove (fir.md, the governing principle) is removed
+for the JIT: the language is read from the AST once, by `lower.rs`; the JIT reads FIR.
+
+### 16.15 What it does not do yet
+
+- **The other engines still read the AST**: the bytecode VM, the resolver, the escape
+  analysis, the microcontroller back end. FIR was written for them too (fir.md §11); none is
+  migrated.
+- **`fir.core` is not compiled**: closures, `?`, `defer`, tuples, values of unknown type
+  stay in the interpreter, as they did with the old JIT.
+- **Compiled code does not call the interpreter**: a function that cannot be compiled makes
+  its callers not compiled (§16.11).

@@ -187,13 +187,12 @@ pub fn optimize(g: &Group, check: bool) -> Result<Group, VerifyError> {
     let mut out = g.clone();
     for i in 0..out.units.len() {
         for step in [Step::Dce, Step::FoldCleanup, Step::FoldCleanup, Step::Dce] {
-            let before = out.units[i].clone();
             let (after, maps) = match step {
-                Step::Dce => dce(&before),
-                Step::FoldCleanup => fold_cleanup(&before),
-                Step::Ranges => crate::ranges::run(&before),
+                Step::Dce => dce(&out.units[i]),
+                Step::FoldCleanup => fold_cleanup(&out.units[i]),
+                Step::Ranges => crate::ranges::run(&out.units[i]),
             };
-            out.units[i] = after;
+            let before = std::mem::replace(&mut out.units[i], after);
             if check {
                 verify::unit(&out, &out.units[i])?;
                 check_step(&before, &out.units[i], &maps, step)?;

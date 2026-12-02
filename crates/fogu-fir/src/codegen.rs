@@ -212,6 +212,7 @@ impl Drop for Reset {
 pub struct Native {
     module: JITModule,
     helpers: HashMap<&'static str, FuncId>,
+    helper_sigs: HashMap<&'static str, (Vec<ir::Type>, Option<ir::Type>)>,
     count: usize,
     /// the lowest address the stack pointer may reach (read by compiled code, as
     /// the runtime's JIT reads its own): set before each call from Rust
@@ -262,33 +263,20 @@ impl Native {
         for (name, addr, _, _) in &theirs {
             jb.symbol(*name, *addr as *const u8);
         }
-        let mut module = JITModule::new(jb);
-        let mut helpers = HashMap::new();
-        for (name, _, params, ret) in &theirs {
-            let mut sig = module.make_signature();
-            for p in params {
-                sig.params.push(AbiParam::new(*p));
-            }
-            if let Some(r) = ret {
-                sig.returns.push(AbiParam::new(*r));
-            }
-            let id = module.declare_function(name, Linkage::Import, &sig).map_err(|e| e.to_string())?;
-            helpers.insert(*name, id);
+        let module = JITModule::new(jb);
+        // (a helper is declared in the module when a unit first calls it: most
+        // programs use a few of the seventy)
+        let mut helper_sigs: HashMap<&'static str, (Vec<ir::Type>, Option<ir::Type>)> = HashMap::new();
+        for (name, _, params, ret) in theirs {
+            helper_sigs.insert(name, (params, ret));
         }
         for (name, params, ret) in HELPERS {
-            let mut sig = module.make_signature();
-            for p in *params {
-                sig.params.push(AbiParam::new(*p));
-            }
-            if let Some(r) = ret {
-                sig.returns.push(AbiParam::new(*r));
-            }
-            let id = module.declare_function(name, Linkage::Import, &sig).map_err(|e| e.to_string())?;
-            helpers.insert(*name, id);
+            helper_sigs.insert(*name, (params.to_vec(), *ret));
         }
+        let helpers = HashMap::new();
         let limit = std::rc::Rc::new(std::sync::atomic::AtomicI64::new(0));
         let limit_addr = std::rc::Rc::as_ptr(&limit) as i64;
-        Ok(Native { module, helpers, count: 0, limit, limit_addr, line_off: 8, bodies: Default::default(), specs: Vec::new() })
+        Ok(Native { module, helpers, helper_sigs, count: 0, limit, limit_addr, line_off: 8, bodies: Default::default(), specs: Vec::new() })
     }
 
     /// A loop for the runtime's JIT: one function `(ctx, slots*) -> i64` that
@@ -334,7 +322,7 @@ impl Native {
         {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
             let rt = RtLoop { out_index: out_index.to_vec(), counter, resume_off, deopt_off, header, slots: None, deopt: None, stop: HashMap::new() };
-            Gen { u, b, module: &mut self.module, helpers: &self.helpers, specs: &self.specs, me: id, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: Some(rt), ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
+            Gen { u, b, module: &mut self.module, helpers: &mut self.helpers, helper_sigs: &self.helper_sigs, specs: &self.specs, me: id, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: Some(rt), ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
         }
         let t0 = std::time::Instant::now();
         // the small functions the loop calls are put where they are called
@@ -414,7 +402,7 @@ impl Native {
         let mut fbc = FunctionBuilderContext::new();
         {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-            Gen { u, b, module: &mut self.module, helpers: &self.helpers, specs: &self.specs, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: None, ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
+            Gen { u, b, module: &mut self.module, helpers: &mut self.helpers, helper_sigs: &self.helper_sigs, specs: &self.specs, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: None, ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
         }
         // a small function is put where it is called — in itself, and in its callers (the runtime's own rule)
         fogu_core::runtime::jit::inline_into(&mut ctx, &mut self.bodies, Some(body.as_u32()))?;
@@ -520,7 +508,8 @@ struct Gen<'a> {
     u: &'a Unit,
     b: FunctionBuilder<'a>,
     module: &'a mut JITModule,
-    helpers: &'a HashMap<&'static str, FuncId>,
+    helpers: &'a mut HashMap<&'static str, FuncId>,
+    helper_sigs: &'a HashMap<&'static str, (Vec<ir::Type>, Option<ir::Type>)>,
     /// the functions this unit may call (`Side::Fn::spec`)
     specs: &'a [(FuncId, Vec<Ty>, Ty)],
     me: FuncId,
@@ -968,7 +957,23 @@ impl Gen<'_> {
     }
 
     fn helper(&mut self, name: &'static str, args: &[ir::Value]) -> Option<ir::Value> {
-        let fr = self.module.declare_func_in_func(self.helpers[name], self.b.func);
+        let id = match self.helpers.get(name) {
+            Some(id) => *id,
+            None => {
+                let (params, ret) = &self.helper_sigs[name];
+                let mut sig = self.module.make_signature();
+                for p in params {
+                    sig.params.push(AbiParam::new(*p));
+                }
+                if let Some(r) = ret {
+                    sig.returns.push(AbiParam::new(*r));
+                }
+                let id = self.module.declare_function(name, Linkage::Import, &sig).expect("a helper of the runtime declared twice with another shape");
+                self.helpers.insert(name, id);
+                id
+            }
+        };
+        let fr = self.module.declare_func_in_func(id, self.b.func);
         let inst = self.b.ins().call(fr, args);
         self.b.inst_results(inst).first().copied()
     }

@@ -194,12 +194,9 @@ pub fn run() {
     }
     crate::runtime::mark("main");
     crate::register();
-    // FIR is what the JIT compiles from (docs/architecture/fir.md). `FOGU_FIR=0` leaves
-    // the JIT its own compiler from the AST: a way back until that compiler is removed
+    // FIR is what the JIT compiles from (docs/architecture/fir.md)
     #[cfg(not(target_family = "wasm"))]
-    if !std::env::var("FOGU_FIR").is_ok_and(|v| v == "0") {
-        fogu_fir::runtime::install();
-    }
+    fogu_fir::runtime::install();
     crate::runtime::sched::set_task_error_reporter(diag::report_task_error);
     // OpenSSH may run `fogu` as its SSH_ASKPASS program (fogu:ssh passwords)
     #[cfg(feature = "ops")]

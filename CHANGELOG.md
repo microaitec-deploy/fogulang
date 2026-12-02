@@ -12,8 +12,9 @@ be incompatible changes (spec §75).
   `fir-prototype.md`): one SSA representation for engines to read instead of each walking the AST. Step 0 only:
   a lowering, a verifier, four passes, a specialization to numbers and a reference evaluator checked against the
   interpreter.
-- **The JIT compiles from FIR.** Since this version FIR is what the JIT compiles from, for everything it
-  compiles; `FOGU_FIR=0` gives the old compiler from the AST back, until it is removed. How it got there:
+- **The JIT compiles from FIR, and only from FIR.** Its own compiler from the AST is removed (`jit.rs`:
+  5,252 → about 2,400 lines): the language is read from the AST once, and the JIT reads that representation.
+  Same programs compiled, same results and errors, same speed. How it got there:
   with `FOGU_FIR=1` (the opt-in of the first steps) the JIT asks FIR first for numeric functions (lowered, specialized with range and condition
   facts, compiled with Cranelift); what FIR does not take is compiled as before. An opt-in: without the variable
   nothing changes. The spec suite passes with it on the three engines; fib(38) takes the same time either way.
@@ -38,7 +39,7 @@ be incompatible changes (spec §75).
   A unit FIR compiles calls the code of the other functions FIR compiles (compiled once, for the argument types,
   inlined by the JIT's rule); functions that call each other in a cycle are compiled together. Runs with a
   deadline (`fogu:vm` with `timeout`) go through FIR too.
-- The spec suite runs every program a fourth time, with `FOGU_FIR=1`.
+- The spec suite's run with the JIT has FIR's verifier and pass check on: a unit that does not verify fails it.
 
 ### Fixed
 
