@@ -4569,6 +4569,38 @@ fogu build --compile --embed "public/**"   # also embed files (any content)
 const app = web.app()
 app.static("/", Fogu.asset("dist"), { spa: true })   // the embedded React build
 app.listen(3000)?</script>
+      <h3 class="text-lg font-semibold mt-8">Compiled ahead of time: <code>--build</code></h3>
+      <p><code>fogu build --build</code> (since 0.8.8, a first version) makes the same executable and also compiles to machine
+      code, while it builds, every top-level function whose parameters are all declared <code>int</code>, <code>float</code> or
+      <code>bool</code>. The executable uses that code only for a function that is exactly the one it was built from; everything
+      else — loops, functions without declared types, functions that call each other in a cycle — runs as with
+      <code>--compile</code>: interpreted, then compiled when hot. The build lists what it compiled and why not the rest.</p>
+      <script type="text/x-fogu" data-title="main.fg">import math from "fogu:math"
+
+// every parameter has a number type: compiled when the program is built
+fn fib(n: int): int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn dist(x: float, y: float): float {
+    return math.sqrt(x * x + y * y)
+}
+
+// no types: compiled while the program runs, as always
+fn label(n) { return `fib(${n})` }
+
+print(label(30), "=", fib(30))
+print(dist(3.0, 4.0))</script>
+      <script type="text/x-fogu" data-lang="bash">fogu build --build main.fg -o out
+#   native: 2 function(s) compiled ahead of time, for this machine's platform
+#     * fib (main.fg)
+#     * dist (main.fg)
+./out/main
+# fib(30) = 832040
+# 5.0</script>
+      <p class="text-sm text-slate-500">The stored code is for the machine that builds: an executable for another
+      <code>--target</code> carries none and runs as with <code>--compile</code>.</p>
       <p class="text-sm text-slate-500">On first run the bundle is extracted to <code>&lt;temp&gt;/fogu-bundles/&lt;hash&gt;</code>;
       <code>--target wasm</code> is not supported yet.</p>
     </section>
