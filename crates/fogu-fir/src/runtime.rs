@@ -38,6 +38,43 @@ struct Session {
     /// what is being compiled is for a run with a deadline (its own code: the
     /// same function without one is another entry of `fns`)
     checked: bool,
+    /// `fogu build --build`: the code is being made to be stored. The full
+    /// fingerprint of each function compiled so, and what the set will list
+    storing: bool,
+    prints: HashMap<(usize, Vec<Ty>), u128>,
+    entries: Vec<crate::aot::Entry>,
+    /// the code this executable carries ([`crate::aot`]), read once; the name
+    /// here of each of its blobs that was loaded; what was found for a function
+    stored: Option<Option<crate::aot::Set>>,
+    loaded: Vec<Option<u32>>,
+    matched: HashMap<(usize, Vec<Ty>), Option<(usize, u128)>>,
+}
+
+impl Session {
+    fn new(limit_addr: usize, epoch: u64, native: Native) -> Session {
+        Session {
+            limit_addr,
+            epoch,
+            native,
+            fns: HashMap::new(),
+            building: Vec::new(),
+            keep: Vec::new(),
+            cycle: None,
+            broken: false,
+            checked: false,
+            storing: false,
+            prints: HashMap::new(),
+            entries: Vec::new(),
+            stored: None,
+            loaded: Vec::new(),
+            matched: HashMap::new(),
+        }
+    }
+}
+
+thread_local! {
+    /// Why the last unit was not taken (the report of `fogu build --build`).
+    static LAST_WHY: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 thread_local! {
@@ -50,7 +87,7 @@ fn with_session<T>(limit_addr: usize, line_offset: i32, checked: bool, f: impl F
     let epoch = fogu_core::runtime::environment::redefine_epoch();
     let mut s = SESSION.with(|s| s.borrow_mut().take());
     if !matches!(&s, Some(x) if x.limit_addr == limit_addr && x.epoch == epoch) {
-        s = Some(Session { limit_addr, epoch, native: Native::for_runtime(limit_addr, line_offset).ok()?, fns: HashMap::new(), building: Vec::new(), keep: Vec::new(), cycle: None, broken: false, checked: false });
+        s = Some(Session::new(limit_addr, epoch, Native::for_runtime(limit_addr, line_offset).ok()?));
     }
     let mut sess = s?;
     sess.checked = checked;
@@ -74,6 +111,7 @@ fn why<T, E: std::fmt::Display>(what: &str, r: Result<T, E>) -> Option<T> {
             }
             // (what `--jit-debug` and the JIT's report show)
             fogu_core::runtime::jit::note_refusal(e.to_string());
+            LAST_WHY.with(|w| *w.borrow_mut() = Some(e.to_string()));
             None
         }
     }
@@ -420,7 +458,12 @@ fn compile(f: &Rc<FnValue>, tys: &[u8], limit_addr: usize, line_offset: i32, che
         return why(&f.name, Err("an argument that is not a number or a bool"));
     };
     with_session(limit_addr, line_offset, checked, |sess| {
-        let (spec, ret) = function(sess, f, &tys)?;
+        // code this executable carries for the function, if what it was made from is
+        // what the function is now; else it is compiled, as always
+        let (spec, ret) = match stored_code(sess, f, &tys) {
+            Some(code) => code,
+            None => function(sess, f, &tys)?,
+        };
         let addr = sess.native.entry(spec).ok()?;
         let ret = match ret {
             Ty::Int => 1,
@@ -623,11 +666,122 @@ fn prepare(f: &Rc<FnValue>, tys: &[Ty], checked: bool) -> Option<(crate::ir::Gro
 fn build(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
     let (group, facts, callees) = prepare(f, tys, sess.checked)?;
     let check = checks();
-    let unit = why(&f.name, num::specialize_with(&group, 0, &facts, check, &mut |g, tys| function(sess, &callees[g as usize], tys).map(|(s, t)| (s, num::L::of(t)))))?;
+    // (when the code is to be stored: which functions it calls, with which types)
+    let mut calls: Vec<(u32, Vec<Ty>, Option<u128>)> = Vec::new();
+    let unit = why(
+        &f.name,
+        num::specialize_with(&group, 0, &facts, check, &mut |g, tys| {
+            let callee = &callees[g as usize];
+            let got = function(sess, callee, tys);
+            if sess.storing && got.is_some() && !calls.iter().any(|(h, t, _)| *h == g && t == tys) {
+                let print = sess.prints.get(&(Rc::as_ptr(&callee.body) as usize, tys.to_vec())).copied();
+                calls.push((g, tys.to_vec(), print));
+            }
+            got.map(|(s, t)| (s, num::L::of(t)))
+        }),
+    )?;
     let ret = match unit.results.first()? {
         t @ (Ty::Int | Ty::Float | Ty::Bool) => *t,
         other => return why(&f.name, Err(format!("a function whose result is a {}", other.name()))),
     };
     let spec = why(&f.name, sess.native.add_callee(&unit))?;
+    // listed in the set only when everything it calls is: a function of a cycle,
+    // compiled as a whole, has no fingerprint of its own
+    if sess.storing {
+        if let Some(calls) = calls.into_iter().map(|(g, t, p)| p.map(|p| (g, t, p))).collect::<Option<Vec<_>>>() {
+            let own = crate::aot::fingerprint(&group, &facts, sess.checked);
+            let full = crate::aot::full_fingerprint(own, &calls);
+            sess.prints.insert((Rc::as_ptr(&f.body) as usize, tys.to_vec()), full);
+            sess.entries.push(crate::aot::Entry { own, calls, full, blob: spec, name: f.name.clone() });
+        }
+    }
     Some((spec, ret))
+}
+
+/// `fogu build --build`: these functions, for these argument types, compiled
+/// to be stored — the set, and for each function whether it is in it (or why not).
+pub fn compile_ahead(fns: &[(Rc<FnValue>, Vec<Ty>)]) -> (crate::aot::Set, Vec<(String, Result<(), String>)>) {
+    let mut report = Vec::new();
+    let Ok(native) = Native::for_aot(fogu_core::runtime::jit::OFF_LINE_PUB) else {
+        return (crate::aot::Set::default(), fns.iter().map(|(f, _)| (f.name.clone(), Err("no code generator on this machine".to_string()))).collect());
+    };
+    let mut sess = Session::new(0, fogu_core::runtime::environment::redefine_epoch(), native);
+    sess.storing = true;
+    for (f, tys) in fns {
+        LAST_WHY.with(|w| *w.borrow_mut() = None);
+        let key = (Rc::as_ptr(&f.body) as usize, tys.clone());
+        let got = function(&mut sess, f, tys);
+        report.push((
+            f.name.clone(),
+            match (got, sess.prints.contains_key(&key)) {
+                (Some(_), true) => Ok(()),
+                (Some(_), false) => Err("it is part of a cycle of calls (compiled when the program runs)".to_string()),
+                (None, _) => Err(LAST_WHY.with(|w| w.borrow_mut().take()).unwrap_or_else(|| "not a function compiled code is made for".to_string())),
+            },
+        ));
+    }
+    let (blobs, places) = sess.native.export();
+    let mut set = crate::aot::Set { blobs, entries: Vec::new() };
+    for mut e in std::mem::take(&mut sess.entries) {
+        if let Some(Some(at)) = places.get(e.blob as usize) {
+            e.blob = *at;
+            set.entries.push(e);
+        }
+    }
+    (set, report)
+}
+
+/// The code this executable carries for the function, loaded: the function is
+/// lowered and its facts found as for a compilation, and the stored code is
+/// used when its fingerprint — and the fingerprints of the functions it calls —
+/// are the ones it was made from.
+fn stored_code(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(u32, Ty)> {
+    if sess.checked {
+        return None;
+    }
+    if sess.stored.is_none() {
+        sess.stored = Some(crate::aot::installed());
+    }
+    sess.stored.as_ref()?.as_ref()?;
+    let (at, _) = stored_match(sess, f, tys)?;
+    let set = sess.stored.take()??;
+    let blob = set.entries[at].blob;
+    let got = sess.native.load(&set, blob, &mut sess.loaded);
+    let ret = set.blobs[blob as usize].ret;
+    sess.stored = Some(Some(set));
+    match got {
+        Ok(spec) => {
+            if std::env::var_os("FOGU_FIR_DEBUG").is_some() {
+                eprintln!("[fir] {}: code compiled ahead of time", f.name);
+            }
+            Some((spec, ret))
+        }
+        Err(e) => why(&f.name, Err(e)),
+    }
+}
+
+/// The entry of the stored set made from what this function is now, and its
+/// full fingerprint.
+fn stored_match(sess: &mut Session, f: &Rc<FnValue>, tys: &[Ty]) -> Option<(usize, u128)> {
+    let key = (Rc::as_ptr(&f.body) as usize, tys.to_vec());
+    if let Some(known) = sess.matched.get(&key) {
+        return *known;
+    }
+    // (a cycle of calls is never in a set: stop a walk that comes back)
+    sess.matched.insert(key.clone(), None);
+    let found = (|| {
+        let (group, facts, callees) = prepare(f, tys, false)?;
+        let own = crate::aot::fingerprint(&group, &facts, false);
+        let candidates: Vec<(usize, Vec<(u32, Vec<Ty>, u128)>, u128)> =
+            sess.stored.as_ref()?.as_ref()?.entries.iter().enumerate().filter(|(_, e)| e.own == own).map(|(i, e)| (i, e.calls.clone(), e.full)).collect();
+        for (i, calls, full) in candidates {
+            let same = calls.iter().all(|(g, t, want)| callees.get(*g as usize).and_then(|c| stored_match(sess, c, t)).is_some_and(|(_, got)| got == *want));
+            if same {
+                return Some((i, full));
+            }
+        }
+        None
+    })();
+    sess.matched.insert(key, found);
+    found
 }

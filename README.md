@@ -656,6 +656,7 @@ test fails. Matchers: `toBe`, `toEqual`, `toBeTruthy`, `toBeFalsy`, `toBeNil`,
 ```bash
 fogu build --compile            # uses "entry" from fogu.json
 fogu build --compile tool.fg -o out
+fogu build --build              # the same, plus functions with declared number types compiled ahead of time
 ```
 
 Produces `dist/<name>` (`.exe` on Windows): a copy of the `fogu` runtime with the

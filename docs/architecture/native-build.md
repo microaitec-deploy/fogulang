@@ -4,7 +4,7 @@
 | --- | --- |
 | **Purpose** | Compile a Fogu program to machine code when it is built, instead of when it runs |
 | **Kind of change** | Architectural: a new way a program reaches the processor |
-| **Status** | Design note, asked for on 2026-12-01. **Not implemented**. Its first building block exists in the prototype: machine code from `fir.num` ([fir-prototype.md](fir-prototype.md) §15) |
+| **Status** | **First version implemented (0.8.8, 2026-12-02): §7.** Functions whose parameter types are declared are compiled when the program is built and stored in the executable; everything else runs as with `--compile`. The rest of this note is the design it grew from; §7 says what was decided and what is still open |
 | **Rule** | `fogu build --compile` stays exactly as it is |
 
 ## 1. What exists today
@@ -94,3 +94,57 @@ instead of adding to it (`jit.rs` must get smaller).
    code itself)?
 3. What a `--build` executable does for a function it could not compile: interpret it (the
    sources stay inside) or refuse the build?
+
+## 7. The first version (`fogu build --build`, 2026-12-02)
+
+What steps 2 to 5 became, once FIR was what the JIT compiles from.
+
+### 7.1 The principle: the same pipeline, run earlier
+
+Code compiled ahead of time is made by the pipeline the JIT uses — lowering, passes,
+facts, `fir.num`, Cranelift — run when the program is built. It is used at run time for a
+function **only if the pipeline's input is the same**: its `fir.core` unit and its facts
+are fingerprinted when the code is made, and again, from the real bindings, when the
+function is first needed (`fogu_fir::aot::fingerprint`). So nothing here is a second
+reading of the language, and stored code that does not match the program is not a wrong
+result: it is simply not used, and the function is compiled as always.
+
+### 7.2 What is decided
+
+| Question of §3 and §6 | Decision |
+| --- | --- |
+| types known at build time (step 2) | a function whose every parameter is declared `int`, `float` or `bool` is compiled for those types. No guessing, no profile run: a build must not run the program |
+| what the names are bound to | the program is not run, so each file's bindings are mirrored from its text: the built-ins, `import … from "fogu:math"`, the functions declared at the top of the file, the constants declared there with a number or a bool (`toolkit/build.rs`, `native_set`). The mirror may be wrong — a name redefined at run time, a constant computed — and it does not matter: the fingerprint is taken from the real bindings |
+| the calling convention (step 3) | the JIT's: the context (`JitCtx`), the helpers by name. Stored code holds no address of the process that made it — the stack limit is read through the context (`JitCtx::stack_limit`), a helper or a function of `math` is a relocation by name (`jit::math_symbols`). What would need such an address is not compiled ahead yet: a text of the program, a native with a typed entry, the error of a sized annotation |
+| link or load (step 4, question 2) | **load.** A function is stored as its bytes and its relocations by name (`aot::Blob`), in the bundle; at run time Cranelift's own module defines it from those bytes (`define_function_bytes`) and fills in the addresses. No linker on the build machine, no object files, no new dependency |
+| a function that could not be compiled (question 3) | it runs as with `--compile` (interpreted, then compiled when hot). The build lists what was compiled ahead and why each other candidate was not |
+| the functions a function calls | compiled with it, into the same set; an entry records which callees, with which types and fingerprints, and they are checked too |
+| another platform (`--target`) | the code is for the machine that builds: an executable for another platform carries none, and runs as with `--compile` |
+| the flag's name (question 1) | `--build`, as asked for; it implies `--compile` |
+
+### 7.3 What it gives, and what it does not
+
+- A function in the set is native **without Cranelift running for it**: the cost that is
+  left is lowering it and fingerprinting it (the check that the stored code is its code).
+  How much of a compilation that saves is not measured yet.
+- It still becomes native after the interpreter has called it the usual few times: the
+  runtime asks for its code when it is hot, as before. Starting native from the first call
+  needs the runtime to ask earlier — a change of `jit.rs`, to measure.
+- Loops are not in the set (their variables' types come from the running program), nor
+  functions without declared parameter types, nor functions of a cycle of calls.
+- The JIT and the interpreter are still in the executable: nothing is removed from the
+  runtime (§2 "what already exists" still stands).
+
+### 7.4 Tests
+
+`crates/fogu-fir/tests/proto.rs`: stored code loaded into a generator that never compiled
+it gives the same results; a damaged set is no set; stored code checks the stack through
+the context; the fingerprint changes with the body, the argument types, the checking mode
+and each callee; sets joined keep their references. `tests/cli.rs`
+(`build_build_stores_native_code_the_executable_uses`): the build reports what it compiled
+ahead and why not the rest; the executable gives the interpreter's output and uses the
+stored code for the declared functions; the same program built with `--compile` stores
+none.
+
+Not tested yet: a whole program whose stored code is refused at run time because a
+binding differs from the build's mirror (only the fingerprint's parts are tested apart).

@@ -225,6 +225,56 @@ fn build_compile_makes_a_standalone_executable() {
     assert_eq!(text(&run).trim(), "42 [one, two]");
 }
 
+/// `fogu build --build`: the functions with declared number types are compiled
+/// when the program is built, and the executable uses that code.
+#[test]
+fn build_build_stores_native_code_the_executable_uses() {
+    let d = TempDir::new("build-native");
+    assert!(fogu(d.path(), &["init", "-y"]).status.success());
+    let src = "import math from \"fogu:math\"\nconst SCALE = 3\n\
+         fn sq(x: int): int { return x * x }\n\
+         fn dist(a: float, b: float): float { return math.sqrt(a * a + b * b) * SCALE }\n\
+         fn fib(n: int): int {\n    if n < 2 { return n }\n    return fib(n - 1) + fib(n - 2)\n}\n\
+         fn label(n: int): str { return \"n\" + str(n) }\n\
+         fn free(x) { return x + 1 }\n\
+         let t = 0.0\nlet k = 0\n\
+         while k < 200 {\n    t = t + sq(k) + dist(k * 1.0, 2.0) + fib(12) + free(k)\n    k = k + 1\n}\n\
+         print(t, label(3))\n";
+    d.write("main.fg", src);
+    let expected = fogu(d.path(), &["--no-jit", "main.fg"]);
+    assert!(expected.status.success(), "{}", text(&expected));
+
+    let name = d.path().file_name().unwrap().to_string_lossy().to_string();
+    let exe = d
+        .path()
+        .join("dist")
+        .join(if cfg!(windows) { format!("{}.exe", name) } else { name });
+    let run = |dir: &Path| {
+        let o = Command::new(&exe).current_dir(dir).env("FOGU_FIR_DEBUG", "1").output().unwrap();
+        (String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let elsewhere = TempDir::new("build-native-run");
+
+    let o = fogu(d.path(), &["build", "--build"]);
+    let report = text(&o);
+    assert!(o.status.success(), "{}", report);
+    // the report: what was compiled, and why the others were not
+    assert!(report.contains("native: 3 function(s) compiled ahead of time"), "{}", report);
+    assert!(report.contains("label"), "{}", report);
+    let (out, err) = run(elsewhere.path());
+    assert_eq!(out, String::from_utf8_lossy(&expected.stdout).replace("\r\n", "\n"));
+    assert!(err.contains("fib: code compiled ahead of time"), "{}", err);
+    assert!(err.contains("sq: code compiled ahead of time"), "{}", err);
+
+    // without --build nothing is stored: same output, compiled when hot
+    let o = fogu(d.path(), &["build", "--compile"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("native:"), "{}", text(&o));
+    let (out, err) = run(elsewhere.path());
+    assert_eq!(out, String::from_utf8_lossy(&expected.stdout).replace("\r\n", "\n"));
+    assert!(!err.contains("compiled ahead of time"), "{}", err);
+}
+
 #[test]
 fn build_compile_bundles_imported_data_files() {
     let d = TempDir::new("build-data");

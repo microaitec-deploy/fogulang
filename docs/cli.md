@@ -12,6 +12,7 @@ fogu check [paths] [opts]    syntax, names and types (files or folders; no args:
 fogu audit [-g] [--json]     the packages of fogu.lock: installed, unchanged since locked, their licenses
 fogu doc [paths] [-o file]   Markdown documentation of what the files export
 fogu build --compile [file]  standalone executable in dist/ (-o <folder>, --target <platform>|all)
+fogu build --build [file]    the same, with the functions whose parameters are declared int/float/bool compiled ahead of time
 fogu build --lib [file]      the program as a shared library (.so / .dll / .dylib) plus its C header
 fogu test [paths] [-t text]  run the tests of *.test.fg files
 fogu disasm <file.fg>        the bytecode of the file's functions and methods (see bytecode.md)

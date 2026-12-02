@@ -23,6 +23,8 @@ pub struct Ctx {
     pub err: i64,
     /// the line of the op that failed
     pub line: i64,
+    /// where the stack limit is (stored code reads it here: `Native::for_aot`)
+    pub limit_at: i64,
 }
 
 thread_local! {
@@ -128,6 +130,52 @@ fn helper_addr(name: &str) -> *const u8 {
     }
 }
 
+/// A function of the runtime as an import of the module, declared when it is
+/// first needed.
+fn import(module: &mut JITModule, helpers: &mut HashMap<&'static str, FuncId>, sigs: &HashMap<&'static str, (Vec<ir::Type>, Option<ir::Type>)>, name: &'static str) -> FuncId {
+    if let Some(id) = helpers.get(name) {
+        return *id;
+    }
+    let (params, ret) = &sigs[name];
+    let mut sig = module.make_signature();
+    for p in params {
+        sig.params.push(AbiParam::new(*p));
+    }
+    if let Some(r) = ret {
+        sig.returns.push(AbiParam::new(*r));
+    }
+    let id = module.declare_function(name, Linkage::Import, &sig).expect("a helper of the runtime declared twice with another shape");
+    helpers.insert(name, id);
+    id
+}
+
+/// The relocations stored code may carry, as numbers of the stored form.
+fn reloc_code(r: cranelift_codegen::binemit::Reloc) -> Option<u8> {
+    use cranelift_codegen::binemit::Reloc::*;
+    Some(match r {
+        Abs4 => 1,
+        Abs8 => 2,
+        X86PCRel4 => 3,
+        X86CallPCRel4 => 4,
+        X86CallPLTRel4 => 5,
+        Arm64Call => 6,
+        _ => return None,
+    })
+}
+
+fn reloc_of(code: u8) -> Option<cranelift_codegen::binemit::Reloc> {
+    use cranelift_codegen::binemit::Reloc::*;
+    Some(match code {
+        1 => Abs4,
+        2 => Abs8,
+        3 => X86PCRel4,
+        4 => X86CallPCRel4,
+        5 => X86CallPLTRel4,
+        6 => Arm64Call,
+        _ => return None,
+    })
+}
+
 /// The int a value is, when an `i.const` defines it.
 fn const_int(u: &Unit, v: ValueId) -> Option<i64> {
     let info = &u.values[v as usize];
@@ -171,7 +219,7 @@ impl Code {
             })
             .collect();
         let mut out = vec![0i64; self.results.len().max(1)];
-        let mut ctx = Ctx { err: 0, line: 0 };
+        let mut ctx = Ctx { err: 0, line: 0, limit_at: std::rc::Rc::as_ptr(&self.limit) as i64 };
         // (the outermost call sets the limit; a call made while compiled code runs keeps it)
         let here = &ctx as *const Ctx as i64;
         let outer = self.limit.load(std::sync::atomic::Ordering::Relaxed) == 0;
@@ -220,6 +268,12 @@ pub struct Native {
     /// where compiled code reads the stack limit, and where it writes the line of an error
     limit_addr: i64,
     line_off: i32,
+    /// the code is to be stored (`fogu build --build`): it carries no address of
+    /// this process — the stack limit is read through the context, and what
+    /// would need such an address is not compiled
+    aot: bool,
+    /// the stored form of each function compiled so, by its id in the module
+    blobs: HashMap<u32, crate::aot::Blob>,
     /// the bodies small enough to be put where they are called (the runtime's own rule and table)
     bodies: fogu_core::runtime::jit::Bodies,
     /// the functions compiled so far that others may call: body, parameters, result
@@ -237,6 +291,15 @@ impl Native {
         let mut n = Self::new()?;
         n.limit_addr = limit_addr as i64;
         n.line_off = line_offset;
+        Ok(n)
+    }
+
+    /// A generator whose code is stored and loaded later, in another process
+    /// (`fogu build --build`); the layout of the context is the runtime's.
+    pub fn for_aot(line_offset: i32) -> Result<Self, String> {
+        let mut n = Self::new()?;
+        n.line_off = line_offset;
+        n.aot = true;
         Ok(n)
     }
 
@@ -263,6 +326,10 @@ impl Native {
         for (name, addr, _, _) in &theirs {
             jb.symbol(*name, *addr as *const u8);
         }
+        let math = fogu_core::runtime::jit::math_symbols();
+        for (name, addr, _) in &math {
+            jb.symbol(name.as_str(), *addr as *const u8);
+        }
         let module = JITModule::new(jb);
         // (a helper is declared in the module when a unit first calls it: most
         // programs use a few of the seventy)
@@ -273,10 +340,14 @@ impl Native {
         for (name, params, ret) in HELPERS {
             helper_sigs.insert(*name, (params.to_vec(), *ret));
         }
+        // the float functions of `math`, by the names stored code uses for them
+        for (name, _, n) in math {
+            helper_sigs.insert(intern(&name), (vec![types::F64; n], Some(types::F64)));
+        }
         let helpers = HashMap::new();
         let limit = std::rc::Rc::new(std::sync::atomic::AtomicI64::new(0));
         let limit_addr = std::rc::Rc::as_ptr(&limit) as i64;
-        Ok(Native { module, helpers, helper_sigs, count: 0, limit, limit_addr, line_off: 8, bodies: Default::default(), specs: Vec::new() })
+        Ok(Native { module, helpers, helper_sigs, count: 0, limit, limit_addr, line_off: 8, aot: false, blobs: HashMap::new(), bodies: Default::default(), specs: Vec::new() })
     }
 
     /// A loop for the runtime's JIT: one function `(ctx, slots*) -> i64` that
@@ -322,7 +393,7 @@ impl Native {
         {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
             let rt = RtLoop { out_index: out_index.to_vec(), counter, resume_off, deopt_off, header, slots: None, deopt: None, stop: HashMap::new() };
-            Gen { u, b, module: &mut self.module, helpers: &mut self.helpers, helper_sigs: &self.helper_sigs, specs: &self.specs, me: id, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: Some(rt), ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
+            Gen { u, b, module: &mut self.module, helpers: &mut self.helpers, helper_sigs: &self.helper_sigs, aot: self.aot, specs: &self.specs, me: id, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: Some(rt), ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
         }
         let t0 = std::time::Instant::now();
         // the small functions the loop calls are put where they are called
@@ -352,10 +423,20 @@ impl Native {
         if u.kind != UnitKind::Function {
             return Err("only a function is called".into());
         }
-        let body = self.body(u)?;
+        if u.dialect != Dialect::Num {
+            return Err("only fir.num units are compiled".into());
+        }
         let params: Vec<Ty> = u.params.iter().map(|p| u.values[*p as usize].ty).collect();
-        self.specs.push((body, params, u.results[0]));
-        Ok(self.specs.len() as u32 - 1)
+        let spec = self.declare(&params, u.results[0])?;
+        self.define(spec, u)?;
+        Ok(spec)
+    }
+
+    /// A function compiled with [`Native::add_callee`] or loaded with
+    /// [`Native::load`], to call from Rust (the harness and the tests).
+    pub fn code(&mut self, spec: u32) -> Result<Code, String> {
+        let (_, params, ret) = self.specs.get(spec as usize).cloned().ok_or("no such function")?;
+        Ok(Code { addr: self.entry(spec)?, params, results: vec![ret], limit: self.limit.clone() })
     }
 
     /// The entry `(ctx, args*, out*)` of a function compiled with [`Native::add_callee`].
@@ -402,15 +483,127 @@ impl Native {
         let mut fbc = FunctionBuilderContext::new();
         {
             let b = FunctionBuilder::new(&mut ctx.func, &mut fbc);
-            Gen { u, b, module: &mut self.module, helpers: &mut self.helpers, helper_sigs: &self.helper_sigs, specs: &self.specs, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: None, ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
+            Gen { u, b, module: &mut self.module, helpers: &mut self.helpers, helper_sigs: &self.helper_sigs, aot: self.aot, specs: &self.specs, me: body, vals: vec![None; u.values.len()], blocks: Vec::new(), ranges: crate::ranges::analyze(u), limit_addr: self.limit_addr, line_off: self.line_off, rt: None, ctx_ptr: None, out_ptr: None, traps: HashMap::new(), fail: None, prop: None }.unit()?;
         }
         // a small function is put where it is called — in itself, and in its callers (the runtime's own rule)
         fogu_core::runtime::jit::inline_into(&mut ctx, &mut self.bodies, Some(body.as_u32()))?;
         // a branch that can leave a loop leaves through its first target (the runtime's own pass)
         fogu_core::runtime::jit::order_branches(&mut ctx.func);
-        self.module.define_function(body, &mut ctx).map_err(|e| format!("{:?}", e))?;
+        if self.aot {
+            self.define_stored(body, &mut ctx)?;
+        } else {
+            self.module.define_function(body, &mut ctx).map_err(|e| format!("{:?}", e))?;
+        }
         self.module.clear_context(&mut ctx);
         Ok(())
+    }
+
+    /// The function compiled to bytes and relocations, which are kept
+    /// ([`Native::export`]) and also become its code here, the way stored code
+    /// is loaded.
+    fn define_stored(&mut self, id: FuncId, ctx: &mut cranelift_codegen::Context) -> Result<(), String> {
+        use crate::aot::{Blob, BlobReloc, BlobTarget};
+        use cranelift_module::{ModuleReloc, ModuleRelocTarget};
+        let (params, ret) = match self.specs.iter().find(|s| s.0 == id) {
+            Some((_, p, r)) => (p.clone(), *r),
+            None => return Err("a function stored without its types".into()),
+        };
+        let mut blob = Blob { params, ret, align: 16, code: Vec::new(), relocs: Vec::new() };
+        let mut relocs = Vec::new();
+        {
+            ctx.compile(self.module.isa(), &mut cranelift_codegen::control::ControlPlane::default()).map_err(|e| format!("{:?}", e.inner))?;
+            let code = ctx.compiled_code().ok_or("no code")?;
+            blob.code = code.code_buffer().to_vec();
+            for r in code.buffer.relocs() {
+                relocs.push(ModuleReloc::from_mach_reloc(r, &ctx.func, id));
+            }
+        }
+        for r in &relocs {
+            let Some(kind) = reloc_code(r.kind) else { return Err(format!("a relocation ({}) stored code does not carry", r.kind)) };
+            let target = match &r.name {
+                ModuleRelocTarget::User { namespace: 0, index } => {
+                    let decl = self.module.declarations().get_function_decl(FuncId::from_u32(*index));
+                    match (&decl.linkage, &decl.name) {
+                        (Linkage::Import, Some(name)) => BlobTarget::Import(name.clone()),
+                        // (the id in this module: `export` gives each its place in the set)
+                        _ => BlobTarget::Blob(*index),
+                    }
+                }
+                ModuleRelocTarget::FunctionOffset(_, off) => BlobTarget::Own(*off),
+                other => return Err(format!("a reference ({:?}) stored code does not carry", other)),
+            };
+            blob.relocs.push(BlobReloc { offset: r.offset, kind, addend: r.addend, target });
+        }
+        self.module.define_function_bytes(id, blob.align as u64, &blob.code, &relocs).map_err(|e| format!("{:?}", e))?;
+        self.blobs.insert(id.as_u32(), blob);
+        Ok(())
+    }
+
+    /// The stored form of everything compiled so far, and where each function
+    /// others call ([`Native::add_callee`]) is in it.
+    pub fn export(&self) -> (Vec<crate::aot::Blob>, Vec<Option<u32>>) {
+        use crate::aot::BlobTarget;
+        let mut ids: Vec<u32> = self.blobs.keys().copied().collect();
+        ids.sort_unstable();
+        let place = |id: u32| ids.binary_search(&id).ok().map(|i| i as u32);
+        let mut out = Vec::new();
+        for id in &ids {
+            let mut b = self.blobs[id].clone();
+            for r in &mut b.relocs {
+                if let BlobTarget::Blob(i) = &mut r.target {
+                    *i = place(*i).expect("stored code that calls a function that was not stored");
+                }
+            }
+            out.push(b);
+        }
+        (out, self.specs.iter().map(|s| place(s.0.as_u32())).collect())
+    }
+
+    /// Stored code as code of this module: blob `idx` of the set and the blobs
+    /// it calls, each declared, then each given its bytes with the addresses of
+    /// this process filled in by the module. `loaded`: the name ([`Native::add_callee`])
+    /// of each blob already here.
+    pub fn load(&mut self, set: &crate::aot::Set, idx: u32, loaded: &mut Vec<Option<u32>>) -> Result<u32, String> {
+        use crate::aot::BlobTarget;
+        use cranelift_module::{ModuleReloc, ModuleRelocTarget};
+        loaded.resize(set.blobs.len(), None);
+        // what is needed and not here yet
+        let (mut need, mut stack) = (Vec::new(), vec![idx]);
+        while let Some(i) = stack.pop() {
+            if loaded[i as usize].is_some() || need.contains(&i) {
+                continue;
+            }
+            need.push(i);
+            for r in &set.blobs[i as usize].relocs {
+                if let BlobTarget::Blob(j) = r.target {
+                    stack.push(j);
+                }
+            }
+        }
+        for i in &need {
+            let b = &set.blobs[*i as usize];
+            loaded[*i as usize] = Some(self.declare(&b.params, b.ret)?);
+        }
+        for i in &need {
+            let b = &set.blobs[*i as usize];
+            let me = self.specs[loaded[*i as usize].unwrap() as usize].0;
+            let mut relocs = Vec::with_capacity(b.relocs.len());
+            for r in &b.relocs {
+                let Some(kind) = reloc_of(r.kind) else { return Err("stored code with a relocation this build does not know".into()) };
+                let name = match &r.target {
+                    BlobTarget::Import(name) => {
+                        let Some((key, _)) = self.helper_sigs.get_key_value(name.as_str()) else { return Err(format!("stored code that calls '{}', which this runtime does not have", name)) };
+                        let id = import(&mut self.module, &mut self.helpers, &self.helper_sigs, key);
+                        ModuleRelocTarget::user(0, id.as_u32())
+                    }
+                    BlobTarget::Blob(j) => ModuleRelocTarget::user(0, self.specs[loaded[*j as usize].unwrap() as usize].0.as_u32()),
+                    BlobTarget::Own(off) => ModuleRelocTarget::FunctionOffset(me, *off),
+                };
+                relocs.push(ModuleReloc { offset: r.offset, kind, name, addend: r.addend });
+            }
+            self.module.define_function_bytes(me, b.align as u64, &b.code, &relocs).map_err(|e| format!("{:?}", e))?;
+        }
+        Ok(loaded[idx as usize].unwrap())
     }
 
     /// A function others will call, named before its code exists: the
@@ -510,6 +703,8 @@ struct Gen<'a> {
     module: &'a mut JITModule,
     helpers: &'a mut HashMap<&'static str, FuncId>,
     helper_sigs: &'a HashMap<&'static str, (Vec<ir::Type>, Option<ir::Type>)>,
+    /// see [`Native::aot`]
+    aot: bool,
     /// the functions this unit may call (`Side::Fn::spec`)
     specs: &'a [(FuncId, Vec<Ty>, Ty)],
     me: FuncId,
@@ -799,7 +994,7 @@ impl Gen<'_> {
     /// interpreter's error, as in the runtime's JIT (`Gen::limit_check`).
     fn limit_check(&mut self, line: u32) {
         let sp = self.b.ins().get_stack_pointer(types::I64);
-        let at = self.b.ins().iconst(types::I64, self.limit_addr);
+        let at = self.limit_at();
         // an atomic load: the runtime's watchdog writes the limit from another thread
         let lim = self.b.ins().atomic_load(types::I64, MemFlagsData::trusted(), at);
         let over = self.b.ins().icmp(IntCC::UnsignedLessThan, sp, lim);
@@ -846,6 +1041,7 @@ impl Gen<'_> {
         match op.kind() {
             Kind::Num(Num::SConst) => {
                 let Some(Const::Str(s)) = u.consts.get(op.a as usize) else { return Err("s.const without a text".into()) };
+                self.no_aot("a text of the program")?;
                 let st = intern(s);
                 let p = self.b.ins().iconst(types::I64, st.as_ptr() as i64);
                 let n = self.b.ins().iconst(types::I64, st.len() as i64);
@@ -923,6 +1119,7 @@ impl Gen<'_> {
                     let (Kind::Num(Num::SConst), Some(Const::Str(s))) = (kop.kind(), u.consts.get(kop.a as usize)) else {
                         return Err("a map literal whose key is not a text of the program".into());
                     };
+                    self.no_aot("a text of the program")?;
                     let st = intern(s);
                     let x = self.boxed(kv[1])?;
                     let p = self.b.ins().iconst(types::I64, st.as_ptr() as i64);
@@ -943,6 +1140,31 @@ impl Gen<'_> {
         self.trap(out, code, line, op);
     }
 
+    /// Where the stack limit is: an address of this thread, or — in code that is
+    /// stored — what the context says (`JitCtx::stack_limit`).
+    fn limit_at(&mut self) -> ir::Value {
+        if self.aot {
+            self.b.ins().load(types::I64, MemFlagsData::trusted(), self.ctx_ptr.unwrap(), 16)
+        } else {
+            self.b.ins().iconst(types::I64, self.limit_addr)
+        }
+    }
+
+    /// What stored code cannot hold: an address or a number that only means
+    /// something in the process that compiled it.
+    fn no_aot(&self, what: &str) -> Result<(), String> {
+        if self.aot { Err(format!("{} is not compiled ahead of time yet", what)) } else { Ok(()) }
+    }
+
+    /// A float function of `math`: by its address, or — in code that is stored —
+    /// by its name (`jit::math_symbols`).
+    fn math_call(&mut self, symbol: &str, addr: usize, nargs: usize, args: &[ir::Value]) -> ir::Value {
+        if self.aot {
+            return self.helper(intern(symbol), args).unwrap();
+        }
+        self.call_addr(addr, nargs, args)
+    }
+
     /// A call of a function of the runtime by its address (a float function of `math`).
     fn call_addr(&mut self, addr: usize, nargs: usize, args: &[ir::Value]) -> ir::Value {
         let mut sig = self.module.make_signature();
@@ -957,22 +1179,7 @@ impl Gen<'_> {
     }
 
     fn helper(&mut self, name: &'static str, args: &[ir::Value]) -> Option<ir::Value> {
-        let id = match self.helpers.get(name) {
-            Some(id) => *id,
-            None => {
-                let (params, ret) = &self.helper_sigs[name];
-                let mut sig = self.module.make_signature();
-                for p in params {
-                    sig.params.push(AbiParam::new(*p));
-                }
-                if let Some(r) = ret {
-                    sig.returns.push(AbiParam::new(*r));
-                }
-                let id = self.module.declare_function(name, Linkage::Import, &sig).expect("a helper of the runtime declared twice with another shape");
-                self.helpers.insert(name, id);
-                id
-            }
-        };
+        let id = import(self.module, self.helpers, self.helper_sigs, name);
         let fr = self.module.declare_func_in_func(id, self.b.func);
         let inst = self.b.ins().call(fr, args);
         self.b.inst_results(inst).first().copied()
@@ -1185,6 +1392,7 @@ impl Gen<'_> {
                     }
                     // a sized integer annotation: one unsigned comparison, as the runtime's JIT writes it
                     Num::IRange => {
+                        self.no_aot("a sized annotation (its error is a number of this process)")?;
                         use fogu_core::runtime::jit::{annotation_for, AnnOut, AnnSite};
                         let Some(Side::Annot { ty, site, name }) = u.side_of(op.a) else { return Err("i.range without its annotation".into()) };
                         let site = match site {
@@ -1215,6 +1423,7 @@ impl Gen<'_> {
                             Sized::U16 => narrow(&mut self, types::I16, false),
                             Sized::U32 => narrow(&mut self, types::I32, false),
                             Sized::U64 => {
+                                self.no_aot("uint64 (its error is a number of this process)")?;
                                 let code = ops::custom_code(&ops::err_negative(name));
                                 self.range_guard(n, 0, i64::MAX, code, line, oi);
                                 n
@@ -1229,6 +1438,7 @@ impl Gen<'_> {
                     }
                     // a native with a typed entry, called directly; its error, if it may leave one
                     Num::CallTyped => {
+                        self.no_aot("a native with a typed entry")?;
                         let w = u.wide(op).to_vec();
                         let Some(Side::Typed { entry, params, ret, fallible }) = u.side_of(w[0]) else { return Err("call.typed without its entry".into()) };
                         let mut sig = self.module.make_signature();
@@ -1261,7 +1471,7 @@ impl Gen<'_> {
                     // above any address when the run's time is over (`Gen::limit_check` of its JIT)
                     Num::CancelPoint => {
                         let sp = self.b.ins().get_stack_pointer(types::I64);
-                        let at = self.b.ins().iconst(types::I64, self.limit_addr);
+                        let at = self.limit_at();
                         let lim = self.b.ins().atomic_load(types::I64, MemFlagsData::trusted(), at);
                         let over = self.b.ins().icmp(IntCC::UnsignedLessThan, sp, lim);
                         self.trap(over, ops::CODE_STACK, line, oi);
@@ -1273,7 +1483,7 @@ impl Gen<'_> {
                     Num::FCeil => Some(self.b.ins().ceil(x.unwrap())),
                     Num::FTrunc => Some(self.b.ins().trunc(x.unwrap())),
                     // halves away from zero, as `f64::round` (the instruction rounds to even)
-                    Num::FRound => Some(self.call_addr(fogu_core::runtime::jit::math_round_addr(), 1, &[x.unwrap()])),
+                    Num::FRound => Some(self.math_call("fogu_math_round", fogu_core::runtime::jit::math_round_addr(), 1, &[x.unwrap()])),
                     // as the runtime's JIT writes it (`Gen::float_to_int`)
                     Num::FToI => {
                         let v = x.unwrap();
@@ -1297,15 +1507,15 @@ impl Gen<'_> {
                     Num::FCall1 => {
                         let Some(addr) = fogu_core::runtime::jit::math_addr(u.name_of(op.a), 1) else { return Err(format!("no math function '{}' of one float", u.name_of(op.a))) };
                         let a = self.v(op.b);
-                        Some(self.call_addr(addr, 1, &[a]))
+                        Some(self.math_call(&format!("fogu_math1_{}", u.name_of(op.a)), addr, 1, &[a]))
                     }
                     Num::FCall2 => {
                         let w = u.wide(op).to_vec();
                         let Some(addr) = fogu_core::runtime::jit::math_addr(u.name_of(w[0]), 2) else { return Err(format!("no math function '{}' of two floats", u.name_of(w[0]))) };
                         let (a, b) = (self.v(w[1]), self.v(w[2]));
-                        Some(self.call_addr(addr, 2, &[a, b]))
+                        Some(self.math_call(&format!("fogu_math2_{}", u.name_of(w[0])), addr, 2, &[a, b]))
                     }
-                    Num::FRandom => Some(self.call_addr(fogu_core::runtime::jit::math_random_addr(), 0, &[])),
+                    Num::FRandom => Some(self.math_call("fogu_math_random", fogu_core::runtime::jit::math_random_addr(), 0, &[])),
                     Num::IAnd => Some(self.b.ins().band(x.unwrap(), y.unwrap())),
                     Num::IOr => Some(self.b.ins().bor(x.unwrap(), y.unwrap())),
                     Num::IXor => Some(self.b.ins().bxor(x.unwrap(), y.unwrap())),

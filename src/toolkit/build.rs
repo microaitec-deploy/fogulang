@@ -97,6 +97,8 @@ struct Bundle {
     left_out: usize,
     /// `"service"` of fogu.json (null when absent)
     service: Json,
+    /// `--build`: the functions compiled ahead of time (`fogu_fir::aot`), as text
+    native: Option<String>,
 }
 
 /// The `--service*` flags of `fogu build`.
@@ -142,6 +144,7 @@ fn service_spec(bundle: &Bundle, f: &ServiceFlags) -> Result<Option<super::servi
 
 pub fn build(args: &[String]) -> i32 {
     let mut compile = false;
+    let mut native = false;
     let mut lib = false;
     let mut targets: Vec<String> = Vec::new();
     let mut runtime: Option<PathBuf> = None;
@@ -156,6 +159,12 @@ pub fn build(args: &[String]) -> i32 {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--compile" => compile = true,
+            // an executable as `--compile` makes it, with the functions whose types
+            // are known compiled now (docs/architecture/native-build.md)
+            "--build" => {
+                compile = true;
+                native = true;
+            }
             "--lib" => lib = true,
             "--target" => match it.next() {
                 Some(t) => targets.extend(t.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty())),
@@ -202,13 +211,18 @@ pub fn build(args: &[String]) -> i32 {
         return build_lib(entry_arg.as_deref(), &embed, &targets, runtime.as_deref(), &out_dir);
     }
     if !compile {
-        return fail("usage: fogu build --compile [entry.fg] [-o <folder>] [--embed <glob>]... [--target <platform>] [--minimal | --full] [--service [--service-name <n>] [--display-name <n>] [--description <t>] [--start-type auto|manual|delayed]]\n       fogu build --lib [entry.fg] [-o <folder>] [--embed <glob>]... [--target <platform>] [--runtime <libfogu_rt>]");
+        return fail("usage: fogu build --compile | --build [entry.fg] [-o <folder>] [--embed <glob>]... [--target <platform>] [--minimal | --full] [--service [--service-name <n>] [--display-name <n>] [--description <t>] [--start-type auto|manual|delayed]]\n       fogu build --lib [entry.fg] [-o <folder>] [--embed <glob>]... [--target <platform>] [--runtime <libfogu_rt>]");
     }
     let started = std::time::Instant::now();
-    let bundle = match collect(entry_arg.as_deref(), &embed, &out_dir) {
+    #[allow(unused_mut)]
+    let mut bundle = match collect(entry_arg.as_deref(), &embed, &out_dir) {
         Ok(b) => b,
         Err(e) => return fail(&e),
     };
+    #[cfg(not(target_family = "wasm"))]
+    let native_report = if native { native_set(&mut bundle) } else { Vec::new() };
+    #[cfg(target_family = "wasm")]
+    let _ = native;
     let service = match service_spec(&bundle, &svc) {
         Ok(s) => s,
         Err(e) => return fail(&e),
@@ -275,6 +289,20 @@ pub fn build(args: &[String]) -> i32 {
     }
     for f in bundle.files.keys() {
         println!("  {} {}", ui::dim("+"), f);
+    }
+    #[cfg(not(target_family = "wasm"))]
+    if native {
+        let done = native_report.iter().filter(|r| r.2.is_ok()).count();
+        println!("  {} {}", ui::dim("native:"), ui::dim(&format!("{} function(s) compiled ahead of time, for this machine's platform", done)));
+        for (file, name, r) in &native_report {
+            match r {
+                Ok(()) => println!("  {} {}", ui::dim("  *"), ui::dim(&format!("{} ({})", name, file))),
+                Err(why) => println!("  {} {}", ui::dim("  -"), ui::dim(&format!("{} ({}): {}", name, file, why))),
+            }
+        }
+        if native_report.is_empty() {
+            println!("  {} {}", ui::dim("  -"), ui::dim("no function with every parameter declared int, float or bool: the program runs as with --compile"));
+        }
     }
     if !bundle.assets.is_empty() {
         let bytes: usize = bundle.assets.values().map(Vec::len).sum();
@@ -1122,7 +1150,113 @@ fn collect(entry_arg: Option<&str>, extra_embed: &[String], out_dir: &Path) -> R
         assets,
         left_out,
         service,
+        native: None,
     })
+}
+
+/// `fogu build --build`: the functions of the bundle whose argument types are
+/// known when it is built — every parameter declared `int`, `float` or `bool` —
+/// compiled now, by the pipeline the JIT uses (`fogu_fir::runtime::compile_ahead`).
+///
+/// The pipeline needs what the names a function uses are bound to. The program
+/// is not run here, so each file's bindings are mirrored from its text: the
+/// built-ins, `import … from "fogu:math"`, the functions declared at the top,
+/// the constants declared there with a number or a bool. Whatever the mirror
+/// gets wrong costs nothing but the stored code: at run time a function's
+/// stored code is used only if its fingerprint — its unit and its facts, found
+/// from the real bindings — is the one it was made from.
+#[cfg(not(target_family = "wasm"))]
+fn native_set(bundle: &mut Bundle) -> Vec<(String, String, Result<(), String>)> {
+    use crate::runtime::ast::{Expr, ImportKind, TypeExpr};
+    use crate::runtime::environment::Environment;
+    use crate::runtime::value::{FnValue, Value};
+    use fogu_fir::ir::Ty;
+    use std::rc::Rc;
+    let mut set = fogu_fir::aot::Set::default();
+    let mut report = Vec::new();
+    for (path, src) in &bundle.files {
+        if !path.ends_with(".fg") {
+            continue;
+        }
+        let Ok(program) = Lexer::new(src).tokenize().and_then(|t| Parser::new(t).parse_program()) else { continue };
+        let env = Environment::new();
+        for (name, v) in crate::native::NativeContext::new().globals() {
+            env.borrow_mut().define(name, v, false);
+        }
+        let mut fns: Vec<(Rc<FnValue>, Vec<Ty>)> = Vec::new();
+        for s in &program {
+            match s {
+                Stmt::Import { kind, path } if path == "fogu:math" => {
+                    let module = Rc::new(crate::native::math::build());
+                    let mut kind = kind;
+                    loop {
+                        match kind {
+                            ImportKind::Named { alias } | ImportKind::Namespace { alias } => env.borrow_mut().define(alias, Value::Module(module.clone()), false),
+                            ImportKind::Members { members } => {
+                                for (name, alias) in members {
+                                    if let Some(v) = module.exports.borrow().get(name) {
+                                        env.borrow_mut().define(alias, v.clone(), false);
+                                    }
+                                }
+                            }
+                            ImportKind::Combined { alias, rest } => {
+                                env.borrow_mut().define(alias, Value::Module(module.clone()), false);
+                                kind = rest;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                }
+                Stmt::Let { name, mutable: false, init, .. } => {
+                    let v = match init {
+                        Expr::Int(n) => Value::Int(*n),
+                        Expr::Float(x) => Value::Float(*x),
+                        Expr::Bool(b) => Value::Bool(*b),
+                        _ => continue,
+                    };
+                    env.borrow_mut().define(name, v, false);
+                }
+                Stmt::FnDecl { name, params, body } => {
+                    let f = Rc::new(FnValue {
+                        name: name.clone(),
+                        params: params.clone(),
+                        param_syms: params.iter().map(|p| crate::runtime::symbol::intern(p)).collect(),
+                        body: body.clone(),
+                        closure: Some(env.clone()),
+                        module: Some(path.as_str().into()),
+                    });
+                    env.borrow_mut().define(name, Value::Fn(f.clone()), false);
+                    // the declared type of each parameter (`fn f(x: int)` checks it first thing)
+                    let declared = |p: &String| {
+                        body.iter().find_map(|s| match s {
+                            Stmt::CheckType { name, ty: TypeExpr::Named(t) } if name == p => match t.as_str() {
+                                "int" => Some(Ty::Int),
+                                "float" => Some(Ty::Float),
+                                "bool" => Some(Ty::Bool),
+                                _ => None,
+                            },
+                            _ => None,
+                        })
+                    };
+                    if let (false, Some(tys)) = (params.is_empty(), params.iter().map(declared).collect::<Option<Vec<Ty>>>()) {
+                        fns.push((f, tys));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if fns.is_empty() {
+            continue;
+        }
+        let (part, done) = fogu_fir::runtime::compile_ahead(&fns);
+        set.append(part);
+        report.extend(done.into_iter().map(|(name, r)| (path.clone(), name, r)));
+    }
+    if !set.entries.is_empty() {
+        bundle.native = Some(fogu_fir::aot::to_hex(&set.to_bytes()));
+    }
+    report
 }
 
 /// Folders an embedded folder or glob never takes: tests, examples, benchmarks,
@@ -1384,6 +1518,13 @@ fn write_bundled(bundle: &Bundle, service: Option<&super::service::ServiceSpec>,
     if let Some(s) = service {
         payload["service"] = s.to_json();
     }
+    // code compiled ahead of time is for the machine that built it: an executable
+    // for another platform carries none (and runs as with --compile)
+    if let Some(n) = &bundle.native {
+        if target.is_none() || target == host_target() {
+            payload["native"] = Json::String(n.clone());
+        }
+    }
     let mut payload = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
     payload.extend_from_slice(&blob);
     drop(blob);
@@ -1587,6 +1728,11 @@ fn asset_bytes<'a>(data: &Json, blob: &'a [u8]) -> Option<std::borrow::Cow<'a, [
 #[cfg(not(target_family = "wasm"))]
 fn extract(payload: &[u8], memory: bool) -> Result<Embedded, String> {
     let (j, blob) = split_payload(payload)?;
+    // the functions compiled when the executable was built (`fogu build --build`)
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(bytes) = j["native"].as_str().and_then(fogu_fir::aot::from_hex) {
+        fogu_fir::aot::install(bytes);
+    }
     let entry = j["entry"].as_str().ok_or("corrupted bundle: no entry")?.to_string();
     let service = super::service::ServiceSpec::from_json(&j["service"], j["name"].as_str().unwrap_or("app"))
         .map_err(|e| format!("corrupted bundle: {}", e))?;
@@ -1698,6 +1844,7 @@ mod tests {
             assets: Default::default(),
             left_out: 0,
             service: Json::Null,
+            native: None,
         };
         bundle.files.insert("main.fg".into(), "print(1)".into());
         bundle.assets.insert("ui/a.bin".into(), vec![0u8, 255, 10, 34]);

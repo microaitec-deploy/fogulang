@@ -855,3 +855,104 @@ fn an_int_and_a_float_compare_as_floats() {
     let text = print::group(&Group { units: vec![num::specialize(&g, 0, &facts, true).unwrap()] });
     assert!(text.contains("f.cmp.lt") && text.contains("f.cmp.eq") && text.contains("i.to_f"), "{}", text);
 }
+
+// ---------- code compiled ahead of time (docs/architecture/native-build.md) ----------
+
+/// A function compiled to be stored is bytes and relocations by name; read
+/// back in another generator it is the same function.
+#[test]
+fn stored_code_runs_where_it_is_loaded() {
+    use fogu_core::runtime::value::Value;
+    use fogu_fir::aot::Set;
+    use fogu_fir::codegen::Native;
+    let (p, c) = lower_file("bench/fib.fg");
+    let g = passes::optimize(&lower::lower_function(&p, "fib", &c).unwrap(), true).unwrap();
+    let facts = Facts { params: vec![Ty::Int], self_stable: true, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() };
+    let unit = num::specialize(&g, 0, &facts, true).unwrap();
+    // made to be stored (the harness's context: the line of an error at 8)
+    let mut maker = Native::for_aot(8).unwrap();
+    let spec = maker.add_callee(&unit).unwrap();
+    let (blobs, places) = maker.export();
+    let at = places[spec as usize].unwrap();
+    assert!(!blobs[at as usize].code.is_empty());
+    // (it calls itself: a relocation to its own blob, or none when its body was put in place)
+    let set = Set { blobs, entries: Vec::new() };
+    let bytes = set.to_bytes();
+    assert_eq!(Set::from_bytes(&bytes), Some(set.clone()));
+    assert_eq!(Set::from_bytes(&bytes[..bytes.len() - 3]), None, "a damaged set is no set");
+    // loaded into a generator that never compiled it
+    let mut loader = Native::new().unwrap();
+    let mut loaded = Vec::new();
+    let here = loader.load(&Set::from_bytes(&bytes).unwrap(), at, &mut loaded).unwrap();
+    let code = loader.code(here).unwrap();
+    assert!(matches!(code.call(&[Value::Int(20)]).unwrap()[..], [Value::Int(6765)]));
+    // and the code the maker itself runs is that stored code
+    let own = maker.code(spec).unwrap();
+    assert!(matches!(own.call(&[Value::Int(15)]).unwrap()[..], [Value::Int(610)]));
+}
+
+/// Stored code reads the stack limit through the context: a recursion too deep
+/// is the interpreter's error, not a crash.
+#[test]
+fn stored_code_checks_the_stack() {
+    use fogu_core::runtime::value::Value;
+    use fogu_fir::aot::Set;
+    use fogu_fir::codegen::Native;
+    // (the limit leaves compiled code 4 MiB: more than a test thread has)
+    let run = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+        let program = fogu_fir::parse("fn down(n) {\n    if n == 0 { return 0 }\n    return down(n - 1) + 1\n}\n").unwrap();
+        let ctx = ModuleContext::of("down.fg", &program);
+        let g = passes::optimize(&lower::lower_function(&program, "down", &ctx).unwrap(), true).unwrap();
+        let facts = Facts { params: vec![Ty::Int], self_stable: true, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() };
+        let unit = num::specialize(&g, 0, &facts, true).unwrap();
+        let mut maker = Native::for_aot(8).unwrap();
+        let spec = maker.add_callee(&unit).unwrap();
+        let (blobs, places) = maker.export();
+        let set = Set { blobs, entries: Vec::new() };
+        let mut loader = Native::new().unwrap();
+        let here = loader.load(&set, places[spec as usize].unwrap(), &mut Vec::new()).unwrap();
+        let code = loader.code(here).unwrap();
+        assert!(matches!(code.call(&[Value::Int(1000)]).unwrap()[..], [Value::Int(1000)]));
+        code.call(&[Value::Int(100000000)]).unwrap_err().0
+    });
+    let msg = run.unwrap().join().unwrap();
+    assert!(msg.contains("stack overflow"), "{}", msg);
+}
+
+/// Stored code is used only for the same pipeline input: another unit, other
+/// facts, another checking mode or another callee is another fingerprint.
+#[test]
+fn stored_code_is_keyed_by_what_the_pipeline_is_given() {
+    use fogu_fir::aot::{self, Blob, BlobReloc, BlobTarget, Entry, Set};
+    let unit = |src: &str| {
+        let program = fogu_fir::parse(src).unwrap();
+        let ctx = ModuleContext::of("f.fg", &program);
+        passes::optimize(&lower::lower_function(&program, "f", &ctx).unwrap(), true).unwrap()
+    };
+    let facts = |t: Ty| Facts { params: vec![t], self_stable: true, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() };
+    let a = unit("fn f(x) {\n    return x + 1\n}\n");
+    let b = unit("fn f(x) {\n    return x + 2\n}\n");
+    let fp = aot::fingerprint(&a, &facts(Ty::Int), true);
+    assert_eq!(fp, aot::fingerprint(&unit("fn f(x) {\n    return x + 1\n}\n"), &facts(Ty::Int), true));
+    assert_ne!(fp, aot::fingerprint(&b, &facts(Ty::Int), true), "another body");
+    assert_ne!(fp, aot::fingerprint(&a, &facts(Ty::Float), true), "other argument types");
+    assert_ne!(fp, aot::fingerprint(&a, &facts(Ty::Int), false), "another checking mode");
+    // a callee is part of it: its number, its types, its own fingerprint
+    let full = aot::full_fingerprint(fp, &[(0, vec![Ty::Int], 7)]);
+    assert_ne!(full, aot::full_fingerprint(fp, &[]));
+    assert_ne!(full, aot::full_fingerprint(fp, &[(0, vec![Ty::Int], 8)]));
+    assert_ne!(full, aot::full_fingerprint(fp, &[(0, vec![Ty::Float], 7)]));
+
+    // sets joined (one per file): the blob numbers of the second move
+    let blob = |target| Blob { params: vec![Ty::Int], ret: Ty::Int, align: 16, code: vec![0xc3], relocs: vec![BlobReloc { offset: 0, kind: 1, addend: 0, target }] };
+    let entry = |blob, name: &str| Entry { own: 1, calls: Vec::new(), full: 1, blob, name: name.to_string() };
+    let mut one = Set { blobs: vec![blob(BlobTarget::Import("h".into()))], entries: vec![entry(0, "a")] };
+    one.append(Set { blobs: vec![blob(BlobTarget::Blob(1)), blob(BlobTarget::Own(4))], entries: vec![entry(1, "b")] });
+    assert_eq!(one.entries[1].blob, 2);
+    assert_eq!(one.blobs[1].relocs[0].target, BlobTarget::Blob(2));
+    assert_eq!(one.blobs[2].relocs[0].target, BlobTarget::Own(4));
+    assert_eq!(Set::from_bytes(&one.to_bytes()), Some(one));
+    // hex, as the bundle carries it
+    assert_eq!(aot::from_hex(&aot::to_hex(&[0, 9, 0xab, 0xff])), Some(vec![0, 9, 0xab, 0xff]));
+    assert_eq!(aot::from_hex("abc"), None);
+}

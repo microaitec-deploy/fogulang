@@ -42,6 +42,14 @@ be incompatible changes (spec §75).
   inlined by the JIT's rule); functions that call each other in a cycle are compiled together. Runs with a
   deadline (`fogu:vm` with `timeout`) go through FIR too.
 - The spec suite's run with the JIT has FIR's verifier and pass check on: a unit that does not verify fails it.
+- **`fogu build --build`, first version** (`docs/architecture/native-build.md` §7): the top-level functions whose
+  every parameter is declared `int`, `float` or `bool` are compiled to machine code when the program is built — by
+  the pipeline the JIT uses — and stored in the executable (`crates/fogu-fir/src/aot.rs`). At run time that code is
+  used only for a function whose `fir.core` unit and facts have the same fingerprint as at build time; anything else
+  runs as with `--compile`, which is unchanged. The build lists what was compiled ahead and why each other candidate
+  was not. Limits of this version: the code is for the machine that builds (an executable for another `--target`
+  carries none); loops, functions without declared types, cycles of calls, and functions that use a text, a typed
+  native or a sized annotation are not stored; a stored function is still interpreted for its first calls.
 
 ### Fixed
 

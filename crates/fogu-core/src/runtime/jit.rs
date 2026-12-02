@@ -172,6 +172,10 @@ struct JitCtx {
     resume: i64,
 }
 const OFF_LINE: i32 = 24;
+/// The offset of the line of an error in the context compiled code reports
+/// through (for a compiler outside this module).
+#[doc(hidden)]
+pub const OFF_LINE_PUB: i32 = OFF_LINE;
 const OFF_DEOPT: i32 = 32;
 const OFF_RESUME: i32 = 40;
 
@@ -267,6 +271,21 @@ pub fn math_addr(name: &str, n: usize) -> Option<usize> {
         2 => math_binary(name).map(|f| f as usize),
         _ => None,
     }
+}
+
+/// The float functions of `math` compiled code calls, each under a name that
+/// stored code can refer to (`fogu build --build`): name, address, how many floats.
+#[doc(hidden)]
+pub fn math_symbols() -> Vec<(String, usize, usize)> {
+    let mut out = vec![("fogu_math_round".to_string(), math_round_addr(), 1), ("fogu_math_random".to_string(), math_random_addr(), 0)];
+    for name in JIT_MATH {
+        for n in [1, 2] {
+            if let Some(addr) = math_addr(name, n) {
+                out.push((format!("fogu_math{}_{}", n, name), addr, n));
+            }
+        }
+    }
+    out
 }
 
 /// `math.round` of a float (halves away from zero) and `math.random`.
@@ -1553,7 +1572,9 @@ impl Inner {
     fn new(debug: u8, limit_addr: usize) -> Result<Inner, String> {
         Ok(Inner {
             loops: HashMap::new(),
-            ctx: Box::new(JitCtx { err: 0, _reserved: 0, stack_limit: 0, line: 0, deopt: 0, resume: 0 }),
+            // (`stack_limit`: where the limit is, for code compiled ahead of time — it cannot
+            // carry the address, which is this thread's)
+            ctx: Box::new(JitCtx { err: 0, _reserved: 0, stack_limit: limit_addr as i64, line: 0, deopt: 0, resume: 0 }),
             limit_addr,
             epoch: redefine_epoch(),
             debug,

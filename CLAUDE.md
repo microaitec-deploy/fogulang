@@ -17,6 +17,7 @@ cargo run -- --no-jit file.fg         # interpreter only (semantic reference)
 cargo run -- --jit-debug file.fg      # what the JIT compiles/rejects (stderr)
 cargo run -- check examples/*.fg      # syntax, names, types (+ warnings)
 cargo run -- build --compile          # standalone executable in dist/
+cargo run -- build --build            # the same + typed functions compiled ahead of time (docs/architecture/native-build.md §7, crates/fogu-fir/src/aot.rs)
 cargo run -- build --compile --target linux-arm64   # other platforms (fogu-<target> runtimes)
 sh docker/fetch.sh 0.8.8                # a release's Linux executables for the Docker Hub image (docker/, .github/workflows/docker.yml)
 cargo run -- test                     # run *.test.fg files (fogu:test)
