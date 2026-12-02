@@ -261,9 +261,10 @@ Environment: `FOGU_HOME` (default `~/.fogu`), `NO_COLOR`, `FOGU_JIT=0`,
 - The official server is `../server`. Release files are built by the GitHub workflow
   (`.github/workflows/release.yml`: a `v*` tag builds every platform, the `.deb` packages,
   `fogu-src.tar.gz`, the `.vsix` and `fogu-linux-amd64` / `fogu-linux-x86_64`): do not run
-  `../server/publish-all.sh` after a change. The site's own sources
-  (`../server/web/templates`, `../server/internal/site`) are edited directly and checked with
-  `go test ./...` there.
+  `../server/publish-all.sh` after a change. The site is a Fogu program since 2026-12-02 (the Go
+  server was removed): `../server/src` (`fogu:web`; `fogu test` there), `../server/web` (React, HeroUI,
+  Tailwind; `bun run check && bun run build`), `../server/content` (the home page's news as JSON);
+  `sh ../server/deploy/package.sh` builds the deploy folder. See `../server/README.md`.
 - Benchmarks: `bench/run.fg` (compute) and `bench/run_net.fg` (servers, concurrency) write
   `bench/results*.json`; `docs/tools/gen_bench.py` turns them into `docs/benchmarks.md`, the
   docs.html section and the docs/view page. Measure on a quiet machine (the runners record the
