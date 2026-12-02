@@ -149,6 +149,7 @@ pub fn build(args: &[String]) -> i32 {
     let mut targets: Vec<String> = Vec::new();
     let mut runtime: Option<PathBuf> = None;
     let mut used_lean = false;
+    let mut used_flavor: Option<String> = None;
     let mut out_dir = PathBuf::from("dist");
     let mut entry_arg: Option<String> = None;
     let mut embed: Vec<String> = Vec::new();
@@ -237,6 +238,10 @@ pub fn build(args: &[String]) -> i32 {
             _ => None,
         };
         used_lean = lean.is_some();
+        if let Some((_, f)) = &lean {
+            used_flavor = Some(f.clone());
+        }
+        let lean = lean.map(|l| l.0);
         match lean.map(Ok).or_else(|| runtime.clone().map(Ok)).unwrap_or_else(|| std::env::current_exe().map_err(|e| e.to_string())) {
             Ok(exe) => plan.push((None, exe)),
             Err(e) => return fail(&format!("cannot find the fogu executable: {}", e)),
@@ -265,6 +270,10 @@ pub fn build(args: &[String]) -> i32 {
             };
             // (the report below says which runtime was really used)
             used_lean = used_lean || lean.is_some();
+            if let Some((_, f)) = &lean {
+                used_flavor = Some(f.clone());
+            }
+            let lean = lean.map(|l| l.0);
             match lean.map(Ok).or_else(|| runtime.clone().map(Ok)).unwrap_or_else(|| find_runtime(n, true)) {
                 Ok(p) => match check_runtime(&p, n) {
                     Ok(()) => plan.push((Some(n), p)),
@@ -282,7 +291,15 @@ pub fn build(args: &[String]) -> i32 {
 
     match &flavor {
         Some(f) if used_lean => {
-            println!("  {} {}", ui::dim("runtime:"), ui::dim(&format!("{} ({})", f, if f == "core" { "only the always-built modules" } else { "standard library areas used" })));
+            let used = used_flavor.clone().unwrap_or_else(|| f.clone());
+            let what = if used == "core" {
+                "only the always-built modules".to_string()
+            } else if &used == f {
+                "standard library areas used".to_string()
+            } else {
+                format!("the smallest published one with the areas used: {}", f)
+            };
+            println!("  {} {}", ui::dim("runtime:"), ui::dim(&format!("{} ({})", used, what)));
         }
         Some(_) => println!("  {} {}", ui::dim("runtime:"), ui::dim("full (every standard library area)")),
         None => {}
@@ -508,13 +525,65 @@ fn flavor_of(modules: &std::collections::BTreeSet<String>) -> String {
     }
 }
 
-/// A runtime with only the areas of `flavor`: `fogu-<target>-<flavor>` found
-/// like the full one (or downloaded); with `minimal`, compiled from the Fogu
-/// sources when it is not found. `None` = use the full runtime.
-fn lean_runtime(target: &str, flavor: &str, minimal: bool) -> Option<PathBuf> {
+/// The runtimes a release publishes besides the full one (`.github/workflows/release.yml`),
+/// smallest first: a program whose areas one of them covers gets it.
+const PUBLISHED_FLAVORS: &[&str] = &["core", "network", "database+network+rpc"];
+
+/// The runtimes that can run a program needing `flavor`, smallest first: the
+/// flavor itself, then each published one that has all its areas.
+fn flavor_candidates(flavor: &str) -> Vec<String> {
+    let areas = |f: &str| -> std::collections::BTreeSet<String> { if f == "core" { Default::default() } else { f.split('+').map(str::to_string).collect() } };
+    let need = areas(flavor);
+    let mut out = vec![flavor.to_string()];
+    for p in PUBLISHED_FLAVORS {
+        if *p != flavor && areas(p).is_superset(&need) {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
+/// A runtime with only the areas of `flavor`, or the smallest published one
+/// that has them: `fogu-<target>-<flavor>` found like the full one (or
+/// downloaded); with `minimal`, compiled from the Fogu sources when none is
+/// found. Returns the runtime and the flavor it is; `None` = use the full runtime.
+fn lean_runtime(target: &str, flavor: &str, minimal: bool) -> Option<(PathBuf, String)> {
     if target == "wasm" {
         return None;
     }
+    let candidates = flavor_candidates(flavor);
+    let mut why = String::new();
+    for f in &candidates {
+        match find_lean(target, f) {
+            Ok(p) => return Some((p, f.clone())),
+            Err(e) if f == flavor => why = e,
+            Err(_) => {}
+        }
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    let cache = pkg::home().join("runtimes").join(version);
+    let file = exe_name(&format!("fogu-{}-{}", target, flavor), target);
+    if minimal {
+        match build_lean_runtime(target, flavor, &cache.join(&file)) {
+            Ok(p) => return Some((p, flavor.to_string())),
+            Err(e) => ui::warn(&format!("--minimal: {}; using the full runtime", e)),
+        }
+    } else {
+        eprintln!(
+            "{}",
+            ui::dim(&format!(
+                "no {} runtime for {} found{}: using the full one (`fogu build --compile --minimal` compiles a smaller one)",
+                candidates.join(" or "),
+                target,
+                why
+            ))
+        );
+    }
+    None
+}
+
+/// The runtime `fogu-<target>-<flavor>`: in the runtime folders, or downloaded.
+fn find_lean(target: &str, flavor: &str) -> Result<PathBuf, String> {
     let file = exe_name(&format!("fogu-{}-{}", target, flavor), target);
     let version = env!("CARGO_PKG_VERSION");
     let cache = pkg::home().join("runtimes").join(version);
@@ -529,30 +598,12 @@ fn lean_runtime(target: &str, flavor: &str, minimal: bool) -> Option<PathBuf> {
     dirs.push(PathBuf::from("dist"));
     dirs.push(cache.clone());
     if let Some(p) = dirs.iter().map(|d| d.join(&file)).find(|p| p.is_file()) {
-        return Some(p);
+        return Ok(p);
     }
-    let mut why = String::new();
-    if let Some(server) = server_url() {
-        match download_runtime_file(&server, target, Some(flavor), &file) {
-            Ok(p) => return Some(p),
-            Err(e) => why = format!(" ({})", e),
-        }
+    match server_url() {
+        Some(server) => download_runtime_file(&server, target, Some(flavor), &file).map_err(|e| format!(" ({})", e)),
+        None => Err(String::new()),
     }
-    if minimal {
-        match build_lean_runtime(target, flavor, &cache.join(&file)) {
-            Ok(p) => return Some(p),
-            Err(e) => ui::warn(&format!("--minimal: {}; using the full runtime", e)),
-        }
-    } else {
-        eprintln!(
-            "{}",
-            ui::dim(&format!(
-                "no {} runtime for {} found{}: using the full one (`fogu build --compile --minimal` compiles a smaller one)",
-                flavor, target, why
-            ))
-        );
-    }
-    None
 }
 
 /// The Fogu sources: `$FOGU_SRC`, or the checkout this `fogu` was built in
@@ -623,8 +674,9 @@ fn download_runtime_file(server: &str, target: &str, flavor: Option<&str>, file:
         "linux-x64" | "windows-x64" => "fogu".to_string(),
         t => format!("fogu-{}", t),
     };
+    // (`database+network+rpc` is published as `…-database-network-rpc`: no `+` in a file name of a release)
     let stem = match flavor {
-        Some(f) => format!("{}-{}", stem, f),
+        Some(f) => format!("{}-{}", stem, f.replace('+', "-")),
         None => stem,
     };
     let remote = if target.starts_with("windows") { format!("{}.exe", stem) } else { stem };
@@ -684,6 +736,21 @@ fn download_runtime_file(_server: &str, target: &str, _flavor: Option<&str>, _fi
 #[cfg(test)]
 mod flavor_tests {
     use super::*;
+
+    #[test]
+    fn a_published_runtime_with_the_areas_used_is_the_fallback() {
+        // the flavor itself first, then the published ones that have its areas, smallest first
+        assert_eq!(flavor_candidates("core"), vec!["core", "network", "database+network+rpc"]);
+        assert_eq!(flavor_candidates("network"), vec!["network", "database+network+rpc"]);
+        assert_eq!(flavor_candidates("database+rpc"), vec!["database+rpc", "database+network+rpc"]);
+        assert_eq!(flavor_candidates("database+network+rpc"), vec!["database+network+rpc"]);
+        // an area no published runtime has: only the exact one (else the full runtime)
+        assert_eq!(flavor_candidates("network+ops"), vec!["network+ops"]);
+        // every published name is a flavor `flavor_of` can give
+        let set = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(flavor_of(&set(&["web"])), "network");
+        assert_eq!(flavor_of(&set(&["web", "sql"])), "database+network+rpc");
+    }
 
     #[test]
     fn module_areas_match_the_stdlib_registry() {

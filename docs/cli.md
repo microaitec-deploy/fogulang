@@ -277,6 +277,18 @@ version is downloaded (and cached in `$FOGU_HOME/runtimes`): every GitHub
 release has the runtimes of all platforms, built by `.github/workflows/release.yml`
 (`fogu-linux-arm64`, `fogu-linux-armv7`, `fogu.exe`, `fogu-macos-arm64`…).
 
+**Only what the program uses.** The `fogu:*` modules a program imports decide
+which areas of the standard library its executable needs (`network` for
+`fogu:http` and `fogu:web`, `database` for `fogu:sql`, …; the always-built
+modules — `fs`, `json`, `time`, `crypto`… — need none). The build takes the
+smallest runtime that has those areas: the one of exactly those areas when it is
+found (or compiled with `--minimal`, which runs `cargo` on the Fogu sources), else
+the smallest a release publishes that has them all — `core` (no area: about a
+third of the full runtime), `network`, `database-network-rpc` — else the full one.
+The build says which it used. A web service with `fogu:web`: 35 MB instead of
+63 MB on linux-x64. A program that loads code at run time (`fogu:vm`, a computed
+`import()`) gets the full runtime; `--full` asks for it.
+
 A runtime of your own build: `cargo build --release --target <triple>`, renamed
 to `fogu-<target>` (macOS needs a Mac or Apple's SDK).
 

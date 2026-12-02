@@ -17,6 +17,11 @@
 #     the "core" runtime of each platform (no optional standard library area:
 #     `--no-default-features`), which `fogu build --compile` downloads for a
 #     program that imports none of them — a third of the full executable;
+#   - the same for "network" (http, web, websocket, tls…) and
+#     "database+network+rpc" (those and sql, redis, kv…, grpc): a program gets the
+#     smallest of these that has every area it imports (src/toolkit/build.rs,
+#     PUBLISHED_FLAVORS — keep both lists equal), named fogu-network,
+#     fogu-database-network-rpc, fogu-linux-arm64-network.exe …;
 #   - fogu-src.tar.gz: the sources (one folder, fogu-<version>/);
 #   - fogu-vscode.vsix: the VS Code extension (editors/vscode);
 #   - SHA256SUMS.
@@ -166,16 +171,28 @@ jobs:
             fi
           fi
 
-      - name: Build the core runtime
+      - name: Build the smaller runtimes (core, network, database+network+rpc)
         if: matrix.name != 'wasm'
         shell: bash
         run: |
-          # its own target folder: other features, so other builds of the crates
-          if [ "${{ matrix.zig }}" = true ]; then
-            cargo zigbuild --release --locked -p fogu --no-default-features --features vendored-openssl --target ${{ matrix.target }}.2.17 --target-dir target-core
-          else
-            cargo build --release --locked -p fogu --no-default-features --target ${{ matrix.target }} --target-dir target-core
-          fi
+          # their own target folder (other features, other builds of the crates),
+          # shared by the three: the dependencies they have in common build once
+          for flavor in core network database+network+rpc; do
+            features=""
+            [ "$flavor" != core ] && features="${flavor//+/,}"
+            if [ "${{ matrix.zig }}" = true ]; then
+              cargo zigbuild --release --locked -p fogu --no-default-features --features "vendored-openssl${features:+,$features}" --target ${{ matrix.target }}.2.17 --target-dir target-lean
+            else
+              cargo build --release --locked -p fogu --no-default-features ${features:+--features "$features"} --target ${{ matrix.target }} --target-dir target-lean
+            fi
+            # fogu → fogu-<flavor>, fogu-linux-arm64 → fogu-linux-arm64-<flavor>, fogu.exe → fogu-<flavor>.exe
+            mkdir -p lean
+            out="${{ matrix.out_exe }}"
+            # (no `+` in a release's file names: database+network+rpc → database-network-rpc)
+            f="${flavor//+/-}"
+            case "$out" in *.exe) name="${out%.exe}-$f.exe" ;; *) name="$out-$f" ;; esac
+            cp "target-lean/${{ matrix.target }}/release/${{ matrix.exe }}" "lean/$name"
+          done
 
       - name: Collect
         shell: bash
@@ -184,12 +201,7 @@ jobs:
           d=target/${{ matrix.target }}/release
           cp "$d/${{ matrix.exe }}" "out/${{ matrix.out_exe }}"
           if [ -n "${{ matrix.lib }}" ]; then cp "$d/${{ matrix.lib }}" "out/${{ matrix.out_lib }}"; fi
-          if [ "${{ matrix.name }}" != wasm ]; then
-            # fogu → fogu-core, fogu-linux-arm64 → fogu-linux-arm64-core, fogu.exe → fogu-core.exe
-            out="${{ matrix.out_exe }}"
-            case "$out" in *.exe) core="${out%.exe}-core.exe" ;; *) core="$out-core" ;; esac
-            cp "target-core/${{ matrix.target }}/release/${{ matrix.exe }}" "out/$core"
-          fi
+          if [ "${{ matrix.name }}" != wasm ]; then cp lean/* out/; fi
           ls -l out
           if [ "${{ matrix.zig }}" = true ]; then
             # the newest glibc symbol must be 2.17 or older

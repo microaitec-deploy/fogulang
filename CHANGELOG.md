@@ -6,6 +6,22 @@ be incompatible changes (spec §75).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fogu build --compile` now gets the smaller runtimes it asks for.** It always chose a runtime with only the
+  standard library areas the program imports (`core`, `network`, …), but the site never served those files (its
+  list of downloads only knew the full executables): the download failed and every program got the full runtime.
+  The site (now a Fogu program, `../server`) serves them, and releases publish two more per platform —
+  `network` (`fogu:http`, `fogu:web`, `fogu:websocket`, `fogu:tls`…) and `database-network-rpc` (and `fogu:sql`,
+  `fogu:redis`, `fogu:kv`, `fogu:grpc`…). A program gets the smallest that has every area it uses: a web service
+  is 35 MB instead of 63 MB on linux-x64. The build says which runtime it used.
+
+### Added
+
+- **The VS Code extension knows the types of the `Fogu` object and of every `fogu:*` module**: completion, hover and
+  parameter hints after `app.` (`const app = web.app()`), `db.` (`const [db, err] = sql.open(u)`), `ctx.req.`,
+  `Fogu.signal.`, `web.app().get(…).` (`editors/vscode/CHANGELOG.md`).
+
 ## [0.8.8] - 2026-12-02
 
 ### Added
