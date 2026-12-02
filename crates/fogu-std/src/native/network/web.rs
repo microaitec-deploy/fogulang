@@ -1290,6 +1290,9 @@ fn apply_set(resp: Value, set: &Value) -> Value {
             Some(&mut p.headers)
         } else if let Some(r) = any.downcast_mut::<crate::native::stream::ResponseStreamValue>() {
             Some(&mut r.headers)
+        } else if let Some(r) = any.downcast_mut::<crate::native::http::BytesResponse>() {
+            // (`web.bytes(…)`: rebuilt as a text response below, its body was lost)
+            Some(&mut r.headers)
         } else {
             any.downcast_mut::<WsAccept>().map(|w| &mut w.headers)
         };

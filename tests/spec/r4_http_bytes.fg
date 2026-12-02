@@ -19,3 +19,11 @@ app.listen(18492, { quiet: true })?
 const c = http.get("http://127.0.0.1:18492/raw")?
 const d = http.get("http://127.0.0.1:18492/img")?
 print(c.headers["content-type"], c.bytes() == png, d.headers["content-type"], d.bytes() == png)
+
+// headers set on the context (by a middleware, or the handler) go with a binary answer
+const app2 = web.app()
+app2.use((ctx) => { ctx.set.headers["x-served-by"] = "fogu" })
+app2.get("/img", (ctx) => web.bytes(png, { type: "image/png" }))
+app2.listen(18493, { quiet: true })?
+const e = http.get("http://127.0.0.1:18493/img")?
+print(e.headers["x-served-by"], e.headers["content-type"], e.bytes() == png, len(e.bytes()))

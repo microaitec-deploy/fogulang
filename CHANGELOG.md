@@ -53,6 +53,10 @@ be incompatible changes (spec §75).
 
 ### Fixed
 
+- **`web.bytes(…)` answered with an empty body when the context's headers were set.** With `ctx.set.headers[…] = …`
+  in a middleware or in the handler, a binary answer was rebuilt as a text one and its bytes were lost
+  (`content-length: 0`); a buffer returned as it is, and `app.handler()`, were not affected. Found by the new site,
+  whose pages are sent gzip-compressed behind a middleware that sets the security headers.
 - **Windows installer (`install.ps1`) held back by antivirus.** The script downloaded the executable into the
   temporary folder under a random name and ran it from there, and compiled a small helper to announce the PATH
   change — what droppers do. It now downloads into the install folder under a name that is not a program's,
