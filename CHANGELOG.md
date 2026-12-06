@@ -4,9 +4,93 @@ All notable changes to Fogu. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); before 1.0 there may
 be incompatible changes (spec §75).
 
-## [Unreleased]
+## [0.8.9] - 2026-12-06
+
+### Changed (incompatible)
+
+- **`const` is absolute: the value it holds cannot be changed.** Until now `const` protected the name; `cfg.port = 1`
+  and `xs.push(1)` ran (`fogu check` warned, W0007). Now a list, a map, a sized list or a struct instance taken by a
+  `const` — or by `const [a, b] = …` — is frozen, with everything reachable from it: a write is the runtime error
+  `cannot change a value held by a const`, through that name, through another name of the same value, or in a
+  function that receives it; on the three engines (a compiled loop that would write to one is left to the
+  interpreter, which reports it). Reads are unchanged, and a program without such writes pays nothing: freezing is
+  a shared borrow of the container that is never returned, so the test is the one every write already made
+  (`docs/architecture/const-freeze.md`). Declare with `let` what the program changes, or change a copy
+  (`xs.slice(0)`, `m.clone()`). Cost: none for scalars and small values; binding a large value is one walk over it
+  (`const back = json.parse(…)` of 50,000 rows: about 11% more CPU on `bench/records.fg`). Not frozen: native
+  objects, buffers, functions (there `const` protects the name);
+  loop variables and parameters are not `const` declarations. **To convert a project:** `fogu check` lists the
+  writes it can see (W0007); the rest appear when the code runs. The repository's own tests, examples, benchmarks
+  and embedded Fogu code were converted; a published library that changes a `const` must be republished.
+- **`int("x")` and `float("x")` of a text that is not a number return an error value** instead of stopping the
+  program: `const [n, err] = int(text)`, or `int(text)?`. Numbers, bools and numeric texts convert as before.
+- **`sql.open` opens up to 10 connections for a PostgreSQL or MySQL server** (it was 1, so concurrent statements
+  queued: ten statements of 200 ms took 2.1 s, now 0.2 s). SQLite stays at 1; `pool: 1` keeps the old behaviour.
+  What made one connection the safe default is handled: a `BEGIN` / `START TRANSACTION` given to `run`, `exec`,
+  `query` or `one` opens the task's transaction like `db.begin()` (the task keeps one connection until its
+  `COMMIT` / `ROLLBACK`), and a session `SET` / `RESET` (MySQL's `USE`) outside a transaction runs on every
+  connection of the pool and on those opened later. `fogu:orm`'s `create_client` follows.
+- **PostgreSQL `json` and `jsonb` columns come back as Fogu values** (maps, lists), not as their text.
+
+### Added
+
+- **PostgreSQL types in `fogu:sql`** (`docs/architecture/postgres.md`): PostgreSQL now uses sqlx's own driver.
+  Parameters are sent as the type the server expects for each `$n`, so a str goes into a `uuid`, `date`,
+  `timestamptz`, `numeric`, `inet` or enum column and a list into a `text[]` without a cast in the SQL. Results
+  are read by type: arrays as lists (any dimensions), `uuid` and `inet` as str, dates and times as ISO 8601 text,
+  `interval` as an ISO 8601 duration, `numeric` as exact text, `money` as an int. Test `tests/db/postgres.fg`
+  (`sh tests/db/run.sh` starts PostgreSQL in Docker).
+- **HTTP/2** (`docs/architecture/http2.md`): an HTTPS server (`http.serve`, `app.listen` with `tls`) offers `h2`
+  then `http/1.1` by ALPN and serves HTTP/2 connections with the same routes and limits; `fogu:http`'s client uses
+  HTTP/2 with servers that offer it. `req.version` / `ctx.req.version` and `res.version` say which
+  (`"HTTP/2"`, `"HTTP/1.1"`); over HTTP/2 `headers.host` is the request's authority. Plain HTTP stays HTTP/1.1.
+  Test `http2_tls`.
+- **`bench/sql/`**: the same PostgreSQL work in Fogu and in Python with psycopg 3 (point `SELECT`s, `INSERT`s with
+  and without a transaction, 50,000 rows, concurrent statements).
+- **Pointers, addresses and C structs in `fogu:ffi`** — the whole of FNI, Fogu Native Interoperability
+  (`docs/architecture/fni.md`, `FOGU_VISION.md`). The type `*T` (`*i32`, `**u8`, `*void`) in the signatures of
+  `lib.func` and `ffi.callback`: a `*T` result or callback argument is a `Pointer` (`nil` for NULL).
+  `ffi.new(type, count)` / `ffi.free(p)`: typed, zeroed memory, every access checked against its size, an error
+  after it is freed. `ffi.ptr(value, type)`: a pointer to a Buffer (checked, and it keeps the buffer alive) or to an
+  address C gave (not checked). `ffi.addr(value)`: an address as an int. A `Pointer` has `address type null size`,
+  `read write add cast string bytes equals`. `ffi.struct([[name, type], …])`: the layout C gives a struct (nested
+  structs, `[type, n]` arrays, pointers), with `new read write get set ptr offset`. `ffi.read` / `ffi.write` /
+  `ffi.string` / `ffi.bytes` are now bounds-checked on Buffers and on memory from `ffi.new`. The language itself
+  still has no pointer type: raw memory exists only behind this module.
+- **`fs.sync(path)`, `{ sync: true }` on `fs.writeText` / `writeBytes` / `append`, and `WriteStream.sync()`**: the
+  data is on the disk (`fsync`) when the call returns — a file, or a folder (so a rename or a new file survives a
+  power cut).
+- **`jwt.sign` takes `typ`** (`{ typ: "at+jwt" }`, or `header: { typ }`; default `JWT`).
+- **`sql.open` takes `connectTimeout`** (default 10 s).
+- **A server can be closed**: `http.serve` and `app.listen` return a `Server` (`port`, `address`, `closed`);
+  `server.close()` stops new connections, answers the requests in progress, ends idle keep-alive connections,
+  frees the port, and the program ends when nothing else keeps it running. `app.close()` closes every server of the app. (Before, they returned `nil` and
+  a server ran until the process ended.)
 
 ### Fixed
+
+- `fogu:sql` no longer pings the server before each statement (sqlx's `test_before_acquire`, one round trip
+  each): 5000 point `SELECT`s on PostgreSQL 12.2 s → 4.0 s (psycopg 3: 3.9 s; `docs/architecture/postgres.md`).
+
+- **File I/O no longer stops the other tasks.** `fs.readText readLines readBytes writeText writeBytes append copy
+  removeAll list glob sync` run on the blocking pool while the caller waits cooperatively: `fg` tasks, timers and
+  servers go on during a slow read or an `fsync`. With no other task the call runs inline, as before.
+- **RSA no longer stops the other tasks**: signing with a private key (`jwt.sign` with RS/PS/ES/EdDSA keys,
+  `crypto.sign`) and `crypto.generateKeyPair("rsa")` run off the interpreter thread.
+- **`jwt.verify` refuses a token with a `crit` header** (RFC 7515 §4.1.11: an extension the verifier does not
+  understand must be rejected); `jwt.sign` refuses to write one.
+- **`sql.open` refuses an option it does not know** (a misspelt `pool` was ignored), and **a database server that
+  cannot be reached fails at once** with `cannot reach the database server at host:port` instead of after about 30 s.
+- **A request header sent twice keeps both values** (joined with `, `, `Cookie` with `; `, RFC 9110 §5.3) instead of
+  the last one replacing the others, on both HTTP servers. **`web.queryAll(ctx)`** gives every value of every query
+  parameter (`ctx.query` keeps the last), so a protocol can refuse a parameter sent twice.
+- **`req.form()` reads only a form**: an error value for a body that is not `application/x-www-form-urlencoded` or
+  `multipart/form-data`, for an invalid percent-encoding (`%zz`, `%4`) and for bytes that are not UTF-8 once decoded.
+- **`typeof(obj.missing)` on a native object is `"nil"`**, not `"fn"`: a name that is neither a field nor one of the
+  methods the object lists reads as `nil` (calls are unchanged).
+- **`fogu:web` answers 405 with `Allow`** when the path has routes for other methods (it was 404).
+- **A response header that cannot be sent** (a line break in a value given to `web.redirect`, `ctx.set.headers`…)
+  **is a 500 with a line on stderr**, not a 200 with an empty body.
 
 - **`fogu build --compile` now gets the smaller runtimes it asks for.** It always chose a runtime with only the
   standard library areas the program imports (`core`, `network`, …), but the site never served those files (its

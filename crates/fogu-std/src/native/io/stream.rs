@@ -461,6 +461,18 @@ fn pipe(src: &mut ReadState, sink: &Sink) -> std::io::Result<u64> {
     Ok(total)
 }
 
+/// Flushes the stream's buffer and waits for the disk.
+fn sync_stream(file: &Mutex<Option<BufWriter<File>>>) -> std::io::Result<()> {
+    let mut f = file.lock().unwrap_or_else(|e| e.into_inner());
+    match f.as_mut() {
+        Some(w) => {
+            w.flush()?;
+            w.get_ref().sync_all()
+        }
+        None => Err(std::io::Error::other("the stream is closed")),
+    }
+}
+
 /// A writable file (`fs.createWriteStream`).
 pub struct WriteStreamValue {
     file: Arc<Mutex<Option<BufWriter<File>>>>,
@@ -539,12 +551,30 @@ impl FoguObject for WriteStreamValue {
                 }
                 Ok(Value::Nil)
             }
-            other => Err(format!("method '{}' does not exist on WriteStream (write writeLine flush close end)", other)),
+            // sync(): flush, then wait until the disk has the data (fsync). Reached here only
+            // when no other task could run meanwhile (see `start_async`).
+            "sync" => {
+                crate::native::util::max_args(args, 0, "sync")?;
+                sync_stream(&self.file).map(|()| Value::Nil).map_err(|e| io_err!("WriteStream.sync: {}: {}", self.path, e))
+            }
+            other => Err(format!("method '{}' does not exist on WriteStream (write writeLine flush sync close end)", other)),
         }
     }
 
+    fn start_async(&mut self, method: &str, args: &[Value]) -> Option<Result<Poller, String>> {
+        // waiting for the disk must not stop the other fg tasks
+        if method != "sync" || !args.is_empty() || !rt::concurrent() {
+            return None;
+        }
+        let (file, path) = (Arc::clone(&self.file), self.path.clone());
+        Some(Ok(crate::native::util::thread_poller(
+            move || sync_stream(&file).map_err(|e| io_err!("WriteStream.sync: {}: {}", path, e)),
+            |()| Ok(Value::Nil),
+        )))
+    }
+
     fn methods(&self) -> Vec<&'static str> {
-        vec!["write", "writeLine", "flush", "close", "end"]
+        vec!["write", "writeLine", "flush", "sync", "close", "end"]
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

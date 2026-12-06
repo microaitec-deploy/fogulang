@@ -78,6 +78,9 @@ pub struct Facts {
     /// a parameter that holds a sized list (or its snapshot): what compiled
     /// code may store into it without a check (`TypedArray::store_class`)
     pub packed: Vec<Option<u8>>,
+    /// The parameters (list and map slots of a loop) a `const` holds: a write
+    /// to one is not lowered, so the interpreter runs it and reports it.
+    pub frozen: Vec<bool>,
     /// what the names the unit calls are bound to, when the binding cannot
     /// change: `"int"`, `"math.sqrt"` (a member of a module) …
     pub natives: Vec<(String, Known)>,
@@ -676,6 +679,7 @@ fn convert_in<'r>(g: &Group, idx: usize, facts: &Facts, callee: &std::cell::RefC
             };
             // a parameter that holds a sized list: what may be stored into it unchecked
             let sized = |v: ValueId| -> Option<u8> { u.params.iter().position(|p| *p == v).and_then(|i| facts.packed.get(i).copied().flatten()) };
+            let held = |v: ValueId| -> bool { u.params.iter().position(|p| *p == v).is_some_and(|i| facts.frozen.get(i).copied().unwrap_or(false)) };
             // an operand as a text: itself, or the text of the number it is
             let as_text = |d: &mut Draft, v: ValueId| -> Result<ValueId, Unsupported> {
                 let n = resolve(v, line)?;
@@ -770,6 +774,9 @@ fn convert_in<'r>(g: &Group, idx: usize, facts: &Facts, callee: &std::cell::RefC
                         let (t, k, v) = (w[0], w[1], w[2]);
                         if l(t) != L::Map || !u.params.contains(&t) || l(k) != L::Str {
                             return Err(no("an element assigned to something that is not a map slot under a text key", line));
+                        }
+                        if held(t) {
+                            return Err(no("a write to a value held by a const", line));
                         }
                         let kind = match l(v) {
                             L::Int => Num::MapSetI,
@@ -1068,6 +1075,9 @@ fn convert_in<'r>(g: &Group, idx: usize, facts: &Facts, callee: &std::cell::RefC
                             }
                             // (`xs.push(a, b, c)`: each value in order)
                             (L::List, "push", vs) if slot && !vs.is_empty() => {
+                              if held(recv) {
+                                  return Err(no("a write to a value held by a const", line));
+                              }
                               for v in vs.iter() {
                                 use fogu_core::runtime::array::{STORE_BOOL, STORE_FLOAT, STORE_INT};
                                 let kind = match (sized(recv), l(*v)) {

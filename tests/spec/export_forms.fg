@@ -17,7 +17,7 @@ print(p.sum(), describe(p), describe2(origin))
 print(typeof(lib), lib.greeting, lib.default(p) == describe(p))
 
 // a default struct
-const c = new Counter()
+let c = new Counter()
 c.inc()
 print(c.inc(), VERSION)
 print(tens)

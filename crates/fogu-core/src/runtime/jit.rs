@@ -1243,6 +1243,9 @@ struct LoopKey {
     /// The list slots that hold a sized list, with what compiled code may
     /// store into each (`TypedArray::store_class`).
     packed: Vec<(String, u8)>,
+    /// The list and map slots a `const` holds (`value::freeze`): a loop that
+    /// writes to one is not compiled, the interpreter reports the write.
+    frozen: Vec<String>,
     /// Speculated element type of the list a `for x in list` loop walks.
     elem: Option<Ty>,
     /// That list is a sized one (`LoopKind::ForArray`): its elements are read
@@ -1361,6 +1364,8 @@ pub struct AltLoop<'a> {
     /// the list slots that hold a sized list, with what compiled code may
     /// store into each without a check (`TypedArray::store_class`)
     pub packed: &'a [(String, u8)],
+    /// the list and map slots that cannot be written to (a `const` holds them)
+    pub frozen: &'a [String],
     /// the snapshot a `for x in list` walks is a sized list's
     pub elem_packed: bool,
     /// a run with a deadline: the code checks the limit at every turn of a loop
@@ -2125,11 +2130,15 @@ impl Jit {
         let mut init: Vec<u64> = Vec::new();
         let mut spec: Vec<(String, Ty)> = Vec::new();
         let mut packed: Vec<(String, u8)> = Vec::new();
+        let mut frozen: Vec<String> = Vec::new();
         for n in names.iter() {
             if let Some(b) = env.borrow().lookup(n) {
                 // a list or map: its pointer (the environment keeps it alive); the
                 // type of its first element/value is what the loop speculates
                 if let Value::List(l) = &b.value {
+                    if super::value::is_frozen(l) {
+                        frozen.push(n.clone());
+                    }
                     slots.push((n.clone(), Ty::List, false));
                     init.push(Rc::as_ptr(l) as u64);
                     if let Some(t) = l.borrow().first().and_then(Ty::of_value) {
@@ -2141,6 +2150,7 @@ impl Jit {
                 // the element type is the one of its kind, not a guess
                 if let Value::Array(a) = &b.value {
                     use super::array::Elem;
+                    let held = super::value::is_frozen(a);
                     let arr = a.borrow();
                     let t = match arr.kind() {
                         Elem::Char => None,
@@ -2151,6 +2161,9 @@ impl Jit {
                     };
                     // a list of chars has no numeric elements: not a slot
                     if let Some(t) = t {
+                        if held {
+                            frozen.push(n.clone());
+                        }
                         slots.push((n.clone(), Ty::List, false));
                         init.push(Rc::as_ptr(a) as u64 | PACKED_TAG as u64);
                         spec.push((n.clone(), t));
@@ -2159,6 +2172,9 @@ impl Jit {
                     continue;
                 }
                 if let Value::Map(m) = &b.value {
+                    if super::value::is_frozen(m) {
+                        frozen.push(n.clone());
+                    }
                     slots.push((n.clone(), Ty::Map, false));
                     init.push(Rc::as_ptr(m) as u64);
                     if let Some(t) = m.borrow().values().next().and_then(Ty::of_value) {
@@ -2227,6 +2243,7 @@ impl Jit {
             slots: slots.clone(),
             spec,
             packed,
+            frozen,
             elem,
             elem_packed: matches!(kind, LoopKind::ForArray { .. }),
             checked: deadline.is_some(),
@@ -2260,6 +2277,7 @@ impl Jit {
                         spec: &spec,
                         elem: key.elem.as_ref().map(code).unwrap_or(0),
                         packed: &key.packed,
+                        frozen: &key.frozen,
                         elem_packed: key.elem_packed,
                         checked: key.checked,
                         limit_addr: inner.limit_addr,

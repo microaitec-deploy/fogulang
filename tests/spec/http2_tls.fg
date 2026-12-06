@@ -1,0 +1,46 @@
+// HTTP/2: an HTTPS server offers h2 by ALPN (then http/1.1); fogu:http uses it
+import tls from "fogu:tls"
+import web from "fogu:web"
+import http from "fogu:http"
+
+const pair = tls.selfSigned(["localhost", "127.0.0.1"])?
+const app = web.app()
+app.get("/v", (ctx) => `${ctx.req.version} ${ctx.headers.host}`)
+app.post("/echo", (ctx) => web.json({ got: ctx.req.json()?, size: len(ctx.body) }))
+app.get("/big", (ctx) => "x".repeat(1000000))
+app.get("/h", (ctx) => {
+    ctx.set.headers["x-fogu"] = "yes"
+    return web.json({ cookie: ctx.headers.cookie }, { status: 201 })
+})
+const srv = app.listen("127.0.0.1:18437", { tls: pair, quiet: true })?
+const base = "https://127.0.0.1:18437"
+
+// the server offers h2 first; a client that asks only for http/1.1 gets it
+const c = tls.connect("127.0.0.1:18437", { ca: pair.cert, alpn: ["h2", "http/1.1"] })?
+print("alpn", c.alpn)
+c.close()
+const c1 = tls.connect("127.0.0.1:18437", { ca: pair.cert, alpn: ["http/1.1"] })?
+print("alpn", c1.alpn)
+c1.close()
+
+const r = http.get(`${base}/v`, { ca: pair.cert })?
+print(r.status, r.version, r.body)
+const e = http.post(`${base}/echo`, { a: [1, 2], b: "ç" }, { ca: pair.cert })?
+print(e.status, e.version, e.body)
+const b = http.get(`${base}/big`, { ca: pair.cert })?
+print(b.version, len(b.body))
+const h = http.get(`${base}/h`, { ca: pair.cert, headers: { cookie: "a=1" } })?
+print(h.status, h.headers["x-fogu"], h.body)
+const nf = http.get(`${base}/nope`, { ca: pair.cert })?
+print(nf.status, nf.version)
+
+// requests at once
+const ch = chan(8)
+for i in 0..8 {
+    fg () => { ch <- http.get(`${base}/v`, { ca: pair.cert })?.status }()
+}
+let ok = 0
+for i in 0..8 { if <-ch == 200 { ok = ok + 1 } }
+print("parallel", ok)
+srv.close()
+print("closed", srv.closed)

@@ -75,7 +75,7 @@ print(load("{\"name\": \"fogu\"}"), load("nope") != nil)
                     ("len(x)", "int", "Length of a <code>str</code> (characters), <code>list</code>, <code>map</code>, <code>buffer</code> (bytes) or <code>chan</code> (queued items)."),
                     ("typeof(x)", "str", "<code>int float str bool nil list map buffer fn duration chan error struct …</code>"),
                     ("str(x)", "str", "Text form of any value (the same text <code>print</code> shows)."),
-                    ("int(x)", "int", "From a float (truncates), a numeric str or a bool. Invalid text stops the program."),
+                    ("int(x)", "int · error", "From a float (truncates), a numeric str or a bool. A text that is not a number gives an error value: <code>const [n, err] = int(text)</code>, or <code>int(text)?</code>."),
                     ("float(x)", "float", "From an int or a numeric str."),
                     ("bytes(x, encoding = \"utf8\")", "buffer", "A new <a class=\"underline\" href=\"#values\">buffer</a>: from a str (encodings <code>utf8 hex base64 base64url latin1</code>), an int <code>n</code> (n zero bytes), a list of byte ints, or a buffer (a copy)."),
                     ("clock()", "float", "Seconds since the UNIX epoch, with fractions — use differences to measure time."),
@@ -144,7 +144,7 @@ print(`template: ${1 + 1} items`)
                     ("l.clear() · l.len()", "nil · int", ""),
                 ],
                 "example": r'''
-const nums = [5, 3, 8, 1]
+let nums = [5, 3, 8, 1]
 nums.push(10)
 print(nums, nums.sort(), nums.sort((a, b) => b - a))
 print(nums.map((n) => n * 2), nums.filter((n) => n > 4), nums.find((n) => n > 6))
@@ -166,7 +166,7 @@ print(nums.slice(1, 3), nums.first(), nums.last(), nums.join(" | "))
                     ("m.len() · m.clear()", "int · nil", ""),
                 ],
                 "example": r'''
-const user = { name: "Ana", age: 30 }
+let user = { name: "Ana", age: 30 }
 user.city = "Lisboa"
 print(user.keys(), user.has("age"), user.get("email", "none"))
 print(user.merge({ age: 31, admin: true }))
@@ -266,7 +266,7 @@ print()
             {
                 "text": "Signals and the program's events (<code>emit</code> stands in for a real Ctrl+C here):",
                 "example": r'''
-const seen = []
+let seen = []
 Fogu.signal.on("job.done", fn(d) { seen.push(d.id) })
 Fogu.signal.emit("job.done", { id: 7 })
 fg fn() {
@@ -505,7 +505,8 @@ print(info.env("FOGU_DOES_NOT_EXIST"), system.time() > 0)
                 "api": [
                     ("fs.readText(path)", "str · error", "Whole file as UTF-8 text."),
                     ("fs.readLines(path)", "list · error", "Lines without line endings."),
-                    ("fs.writeText(path, text)", "nil · error", "Creates or replaces."),
+                    ("fs.writeText(path, text, { sync }?)", "nil · error", "Creates or replaces. <code>sync: true</code> (also on <code>writeBytes</code> and <code>append</code>): the data is on the disk (<code>fsync</code>) when the call returns. File calls never stop the other tasks: the caller waits, <code>fg</code> tasks and servers go on."),
+                    ("fs.sync(path)", "nil · error", "<code>fsync</code> of a file, or of a folder (after a rename or a new file, so the entry survives a power cut)."),
                     ("fs.readBytes(path) · fs.writeBytes(path, data)", "buffer · nil · error", "Binary files (an <code>.ico</code>, an image…): the whole file as a <code>buffer</code>; <code>writeBytes</code> takes a buffer, a str or a list of byte ints and creates or replaces."),
                     ("fs.append(path, text)", "nil · error", "Adds to the end (creates the file)."),
                     ("fs.exists(path) · fs.isFile(path) · fs.isDir(path)", "bool", ""),
@@ -522,7 +523,7 @@ print(info.env("FOGU_DOES_NOT_EXIST"), system.time() > 0)
                     ("for chunk in r", "", "Every chunk (or line) until the end. An error ends the loop and stays in <code>r.error</code>."),
                     ("r.pipe(w)", "int · error", "Copies the rest into a <code>WriteStream</code> or a <code>web.stream()</code> response, off the interpreter thread (the bytes never become values); returns the bytes copied."),
                     ("r.close() · r.bytesRead · r.open · r.path", "", ""),
-                    ("fs.createWriteStream(path, { append })", "WriteStream · error", "<code>w.write(data) · w.writeLine(data)</code> → bytes · error (buffered, 64 KiB), <code>w.flush()</code>, <code>w.close()</code> / <code>w.end(data?)</code>, <code>w.bytesWritten</code>."),
+                    ("fs.createWriteStream(path, { append })", "WriteStream · error", "<code>w.write(data) · w.writeLine(data)</code> → bytes · error (buffered, 64 KiB), <code>w.flush()</code>, <code>w.sync()</code> (flush, then <code>fsync</code>), <code>w.close()</code> / <code>w.end(data?)</code>, <code>w.bytesWritten</code>."),
                     ("fs.remote(ssh | \"user@host\", { sudo })", "RemoteFs", "The same functions on a server through <a href=\"#mod-ssh\">fogu:ssh</a> (plus <code>upload(local, remote)</code> and <code>download(remote, local)</code>); every call is an SSH command."),
                 ],
                 "example": r'''

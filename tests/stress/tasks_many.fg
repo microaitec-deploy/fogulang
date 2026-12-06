@@ -1,6 +1,6 @@
 // 20 000 tasks alive at once, each waiting on its own channel, then all released.
 const n = 20000
-const gates = []
+let gates = []
 const done = chan(n)
 for i in 0..n {
     const gate = chan(1)

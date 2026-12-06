@@ -2156,7 +2156,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "fogu"
-version = "0.8.8"
+version = "0.8.9"
 dependencies = [
  "base64 0.22.1",
  "dotenvy",
@@ -2176,7 +2176,7 @@ dependencies = [
 
 [[package]]
 name = "fogu-core"
-version = "0.8.8"
+version = "0.8.9"
 dependencies = [
  "ahash",
  "base64 0.22.1",
@@ -2195,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "fogu-ffi"
-version = "0.8.8"
+version = "0.8.9"
 dependencies = [
  "fogu",
 ]
@@ -2214,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "fogu-pkg"
-version = "0.8.8"
+version = "0.8.9"
 dependencies = [
  "flate2",
  "reqwest",
@@ -2225,7 +2225,7 @@ dependencies = [
 
 [[package]]
 name = "fogu-std"
-version = "0.8.8"
+version = "0.8.9"
 dependencies = [
  "ab_glyph",
  "aes-gcm",
@@ -2877,6 +2877,21 @@ dependencies = [
  "smallvec",
  "tokio",
  "want",
+]
+
+[[package]]
+name = "hyper-rustls"
+version = "0.27.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dfa8e654703247911e29c23fbeaa261834bd9bb74efba2f9acddc37bfb127f53"
+dependencies = [
+ "http",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+ "tower-service",
 ]
 
 [[package]]
@@ -4976,10 +4991,12 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-util",
+ "h2",
  "http",
  "http-body",
  "http-body-util",
  "hyper",
+ "hyper-rustls",
  "hyper-tls",
  "hyper-util",
  "js-sys",

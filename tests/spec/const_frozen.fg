@@ -1,0 +1,100 @@
+// A const holds its value for good: neither the name nor what it holds can
+// change, through any name (docs/architecture/const-freeze.md).
+import vm from "fogu:vm"
+
+struct Point {
+    x = 0
+    y = 0
+    new(x, y) {
+        this.x = x
+        this.y = y
+    }
+    fn move(dx) { this.x += dx }
+    fn sum() { return this.x + this.y }
+}
+
+// each program is one write to a value a const holds
+fn fails(code) {
+    const r = vm.runInNewContext(code)
+    print(typeof(r) == "error" ? str(r).split("runtime error: ")[1] : "NOT REFUSED: " + code)
+}
+
+// lists
+fails("const xs = [1, 2]\nxs.push(3)")
+fails("const xs = [1, 2]\nxs[0] = 9")
+fails("const xs = [1, 2]\nxs.pop()")
+fails("const xs = [1, 2]\nxs.shift()")
+fails("const xs = [1, 2]\nxs.unshift(0)")
+fails("const xs = [1, 2]\nxs.insert(0, 5)")
+fails("const xs = [1, 2]\nxs.remove(0)")
+fails("const xs = [1, 2]\nxs.clear()")
+// maps
+fails("const m = {a: 1}\nm.a = 2")
+fails("const m = {a: 1}\nm[\"b\"] = 2")
+fails("const m = {a: 1}\nm.set(\"b\", 2)")
+fails("const m = {a: 1}\nm.remove(\"a\")")
+fails("const m = {a: 1}\nm.clear()")
+fails("const m = {a: 1}\nm.a += 1")
+// sized lists
+fails("const b: list<u8> = [1, 2]\nb.push(3)")
+fails("const b: list<u8> = [1, 2]\nb[0] = 3")
+// in depth
+fails("const cfg = {db: {hosts: [\"a\"]}}\ncfg.db.hosts.push(\"b\")")
+fails("const cfg = {db: {port: 1}}\ncfg.db.port = 2")
+// through another name, before or after the const
+fails("let a = [1]\nconst b = a\na.push(2)")
+fails("const a = [1]\nlet b = a\nb.push(2)")
+// through a function that receives it
+fails("fn add(xs) { xs.push(1) }\nconst a = []\nadd(a)")
+// const [a, b] = …
+fails("fn f() { return [1], nil }\nconst [v, err] = f()\nv.push(2)")
+fails("const [p, q] = [[1], [2]]\nq.push(3)")
+// what a tuple holds
+fails("fn f() { return [1], {k: 1} }\nconst t = f()\nconst [a, b] = t\nb.k = 2")
+
+// struct instances
+const p = new Point(1, 2)
+print(p.sum(), p.x)
+fails("struct P {\n x = 0\n}\nconst p = new P()\np.x = 2")
+fails("struct P {\n x = 0\n fn inc() { this.x += 1 }\n}\nconst p = new P()\np.inc()")
+
+// reading costs nothing and works as before
+const xs = [3, 1, 2]
+const m = {a: 1, b: [1, 2]}
+print(xs.len(), xs[0], xs.map((x) => x * 2), xs.contains(1), m.a, m.b[1], m.keys())
+let total = 0
+for x in xs { total += x }
+print(total)
+
+// a copy is a new value: it can change, the const cannot
+let ys = xs.slice(0)
+ys.push(4)
+let m2 = m.clone()
+m2.c = 3
+print(xs, ys, m.keys(), m2.keys())
+let zs = xs.map((x) => x)
+zs.push(9)
+zs[0] = 0
+print(zs, xs)
+
+// let: unchanged
+let free = [1]
+free.push(2)
+let q = new Point(0, 0)
+q.move(5)
+print(free, q.x)
+
+// scalars, texts, functions and native objects under a const: as before
+const n = 10
+const s = "text"
+const f = (a) => a + n
+const buf = bytes(2)
+buf[0] = 7
+print(n, s, f(1), buf[0])
+
+// a loop variable and a parameter are not const declarations
+let rows = [{v: 1}, {v: 2}]
+for r in rows { r.v += 10 }
+fn bump(row) { row.v += 100 }
+bump(rows[0])
+print(rows)

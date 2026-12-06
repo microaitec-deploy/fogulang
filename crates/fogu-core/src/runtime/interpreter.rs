@@ -692,6 +692,9 @@ impl Interpreter {
                 if let Some(t) = ty {
                     self.check_var(name, &value, t, &env)?;
                 }
+                if !*mutable {
+                    super::value::freeze(&value);
+                }
                 self.declare(&env, name, value.clone(), *mutable)?;
                 add_export(exports, name, value)
             }
@@ -877,6 +880,9 @@ impl Interpreter {
                 continue;
             }
             let x = items.get(i).cloned().unwrap_or(Value::Nil);
+            if !*mutable {
+                super::value::freeze(&x);
+            }
             self.declare(&env, n, x, *mutable)?;
         }
         Ok(Flow::Normal)
@@ -898,6 +904,9 @@ impl Interpreter {
             if mark != 0 {
                 Environment::note_scoped(&env, &value, mark == 2);
             }
+        }
+        if !*mutable {
+            super::value::freeze(&value);
         }
         self.declare(&env, name, value, *mutable)?;
         Ok(Flow::Normal)
@@ -1769,12 +1778,12 @@ impl Interpreter {
             Value::Nil => Err(OPT_NIL.into()),
             v => {
                 self.check_private(&v, field, &env)?;
-                self.eval_access(v, field)
+                self.eval_member(v, field)
             }
         },
         t => {
             self.check_private(&t, field, &env)?;
-            self.eval_access(t, field)
+            self.eval_member(t, field)
         }
     }
     }
@@ -1884,7 +1893,7 @@ impl Interpreter {
     fn eval_access_expr(&self, target: &Expr, field: &str, env: Rc<RefCell<Environment>>) -> Result<Value, String> {
         let t = self.eval(target, env.clone())?;
         self.check_private(&t, field, &env)?;
-        self.eval_access(t, field)
+        self.eval_member(t, field)
     }
 
     #[inline(never)]
@@ -2291,11 +2300,11 @@ impl Interpreter {
     fn assign_field(&self, target: &Value, field: &str, v: Value) -> Result<(), String> {
         match target {
             Value::Map(m) => {
-                m.borrow_mut().insert(field.into(), v);
+                super::value::wr(m)?.insert(field.into(), v);
                 Ok(())
             }
             Value::Struct(s) => {
-                let mut b = s.borrow_mut();
+                let mut b = super::value::wr(s)?;
                 match b.field_mut(field) {
                     Some(slot) => {
                         *slot = v;
@@ -3031,6 +3040,26 @@ impl Interpreter {
         Ok(inst)
     }
 
+    /// `target.field` read as a value (not called): on a native object, a name
+    /// that is neither a field nor one of the methods it lists is `nil` — not a
+    /// method value that would fail when called (`typeof(obj.missing)` said "fn").
+    /// An object that lists no methods keeps giving a method value for any name.
+    pub(crate) fn eval_member(&self, target: Value, field: &str) -> Result<Value, String> {
+        if let Value::Object(o) = &target {
+            if let Some(v) = o.get(field) {
+                return Ok(v);
+            }
+            let known = {
+                let inner = o.inner();
+                let b = inner.borrow();
+                let m = b.methods();
+                m.is_empty() || m.contains(&field)
+            };
+            return Ok(if known { Value::bound(o.clone(), field) } else { Value::Nil });
+        }
+        self.eval_access(target, field)
+    }
+
     fn eval_access(&self, target: Value, field: &str) -> Result<Value, String> {
         match target {
             Value::Map(m) => Ok(m.borrow().get(field).cloned().unwrap_or(Value::Nil)),
@@ -3486,17 +3515,17 @@ fn eval_index(target: Value, index: Value) -> Result<Value, String> {
 fn assign_index(target: &Value, index: Value, v: Value) -> Result<(), String> {
     match (target, index) {
         (Value::List(l), Value::Int(i)) => {
-            let mut b = l.borrow_mut();
+            let mut b = super::value::wr(l)?;
             let idx = norm_index(i, b.len())?;
             b[idx] = v;
             Ok(())
         }
         (Value::Map(m), Value::Str(k)) => {
-            m.borrow_mut().insert(k, v);
+            super::value::wr(m)?.insert(k, v);
             Ok(())
         }
         (Value::Array(a), Value::Int(i)) => {
-            let mut a = a.borrow_mut();
+            let mut a = super::value::wr(a)?;
             let idx = norm_index(i, a.len())?;
             a.set(idx, &v).map_err(|why| array_mismatch(&a, &why))
         }

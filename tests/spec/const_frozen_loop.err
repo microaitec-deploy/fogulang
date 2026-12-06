@@ -1,0 +1,2 @@
+cannot change a value held by a const
+const_frozen_loop.fg:6

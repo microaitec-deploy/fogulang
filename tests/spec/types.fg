@@ -45,7 +45,7 @@ print(e3.message)
 
 // deep equality and copies
 const a = { xs: [1, { y: 2 }] }
-const b = types.clone(a)
+let b = types.clone(a)
 b.xs[1].y = 3
 print(types.equal(a, { xs: [1, { y: 2 }] }), types.equal(a, b), a.xs[1].y)
 print(types.equal(new User(), new User()))

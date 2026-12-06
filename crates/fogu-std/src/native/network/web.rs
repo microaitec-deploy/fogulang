@@ -133,6 +133,42 @@ pub fn build() -> ModuleValue {
         }),
     );
 
+    // queryAll(ctx) → { name: [values…] }: every value of every query parameter, in
+    // order (`ctx.query` keeps the last one), to refuse a parameter sent twice
+    exports.insert(
+        "queryAll".into(),
+        nfn_var("queryAll", 1, |args| {
+            crate::native::util::max_args(args, 1, "queryAll")?;
+            let raw = match &args[0] {
+                Value::Str(q) => q.to_string(),
+                Value::Map(m) => {
+                    let req = m.borrow().get("req").cloned();
+                    match req {
+                        // a request from the server has its query; one given to `app.handler()`, its path
+                        Some(r) => req_str(&r, "query")
+                            .or_else(|| req_str(&r, "path").and_then(|p| p.split_once('?').map(|(_, q)| q.to_string())))
+                            .unwrap_or_default(),
+                        None => return Err("queryAll expects the ctx of a fogu:web handler, or a query string".into()),
+                    }
+                }
+                other => return Err(format!("queryAll expects the ctx of a fogu:web handler, or a query string, got '{}'", other.type_name())),
+            };
+            let raw = raw.strip_prefix('?').unwrap_or(&raw);
+            let mut out: HashMap<Str, Value> = HashMap::new();
+            for p in raw.split('&').filter(|p| !p.is_empty()) {
+                let (k, v) = p.split_once('=').unwrap_or((p, ""));
+                let v = Value::Str(url_decode(v).into());
+                match out.get_mut(url_decode(k).as_str()) {
+                    Some(Value::List(l)) => l.borrow_mut().push(v),
+                    _ => {
+                        out.insert(url_decode(k).into(), crate::native::util::list(vec![v]));
+                    }
+                }
+            }
+            Ok(Value::Map(Rc::new(RefCell::new(out))))
+        }),
+    );
+
     // redirect(url, status = 302)
     exports.insert(
         "redirect".into(),
@@ -389,6 +425,8 @@ struct AppState {
     /// fogu:topcoat shards (`POST /_tc/s/<name>`) and procedures (`POST /_tc/p/<name>`).
     shards: HashMap<String, Value>,
     procedures: HashMap<String, Value>,
+    /// what `listen` returned, for `app.close()`
+    servers: Vec<Value>,
 }
 
 /// Makes a shard rendered by a page reachable at `POST /_tc/s/<name>`.
@@ -532,7 +570,7 @@ impl FoguObject for AppValue {
                 }
                 match &args[0] {
                     Value::Str(k) => {
-                        self.state.borrow().store.borrow_mut().insert(k.into(), args[1].clone());
+                        fogu_core::runtime::value::wr(&self.state.borrow().store)?.insert(k.into(), args[1].clone());
                         Ok(self.same())
                     }
                     other => Err(format!("set: key must be str, got '{}'", other.type_name())),
@@ -578,7 +616,20 @@ impl FoguObject for AppValue {
                 // a host in "ip:port" wins over the `host` option
                 let (host, port) = fogu_http::listen_addr(args.first(), &opts.host, "listen")?;
                 opts.host = host;
-                fogu_http::serve_from_native(port, self.handler(), opts)
+                let server = fogu_http::serve_from_native(port, self.handler(), opts)?;
+                self.state.borrow_mut().servers.push(server.clone());
+                Ok(server)
+            }
+            // close(): closes every server this app listens on (`server.close()` closes one)
+            "close" => {
+                crate::native::util::max_args(args, 0, "close")?;
+                let servers = std::mem::take(&mut self.state.borrow_mut().servers);
+                for s in servers {
+                    if let Value::Object(o) = s {
+                        o.call("close", &[])?;
+                    }
+                }
+                Ok(Value::Nil)
             }
 
             // static(dir) · static(prefix, dir, { spa, index = "index.html", maxAge, dotfiles })
@@ -702,7 +753,7 @@ impl FoguObject for AppValue {
     fn methods(&self) -> Vec<&'static str> {
         vec![
             "get", "post", "put", "delete", "patch", "head", "options", "all", "use", "after", "onError", "set",
-            "static", "ws", "handler", "listen", "routes", "shard", "procedure",
+            "static", "ws", "handler", "listen", "close", "routes", "shard", "procedure",
         ]
     }
 }
@@ -816,7 +867,7 @@ pub fn dispatch(
     }
 
     // the route, its middlewares and the matching global middlewares
-    let (route, global, after, on_error, store, ws_route, preflight) = {
+    let (route, global, after, on_error, store, ws_route, preflight, allow) = {
         let st = state.borrow();
         let ws_route = if upgrade {
             st.ws_routes.iter().find_map(|r| {
@@ -856,7 +907,20 @@ pub fn dispatch(
             .filter(|(prefix, _)| under_prefix(prefix, &path))
             .map(|(_, f)| f.clone())
             .collect();
-        (route, global, st.after.clone(), st.on_error.clone(), Rc::clone(&st.store), ws_route, preflight)
+        // no route for this method, but routes for others at this path: 405 with `Allow`
+        // (RFC 9110 §15.5.6), not 404
+        let mut allow: Vec<String> = Vec::new();
+        if route.is_none() && !upgrade {
+            for r in st.routes.iter().filter(|r| r.method != "*" && match_segments(&r.segments, &segments).is_some()) {
+                for m in [r.method.as_str(), if r.method == "GET" { "HEAD" } else { "" }] {
+                    if !m.is_empty() && !allow.iter().any(|a| a == m) {
+                        allow.push(m.to_string());
+                    }
+                }
+            }
+            allow.sort();
+        }
+        (route, global, st.after.clone(), st.on_error.clone(), Rc::clone(&st.store), ws_route, preflight, allow)
     };
     let route = if static_guard { None } else { route };
 
@@ -982,6 +1046,12 @@ pub fn dispatch(
                 Ok(v) => Ok(Some(v)),
                 Err(e) => Err(e),
             },
+            None if !allow.is_empty() && !static_guard => {
+                let mut headers = HashMap::new();
+                headers.insert("content-type".to_string(), "text/plain; charset=utf-8".to_string());
+                headers.insert("allow".to_string(), allow.join(", "));
+                Ok(Some(NativeObjectRef::new(ResponseValue { status: 405, headers, body: "method not allowed".into(), file: None }).to_value()))
+            }
             None => Ok(Some(text_response(404, "not found"))),
         };
     }
@@ -1107,6 +1177,7 @@ fn test_request(req: &Value) -> Result<Option<Value>, &'static str> {
             upgrade: matches!(m.get("upgrade"), Some(Value::Bool(true))),
             remote: text("remote").unwrap_or_else(|| "127.0.0.1:0".into()),
             static_guard: false,
+            http2: false,
         })
         .to_value(),
     ))
@@ -1347,7 +1418,7 @@ pub fn json_response(status: i64, body: &Value) -> Value {
 fn add_set_cookie(ctx: &Value, line: String, what: &str) -> Result<Value, String> {
     match field_of(&field_of(ctx, "set"), "headers") {
         Value::Map(h) => {
-            crate::native::cookies::add_to(&mut h.borrow_mut(), line);
+            crate::native::cookies::add_to(&mut *fogu_core::runtime::value::wr(&h)?, line);
             Ok(Value::Nil)
         }
         _ => Err(format!("{}: expects the ctx of a fogu:web handler", what)),
@@ -1356,7 +1427,13 @@ fn add_set_cookie(ctx: &Value, line: String, what: &str) -> Result<Value, String
 
 pub fn set_header(ctx: &Value, name: &str, value: &str) {
     if let Value::Map(h) = field_of(&field_of(ctx, "set"), "headers") {
-        h.borrow_mut().insert(name.into(), Value::Str(value.to_string().into()));
+        match h.try_borrow_mut() {
+            Ok(mut h) => {
+                h.insert(name.into(), Value::Str(value.to_string().into()));
+            }
+            // `const h = ctx.set.headers` in a handler: the map can no longer change
+            Err(_) => eprintln!("fogu:web: the header '{}' was not set: a const holds ctx.set.headers", name),
+        }
     }
 }
 
@@ -1550,7 +1627,9 @@ impl FoguObject for Logger {
                     .map(|d| d.as_micros() as i64)
                     .unwrap_or(0);
                 if let Value::Map(c) = &ctx {
-                    c.borrow_mut().insert("__start_us".into(), Value::Int(now));
+                    if let Ok(mut c) = c.try_borrow_mut() {
+                        c.insert("__start_us".into(), Value::Int(now));
+                    }
                 }
                 Ok(Value::Nil)
             }

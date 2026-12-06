@@ -6,7 +6,7 @@ import time from "fogu:time"
 // spawn: each run is its own task; vm.all waits for them in order
 const square = vm.Script("time.delay(20ms)\nn * n", { filename: "square.fg" })?
 const sem = sync.Semaphore(2)
-const tasks = []
+let tasks = []
 for n in 1..6 { tasks.push(square.spawn({ n: n, time: time }, { semaphore: sem })) }
 print(sem.available, tasks[0].done)
 print(vm.all(tasks)?)
@@ -29,9 +29,9 @@ print(t.wait())
 print(t.cancel())
 
 // a context runs one script at a time: concurrent increments do not interleave
-const ctx = vm.createContext({ count: 0, time: time })
+let ctx = vm.createContext({ count: 0, time: time })
 const inc = vm.Script("{\nlet c = count\ntime.delay(2ms)\ncount = c + 1\n}")?
-const runs = []
+let runs = []
 for i in 0..5 { runs.push(inc.spawn(ctx)) }
 vm.all(runs)?
 print(ctx.sandbox.count)

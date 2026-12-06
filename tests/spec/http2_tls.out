@@ -1,0 +1,9 @@
+alpn h2
+alpn http/1.1
+200 HTTP/2 HTTP/2 127.0.0.1:18437
+200 HTTP/2 {"got":{"a":[1,2],"b":"ç"},"size":19}
+HTTP/2 1000000
+201 yes {"cookie":"a=1"}
+404 HTTP/2
+parallel 8
+closed true

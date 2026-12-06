@@ -1,0 +1,6 @@
+import ffi from "fogu:ffi"
+
+// memory Fogu owns is checked: reading past it is an error, not a crash
+const xs = ffi.new("i32", 2)
+print(xs.read(1))
+print(xs.read(2))

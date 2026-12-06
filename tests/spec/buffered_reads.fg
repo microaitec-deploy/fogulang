@@ -67,7 +67,7 @@ print("read(n)", size == len(text) + 21, s.bytesRead == size, s.read()? == nil, 
 const bin = fs.createWriteStream("buffered-bin.tmp.txt")?
 bin.write(bytes([104, 105, 255, 10, 111, 107, 10]))?
 bin.close()
-const lines = []
+let lines = []
 for line in fs.createReadStream("buffered-bin.tmp.txt", { lines: true })? { lines.push(len(line)) }
 print("invalid utf-8", lines)
 

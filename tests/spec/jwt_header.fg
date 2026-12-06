@@ -1,0 +1,25 @@
+import jwt from "fogu:jwt"
+import crypto from "fogu:crypto"
+import json from "fogu:json"
+
+const secret = "s3cret"
+
+// typ: as asked (RFC 9068 access tokens are "at+jwt"), "JWT" otherwise
+print(jwt.decode(jwt.sign({ sub: "1" }, secret, { typ: "at+jwt" }))?.header.typ)
+print(jwt.decode(jwt.sign({ sub: "1" }, secret, { header: { typ: "dpop+jwt", x: 1 } }))?.header)
+print(jwt.decode(jwt.sign({ sub: "1" }, secret, { typ: "at+jwt", header: { typ: "other" } }))?.header.typ)
+print(jwt.decode(jwt.sign({ sub: "1" }, secret))?.header.typ)
+
+// a token with any header, correctly signed
+fn forge(header) {
+    const input = crypto.base64(json.stringify(header), { url: true }) + "." + crypto.base64(json.stringify({ sub: "1" }), { url: true })
+    const mac = crypto.hmac("sha256", secret, input, { base64: true })
+    return input + "." + mac.replace("+", "-").replace("/", "_").replace("=", "")
+}
+print(jwt.verify(forge({ alg: "HS256", typ: "JWT" }), secret)?.sub)
+
+// crit (RFC 7515 §4.1.11): an extension that must be understood, and none is
+print(jwt.verify(forge({ alg: "HS256", crit: ["exp2"], exp2: 1 }), secret))
+print(jwt.verify(forge({ alg: "HS256", crit: [] }), secret))
+print(jwt.verify(forge({ alg: "HS256", crit: "exp2" }), secret))
+print(jwt.verify(forge({ alg: "HS256", crit: nil }), secret))

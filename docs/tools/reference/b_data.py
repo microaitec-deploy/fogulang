@@ -240,12 +240,13 @@ db.close()
         "blocks": [
             {
                 "api": [
-                    ("sql.open(url, { pool = 1 })", "Database · error", "<code>pool</code>: up to that many connections, so statements of different tasks run at the same time (an in-memory SQLite database is always one). A NULL parameter works on any PostgreSQL column type."),
+                    ("sql.open(url, { pool, connectTimeout = 10s })", "Database · error", "<code>pool</code>: up to that many connections, so statements of different tasks run at the same time — 10 for a PostgreSQL/MySQL server, 1 for SQLite (one writer; an in-memory database is always one). A <code>BEGIN</code> given to <code>run</code>/<code>exec</code> opens the task's transaction like <code>begin()</code> (the task keeps one connection until <code>COMMIT</code>/<code>ROLLBACK</code>), and a session <code>SET</code>/<code>RESET</code> outside a transaction reaches every connection. A server that cannot be reached is an error at once (<code>cannot reach the database server at host:port</code>); an unknown option stops the program."),
+                    ("PostgreSQL types", "", "Parameters are sent as the type the server expects for each <code>$n</code>: a str fits a <code>uuid</code>, <code>date</code>, <code>timestamptz</code>, <code>numeric</code>, <code>inet</code>, enum or <code>text</code> column, a map or list a <code>json</code>/<code>jsonb</code> one, a list a <code>text[]</code>/<code>int[]</code> one, nil any. Results: <code>json</code>/<code>jsonb</code> → map or list; arrays → lists; <code>uuid</code>, <code>inet</code> → str; <code>date</code>, <code>timestamp</code>, <code>timestamptz</code> (UTC, <code>…Z</code>), <code>time</code>, <code>interval</code> → ISO 8601 str; <code>numeric</code> → exact str (<code>\"12.500\"</code>); <code>money</code> → int (minor units)."),
                     ("db.run(sql, params?)", "int · error", "One statement with parameters; returns the affected rows (alias <code>execute</code>)."),
                     ("db.query(sql, params?)", "list · error", "Rows as maps."),
                     ("db.one(sql, params?)", "map · nil · error", "The first row."),
                     ("db.exec(sql)", "nil · error", "Raw SQL without parameters — may hold several statements (migrations)."),
-                    ("db.begin() · db.commit() · db.rollback()", "nil · error", "Transactions. A transaction belongs to the task that began it, on a connection of its own: its statements run there, while the statements of other tasks use the rest of the pool (with <code>pool: 1</code> they wait for its commit or rollback). Each task may have one open."),
+                    ("db.begin() · db.commit() · db.rollback()", "nil · error", "Transactions. A transaction belongs to the task that began it, on a connection of its own: its statements run there, while the statements of other tasks use the rest of the pool (with <code>pool: 1</code> they wait for its commit or rollback). Each task may have one open; <code>db.run(\"BEGIN\")</code> … <code>db.run(\"COMMIT\")</code> does the same."),
                     ("db.driver · db.url · db.pool · db.inTransaction · db.close()", "", "<code>inTransaction</code>: whether the calling task has one open."),
                 ],
                 "example": r'''
@@ -277,7 +278,7 @@ print(err != nil)
             {
                 "h3": "Client and schema",
                 "api": [
-                    ("create_client({ schema, migrate, log, pool = 1 })", "Client · error", "<code>schema: { provider, url, models }</code>; <code>log: true</code> prints every SQL statement; <code>pool</code>: connections, as in <code>sql.open</code>."),
+                    ("create_client({ schema, migrate, log, pool })", "Client · error", "<code>schema: { provider, url, models }</code>; <code>log: true</code> prints every SQL statement; <code>pool</code>: connections, as in <code>sql.open</code> (10 for a server, 1 for SQLite)."),
                     ("field: { type, primary, autoincrement, required, unique, defaultValue }", "", "Types <code>Int BigInt String Bool Float DateTime Json</code>; defaults <code>\"now\"</code>, <code>\"uuid\"</code> or a value."),
                     ("relation: { model, kind, foreignKey, references }", "", "<code>one-to-many</code>, <code>many-to-one</code>, <code>one-to-one</code>."),
                     ("db.query(sql, params?) · db.execute(sql, params?)", "list · int", "Raw SQL."),

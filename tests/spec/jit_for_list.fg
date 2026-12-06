@@ -5,7 +5,7 @@
 // The spec runner checks the same output with and without the JIT.
 
 // ints: sum and count
-const xs = []
+let xs = []
 for i in 0..2000 { xs.push(i * 3) }
 let sum = 0
 let n = 0
@@ -16,10 +16,10 @@ for x in xs {
 print(sum, n)
 
 // texts: `len()` and building new texts from an element
-const names = []
+let names = []
 for i in 0..500 { names.push("item" + str(i)) }
 let total = 0
-const tagged = []
+let tagged = []
 for p in names {
     total = total + p.len()
     tagged.push("<" + p + ">")
@@ -49,14 +49,14 @@ print(seen, msum)
 
 // the same with a side effect before the failing element: the push of the
 // iteration that deopts happens exactly once
-const out = []
+let out = []
 for v in mixed {
     if v > 2 { out.push(v * 2) }
 }
 print(out)
 
 // the list changes inside the loop: a snapshot is walked, as the interpreter does
-const grow = [1, 2, 3]
+let grow = [1, 2, 3]
 let visited = 0
 for v in grow {
     grow.push(v * 10)
@@ -65,7 +65,7 @@ for v in grow {
 print(visited, grow.len(), grow[-1])
 
 // indexes: forwards and backwards, `len()` on the list
-const data = []
+let data = []
 for i in 0..1000 { data.push(i) }
 let acc = 0
 for i in 0..data.len() {

@@ -8,20 +8,20 @@ fn rnd(n) {
     return seed % n
 }
 
-const names = ["a", "b", "c", "d"]
+let names = ["a", "b", "c", "d"]
 fn gen(depth) {
     if depth == 0 || rnd(4) == 0 {
         if rnd(3) == 0 { return names[rnd(4)] }
         return str(rnd(100))
     }
-    const op = ["+", "*"][rnd(2)]
+    let op = ["+", "*"][rnd(2)]
     const left = gen(depth - 1)
     const right = gen(depth - 1)
     return "(" + left + " " + op + " " + right + ")"
 }
 
 fn tokenize(src) {
-    const toks = []
+    let toks = []
     const cs = src.chars()
     const n = cs.len()
     let i = 0
@@ -86,7 +86,7 @@ struct Parser {
     }
 }
 
-const env = { a: 3, b: 5, c: 7, d: 11 }
+let env = { a: 3, b: 5, c: 7, d: 11 }
 fn eval(node) {
     const op = node.op
     if op == "num" { return node.value }
@@ -103,7 +103,7 @@ for i in 0..20000 {
     const src = gen(6)
     const toks = tokenize(src)
     tokens += toks.len()
-    const p = new Parser(toks)
+    let p = new Parser(toks)
     sum = (sum + eval(p.expr())) % M
 }
 print(sum, tokens)

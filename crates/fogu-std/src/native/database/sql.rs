@@ -1,6 +1,7 @@
 //! `fogu:sql` module — multi-database SQL with SQLx: the native SQLite
-//! driver for `sqlite:` URLs (every column type, BLOBs), the `Any` driver
-//! for PostgreSQL and MySQL.
+//! driver for `sqlite:` URLs (every column type, BLOBs), the native
+//! PostgreSQL driver (`sql_pg.rs`: uuid, dates, numeric, json, arrays…) and
+//! the `Any` driver for MySQL.
 //!
 //! Supported URLs:
 //!   - "sqlite://file.db"                       → SQLite (created if missing)
@@ -19,7 +20,7 @@
 //! for r in rows { print(r.id, r.name) }
 //! db.close()
 //!
-//! let pg = sql.open("postgres://u:p@host/db", { pool: 8 })?   // 8 connections
+//! let pg = sql.open("postgres://u:p@host/db")?   // up to 10 connections (`pool`)
 //! pg.begin()?            // this task's transaction, on a connection of its own
 //! pg.run("UPDATE ...")   // other tasks keep using the rest of the pool
 //! pg.commit()?
@@ -31,6 +32,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use sqlx::any::{AnyPoolOptions, AnyRow};
+use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{AnyPool, Column, Row, SqlitePool, TypeInfo, ValueRef};
 
@@ -62,8 +64,24 @@ pub fn build() -> ModuleValue {
                     ))
                 }
             };
-            let size = pool_option(args.get(1), "sql.open")?;
-            let (pool, url) = connect(&url, size).map_err(|e| io_err!("sql.open: {}", e))?;
+            // a misspelt option is an error, not a silent default
+            let mut timeout = CONNECT_TIMEOUT;
+            if let Some(Value::Map(m)) = args.get(1) {
+                let m = m.borrow();
+                let mut keys: Vec<&str> = m.keys().map(|k| k.as_str()).collect();
+                keys.sort();
+                if let Some(k) = keys.iter().find(|k| !matches!(**k, "pool" | "connectTimeout")) {
+                    return Err(format!("sql.open: unknown option '{}' (pool connectTimeout)", k));
+                }
+                if let Some(v) = m.get("connectTimeout").filter(|v| !matches!(v, Value::Nil)) {
+                    timeout = crate::native::util::duration_arg(v, "sql.open: connectTimeout")?;
+                    if timeout.is_zero() {
+                        return Err("sql.open: connectTimeout must be more than 0".into());
+                    }
+                }
+            }
+            let size = pool_option(args.get(1), "sql.open", default_pool(&url))?;
+            let (pool, url) = connect_within(&url, size, timeout).map_err(|e| io_err!("sql.open: {}", e))?;
             Ok(NativeObjectRef::new(SqlValue::new(pool, url)).to_value())
         }),
     );
@@ -74,12 +92,20 @@ pub fn build() -> ModuleValue {
     }
 }
 
-/// `{ pool: n }` (1 to 256; 1 when absent).
-pub(crate) fn pool_option(v: Option<&Value>, what: &str) -> Result<u32, String> {
+/// How many connections a pool opens when `pool` is not given: a database
+/// server serves concurrent statements, a SQLite file takes one writer.
+pub(crate) const SERVER_POOL: u32 = 10;
+
+pub(crate) fn default_pool(url: &str) -> u32 {
+    if server_addr(url).is_some() { SERVER_POOL } else { 1 }
+}
+
+/// `{ pool: n }` (1 to 256; `default` when absent).
+pub(crate) fn pool_option(v: Option<&Value>, what: &str, default: u32) -> Result<u32, String> {
     let n = match v {
-        None | Some(Value::Nil) => return Ok(1),
+        None | Some(Value::Nil) => return Ok(default),
         Some(Value::Map(m)) => match m.borrow().get("pool") {
-            None | Some(Value::Nil) => return Ok(1),
+            None | Some(Value::Nil) => return Ok(default),
             Some(Value::Int(n)) => *n,
             Some(other) => return Err(format!("{}: 'pool' must be an int, got '{}'", what, other.type_name())),
         },
@@ -91,27 +117,35 @@ pub(crate) fn pool_option(v: Option<&Value>, what: &str) -> Result<u32, String> 
     Ok(n as u32)
 }
 
-/// A connection pool: SQLite through its own driver (the `Any` driver cannot
-/// read BOOLEAN, DATE, DATETIME nor BLOB columns), the others through `Any`
-/// (`pg`: PostgreSQL, whose NULL parameters are written into the statement).
+/// A connection pool: SQLite and PostgreSQL through their own drivers (the
+/// `Any` driver cannot read BOOLEAN, DATE, DATETIME nor BLOB columns of
+/// SQLite, nor uuid, jsonb, numeric or arrays of PostgreSQL), MySQL through
+/// `Any`.
 #[derive(Clone)]
 pub(crate) struct Pool {
     kind: PoolKind,
     /// How many connections it may open.
     size: u32,
+    /// Session settings (`SET`, `RESET`, `USE`) run outside a transaction:
+    /// every connection of the pool gets them, a new one when it opens.
+    session: Session,
 }
+
+type Session = Arc<std::sync::Mutex<Vec<String>>>;
 
 #[derive(Clone)]
 enum PoolKind {
     Sqlite(SqlitePool),
-    Any(AnyPool, bool),
+    Pg(PgPool),
+    Any(AnyPool),
 }
 
 impl Pool {
     async fn close(&self) {
         match &self.kind {
             PoolKind::Sqlite(p) => p.close().await,
-            PoolKind::Any(p, _) => p.close().await,
+            PoolKind::Pg(p) => p.close().await,
+            PoolKind::Any(p) => p.close().await,
         }
     }
 }
@@ -121,7 +155,8 @@ impl Pool {
 /// on it, while other tasks go on with the rest of the pool.
 pub(crate) enum Held {
     Sqlite(sqlx::pool::PoolConnection<sqlx::Sqlite>),
-    Any(sqlx::pool::PoolConnection<sqlx::Any>, bool),
+    Pg(sqlx::pool::PoolConnection<sqlx::Postgres>),
+    Any(sqlx::pool::PoolConnection<sqlx::Any>),
 }
 
 pub(crate) type Tx = Arc<tokio::sync::Mutex<Held>>;
@@ -136,7 +171,54 @@ enum Target {
 /// Opens a pool of `size` connections on the shared runtime (an in-memory
 /// SQLite database is one connection: each would see its own empty database).
 /// Returns the pool and the effective URL.
+/// How long `sql.open` waits for a server, unless `connectTimeout` says otherwise.
+pub(crate) const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub(crate) fn connect(url: &str, size: u32) -> Result<(Pool, String), String> {
+    connect_within(url, size, CONNECT_TIMEOUT)
+}
+
+/// `host:port` of a server URL (`postgres://user:pw@host:5432/db`), with the driver's default port.
+fn server_addr(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let default = match scheme {
+        "postgres" | "postgresql" => 5432,
+        "mysql" | "mariadb" => 3306,
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if host.is_empty() {
+        return None;
+    }
+    // "[::1]:5432", "[::1]", "host:5432", "host"
+    let has_port = match host.rfind(']') {
+        Some(i) => host[i..].contains(':'),
+        None => host.contains(':'),
+    };
+    Some(if has_port { host.to_string() } else { format!("{}:{}", host, default) })
+}
+
+/// Fails at once when nothing listens at the server's address: the pool would
+/// retry a refused connection until its timeout, and report only "timed out".
+fn probe(url: &str, timeout: std::time::Duration) -> Result<(), String> {
+    use std::net::ToSocketAddrs;
+    let Some(addr) = server_addr(url) else { return Ok(()) };
+    let target = addr.clone();
+    let r = rt::offload(move || -> std::io::Result<()> {
+        let mut last = std::io::Error::other("no address");
+        for a in target.to_socket_addrs()? {
+            match std::net::TcpStream::connect_timeout(&a, timeout) {
+                Ok(_) => return Ok(()),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    })?;
+    r.map_err(|e| format!("cannot reach the database server at {}: {}", addr, e))
+}
+
+pub(crate) fn connect_within(url: &str, size: u32, timeout: std::time::Duration) -> Result<(Pool, String), String> {
     sqlx::any::install_default_drivers();
     let url = url.to_string();
     if url.starts_with("sqlite:") {
@@ -154,26 +236,69 @@ pub(crate) fn connect(url: &str, size: u32) -> Result<(Pool, String), String> {
                 .await
         })?
         .map_err(|e| crate::native::util::redact_url(&format!("{} at '{}'", e, url)))?;
-        return Ok((Pool { kind: PoolKind::Sqlite(pool), size }, url));
+        return Ok((Pool { kind: PoolKind::Sqlite(pool), size, session: Session::default() }, url));
     }
     let u = url.clone();
     let pg = url.starts_with("postgres:") || url.starts_with("postgresql:");
-    let pool = rt::block_on(async move {
-        AnyPoolOptions::new()
-            .max_connections(size)
-            .min_connections(1)
-            .idle_timeout(None)
-            .max_lifetime(None)
-            .connect(&u)
-            .await
-    })?
+    probe(&url, timeout)?;
+    let session = Session::default();
+    let replay = Arc::clone(&session);
+    let kind = if pg {
+        rt::block_on(async move {
+            PgPoolOptions::new()
+                .max_connections(size)
+                .min_connections(1)
+                .acquire_timeout(timeout)
+                .idle_timeout(None)
+                .max_lifetime(None)
+                // no ping before each statement (a round trip each): a broken
+                // connection fails its statement and is dropped
+                .test_before_acquire(false)
+                .after_connect(move |c, _| {
+                    let todo = replay.lock().map(|s| s.clone()).unwrap_or_default();
+                    Box::pin(async move {
+                        for st in todo {
+                            sqlx::Executor::execute(&mut *c, sqlx::raw_sql(&st)).await?;
+                        }
+                        Ok(())
+                    })
+                })
+                .connect(&u)
+                .await
+                .map(PoolKind::Pg)
+        })?
+    } else {
+        rt::block_on(async move {
+            AnyPoolOptions::new()
+                .max_connections(size)
+                .min_connections(1)
+                .acquire_timeout(timeout)
+                .idle_timeout(None)
+                .max_lifetime(None)
+                // no ping before each statement (a round trip each): a broken
+                // connection fails its statement and is dropped
+                .test_before_acquire(false)
+                .after_connect(move |c, _| {
+                    let todo = replay.lock().map(|s| s.clone()).unwrap_or_default();
+                    Box::pin(async move {
+                        for st in todo {
+                            sqlx::Executor::execute(&mut *c, sqlx::raw_sql(&st)).await?;
+                        }
+                        Ok(())
+                    })
+                })
+                .connect(&u)
+                .await
+                .map(PoolKind::Any)
+        })?
+    }
     .map_err(|e| crate::native::util::redact_url(&format!("{} at '{}'", e, url)))?;
-    Ok((Pool { kind: PoolKind::Any(pool, pg), size }, url))
+    Ok((Pool { kind, size, session }, url))
 }
 
 /// A parameter that can travel to the runtime's threads.
 #[derive(Clone, Debug, PartialEq)]
-enum Param {
+pub(crate) enum Param {
     Null,
     Bool(bool),
     Int(i64),
@@ -181,107 +306,94 @@ enum Param {
     Str(String),
     /// a `buffer`: stored as a BLOB, never as its printed form
     Bytes(Vec<u8>),
+    /// a list: its JSON text, and its items for a PostgreSQL array
+    List(String, Option<Vec<Param>>),
 }
 
-fn to_params(values: &[Value]) -> Vec<Param> {
-    values
-        .iter()
-        .map(|v| match v {
-            Value::Nil => Param::Null,
-            Value::Bool(b) => Param::Bool(*b),
-            Value::Int(n) => Param::Int(*n),
-            Value::Float(f) => Param::Float(*f),
-            Value::Str(s) => Param::Str(s.to_string()),
-            Value::Buffer(_) => Param::Bytes(crate::native::util::bytes_of(v, "sql").unwrap_or_default()),
-            // lists and maps as JSON text (not the way `print` shows them)
-            Value::List(_) | Value::Map(_) => Param::Str(crate::native::json::stringify_value(v)),
-            other => Param::Str(other.to_display_string()),
-        })
-        .collect()
+fn to_param(v: &Value, pg: bool) -> Param {
+    match v {
+        Value::Nil => Param::Null,
+        Value::Bool(b) => Param::Bool(*b),
+        Value::Int(n) => Param::Int(*n),
+        Value::Float(f) => Param::Float(*f),
+        Value::Str(s) => Param::Str(s.to_string()),
+        Value::Buffer(_) => Param::Bytes(crate::native::util::bytes_of(v, "sql").unwrap_or_default()),
+        // lists and maps as JSON text (not the way `print` shows them)
+        Value::List(l) => Param::List(
+            crate::native::json::stringify_value(v),
+            pg.then(|| l.borrow().iter().map(|x| to_param(x, true)).collect()),
+        ),
+        Value::Map(_) => Param::Str(crate::native::json::stringify_value(v)),
+        other => Param::Str(other.to_display_string()),
+    }
 }
 
-/// PostgreSQL: a NULL parameter is bound with a type (the `Any` driver says
-/// BIGINT), which a TEXT, BYTEA or BOOLEAN column refuses ("incorrect binary
-/// data format"). Each `$n` that is NULL is written as `NULL` in the
-/// statement instead, and the later placeholders are renumbered. Quoted
-/// text, quoted names and comments are left alone.
-fn inline_nulls(sql: &str, params: Vec<Param>) -> (String, Vec<Param>) {
-    if !params.iter().any(|p| *p == Param::Null) {
-        return (sql.to_string(), params);
+fn to_params(values: &[Value], pg: bool) -> Vec<Param> {
+    values.iter().map(|v| to_param(v, pg)).collect()
+}
+
+fn is_pg(url: &str) -> bool {
+    url.starts_with("postgres:") || url.starts_with("postgresql:")
+}
+
+/// The first two words of a statement that is alone in its text (a `;` at the
+/// end at most), upper case.
+fn lone_words(sql: &str) -> Option<(String, String)> {
+    let s = sql.trim().trim_end_matches(';').trim();
+    if s.contains(';') {
+        return None;
     }
-    // the new number of each parameter (None: inlined)
-    let mut renumber = Vec::with_capacity(params.len());
-    let mut next = 0usize;
-    for p in &params {
-        if *p == Param::Null {
-            renumber.push(None);
-        } else {
-            next += 1;
-            renumber.push(Some(next));
-        }
+    let mut w = s.split_whitespace();
+    let a = w.next()?.to_ascii_uppercase();
+    let b = w.next().unwrap_or("").to_ascii_uppercase();
+    Some((a, b))
+}
+
+/// A `BEGIN` / `COMMIT` / `ROLLBACK` written as a statement: it opens or ends
+/// the task's transaction, on a connection of its own, as `begin()` does.
+/// (`ROLLBACK TO` a savepoint and `… AND CHAIN` stay plain statements.)
+fn tx_statement(sql: &str) -> Option<&'static str> {
+    let (a, b) = lone_words(sql)?;
+    let upper = sql.to_ascii_uppercase();
+    if upper.contains(" AND CHAIN") {
+        return None;
     }
-    let b = sql.as_bytes();
-    let mut out = String::with_capacity(sql.len() + 8);
-    let mut i = 0;
-    let mut last = 0;
-    while i < b.len() {
-        match b[i] {
-            q @ (b'\'' | b'"') => {
-                i += 1;
-                while i < b.len() && b[i] != q {
-                    i += 1;
-                }
-                i += 1;
-            }
-            b'-' if b.get(i + 1) == Some(&b'-') => {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if b.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
-                    i += 1;
-                }
-                i += 2;
-            }
-            b'$' if b.get(i + 1).is_some_and(u8::is_ascii_digit) => {
-                let start = i;
-                i += 1;
-                while i < b.len() && b[i].is_ascii_digit() {
-                    i += 1;
-                }
-                let n: usize = sql[start + 1..i].parse().unwrap_or(0);
-                if let Some(slot) = n.checked_sub(1).and_then(|k| renumber.get(k)) {
-                    out.push_str(&sql[last..start]);
-                    match slot {
-                        None => out.push_str("NULL"),
-                        Some(k) => {
-                            out.push('$');
-                            out.push_str(&k.to_string());
-                        }
-                    }
-                    last = i;
-                }
-            }
-            _ => i += 1,
-        }
+    match (a.as_str(), b.as_str()) {
+        ("BEGIN", _) | ("START", "TRANSACTION") => Some("begin"),
+        ("COMMIT" | "END", _) => Some("commit"),
+        ("ROLLBACK" | "ABORT", b) if b != "TO" && !upper.contains(" TO ") => Some("rollback"),
+        _ => None,
     }
-    out.push_str(&sql[last.min(sql.len())..]);
-    (out, params.into_iter().filter(|p| *p != Param::Null).collect())
+}
+
+/// A setting of the session (`SET x = …`, `RESET`, MySQL's `USE db`), not of
+/// the transaction (`SET LOCAL`, `SET TRANSACTION`, `SET CONSTRAINTS`).
+fn session_statement(sql: &str) -> bool {
+    match lone_words(sql) {
+        Some((a, b)) => match a.as_str() {
+            "SET" => !matches!(b.as_str(), "LOCAL" | "TRANSACTION" | "CONSTRAINTS"),
+            "RESET" | "USE" => true,
+            _ => false,
+        },
+        None => false,
+    }
 }
 
 /// A column value read on the runtime's threads (a row is `Send`, a `Value` is not).
-enum Cell2 {
+pub(crate) enum Cell2 {
     Null,
     Bool(bool),
     Int(i64),
     Float(f64),
     Text(String),
     Blob(Vec<u8>),
+    /// json / jsonb: parsed on the interpreter's thread
+    Json(String),
+    /// an array
+    List(Vec<Cell2>),
 }
 
-type PlainRow = Vec<(String, Cell2)>;
+pub(crate) type PlainRow = Vec<(String, Cell2)>;
 
 #[derive(Clone, Copy)]
 enum Op {
@@ -319,6 +431,7 @@ macro_rules! bind_all {
                 Param::Float(f) => q.bind(*f),
                 Param::Str(s) => q.bind(s.clone()),
                 Param::Bytes(b) => q.bind(b.clone()),
+                Param::List(json, _) => q.bind(json.clone()),
             };
         }
         q
@@ -353,13 +466,41 @@ fn sqlite_on<'a>(c: &'a mut sqlx::SqliteConnection, op: Op, sql: &'a str, params
     })
 }
 
-fn any_on<'a>(c: &'a mut sqlx::AnyConnection, pg: bool, op: Op, sql: &'a str, params: Vec<Param>) -> DbFuture<'a, Out> {
+fn pg_on<'a>(c: &'a mut sqlx::PgConnection, op: Op, sql: &'a str, params: Vec<Param>) -> DbFuture<'a, Out> {
+    Box::pin(async move {
+    if let Op::Raw = op {
+        let r = sqlx::Executor::execute(&mut *c, sqlx::raw_sql(sql)).await?;
+        if is_ddl(sql) {
+            use sqlx::Connection;
+            let _ = c.clear_cached_statements().await;
+        }
+        return Ok(Out::Done(r.rows_affected(), None));
+    }
+    let (sql2, args) = super::sql_pg::bind(c, sql, &params).await?;
+    let q = sqlx::query_with(&sql2, args);
+    let out = match op {
+        Op::Query => Out::Rows(q.fetch_all(&mut *c).await?.iter().map(super::sql_pg::row).collect::<Result<_, _>>()?),
+        Op::One => Out::Row(q.fetch_optional(&mut *c).await?.as_ref().map(super::sql_pg::row).transpose()?),
+        _ => {
+            let r = q.execute(&mut *c).await?;
+            Out::Done(r.rows_affected(), None)
+        }
+    };
+    if matches!(op, Op::Execute) && is_ddl(sql) {
+        use sqlx::Connection;
+        let _ = c.clear_cached_statements().await;
+    }
+    Ok(out)
+    })
+}
+
+fn any_on<'a>(c: &'a mut sqlx::AnyConnection, op: Op, sql: &'a str, params: Vec<Param>) -> DbFuture<'a, Out> {
     Box::pin(async move {
     if let Op::Raw = op {
         let r = sqlx::Executor::execute(&mut *c, sqlx::raw_sql(sql)).await?;
         return Ok(Out::Done(r.rows_affected(), r.last_insert_id()));
     }
-    let (sql, params) = if pg { inline_nulls(sql, params) } else { (sql.to_string(), params) };
+    let sql = sql.to_string();
     let q = bind_all!(sqlx::query(&sql), &params);
     let out = match op {
         Op::Query => Out::Rows(q.fetch_all(&mut *c).await?.iter().map(any_row).collect::<Result<_, _>>()?),
@@ -381,39 +522,66 @@ fn raw_on<'a>(held: &'a mut Held, sql: &'a str) -> DbFuture<'a, ()> {
     Box::pin(async move {
         match held {
             Held::Sqlite(c) => sqlx::Executor::execute(&mut **c, sqlx::raw_sql(sql)).await.map(|_| ()),
-            Held::Any(c, _) => sqlx::Executor::execute(&mut **c, sqlx::raw_sql(sql)).await.map(|_| ()),
+            Held::Pg(c) => sqlx::Executor::execute(&mut **c, sqlx::raw_sql(sql)).await.map(|_| ()),
+            Held::Any(c) => sqlx::Executor::execute(&mut **c, sqlx::raw_sql(sql)).await.map(|_| ()),
         }
     })
 }
 
 async fn run_op(t: Target, op: Op, sql: String, params: Vec<Param>) -> Result<Out, sqlx::Error> {
     match t {
+        Target::Pool(pool) if pool.size > 1 && session_statement(&sql) => session_op(pool, op, sql).await,
         Target::Pool(Pool { kind: PoolKind::Sqlite(p), .. }) => sqlite_on(&mut *p.acquire().await?, op, &sql, &params).await,
-        Target::Pool(Pool { kind: PoolKind::Any(p, pg), .. }) => any_on(&mut *p.acquire().await?, pg, op, &sql, params).await,
+        Target::Pool(Pool { kind: PoolKind::Pg(p), .. }) => pg_on(&mut *p.acquire().await?, op, &sql, params).await,
+        Target::Pool(Pool { kind: PoolKind::Any(p), .. }) => any_on(&mut *p.acquire().await?, op, &sql, params).await,
         Target::Tx(tx) => match &mut *tx.lock().await {
             Held::Sqlite(c) => sqlite_on(c, op, &sql, &params).await,
-            Held::Any(c, pg) => {
-                let pg = *pg;
-                any_on(c, pg, op, &sql, params).await
-            }
+            Held::Pg(c) => pg_on(c, op, &sql, params).await,
+            Held::Any(c) => any_on(c, op, &sql, params).await,
         },
     }
 }
 
+/// A session setting outside a transaction, with several connections: it is
+/// run on every connection of the pool (all are taken, so busy ones are
+/// waited for) and kept for the connections opened later.
+async fn session_op(pool: Pool, op: Op, sql: String) -> Result<Out, sqlx::Error> {
+    let mut held = Vec::with_capacity(pool.size as usize);
+    for _ in 0..pool.size {
+        held.push(match &pool.kind {
+            PoolKind::Sqlite(p) => Held::Sqlite(p.acquire().await?),
+            PoolKind::Pg(p) => Held::Pg(p.acquire().await?),
+            PoolKind::Any(p) => Held::Any(p.acquire().await?),
+        });
+    }
+    for h in &mut held {
+        raw_on(h, &sql).await?;
+    }
+    if let Ok(mut s) = pool.session.lock() {
+        s.push(sql);
+    }
+    Ok(match op {
+        Op::Query => Out::Rows(Vec::new()),
+        Op::One => Out::Row(None),
+        _ => Out::Done(0, None),
+    })
+}
+
 /// `begin()`: a connection of the pool, inside a new transaction.
-async fn begin_tx(pool: Pool, sql: &'static str) -> Result<Tx, sqlx::Error> {
+async fn begin_tx(pool: Pool, sql: String) -> Result<Tx, sqlx::Error> {
     let mut held = match pool.kind {
         PoolKind::Sqlite(p) => Held::Sqlite(p.acquire().await?),
-        PoolKind::Any(p, pg) => Held::Any(p.acquire().await?, pg),
+        PoolKind::Pg(p) => Held::Pg(p.acquire().await?),
+        PoolKind::Any(p) => Held::Any(p.acquire().await?),
     };
-    raw_on(&mut held, sql).await?;
+    raw_on(&mut held, &sql).await?;
     Ok(Arc::new(tokio::sync::Mutex::new(held)))
 }
 
 /// `commit()` / `rollback()`: the connection goes back to the pool afterwards.
-async fn end_tx(tx: Tx, sql: &'static str) -> Result<(), sqlx::Error> {
+async fn end_tx(tx: Tx, sql: String) -> Result<(), sqlx::Error> {
     let mut g = tx.lock().await;
-    raw_on(&mut g, sql).await
+    raw_on(&mut g, &sql).await
 }
 
 /// The open transactions of a database, by task (`sched::task_id`).
@@ -458,6 +626,7 @@ impl Txs {
 pub(crate) struct SqlConn {
     pool: RefCell<Option<Pool>>,
     txs: Txs,
+    pg: bool,
 }
 
 fn sql_err(e: sqlx::Error) -> String {
@@ -467,7 +636,7 @@ fn sql_err(e: sqlx::Error) -> String {
 impl SqlConn {
     pub(crate) fn open(url: &str, size: u32) -> Result<SqlConn, String> {
         let (pool, _) = connect(url, size)?;
-        Ok(SqlConn { pool: RefCell::new(Some(pool)), txs: Txs::default() })
+        Ok(SqlConn { pool: RefCell::new(Some(pool)), txs: Txs::default(), pg: is_pg(url) })
     }
 
     fn pool(&self) -> Result<Pool, String> {
@@ -480,7 +649,7 @@ impl SqlConn {
             sched::wait_until(wait)?;
         }
         let target = self.txs.target(&pool);
-        rt::block_on(run_op(target, op, sql.to_string(), to_params(params)))?.map_err(sql_err)
+        rt::block_on(run_op(target, op, sql.to_string(), to_params(params, self.pg)))?.map_err(sql_err)
     }
 
     /// Runs a statement; returns (rows affected, last insert id).
@@ -509,7 +678,7 @@ impl SqlConn {
             sched::wait_until(wait)?;
         }
         let task = sched::task_id();
-        let tx = rt::block_on(begin_tx(pool, sql))?.map_err(sql_err)?;
+        let tx = rt::block_on(begin_tx(pool, sql.to_string()))?.map_err(sql_err)?;
         self.txs.0.borrow_mut().insert(task, tx);
         Ok(())
     }
@@ -517,7 +686,7 @@ impl SqlConn {
     /// `COMMIT` / `ROLLBACK` of the calling task's transaction.
     pub(crate) fn end(&self, sql: &'static str) -> Result<(), String> {
         let tx = self.txs.0.borrow_mut().remove(&sched::task_id()).ok_or("no transaction is open in this task")?;
-        rt::block_on(end_tx(tx, sql))?.map_err(sql_err)
+        rt::block_on(end_tx(tx, sql.to_string()))?.map_err(sql_err)
     }
 
     /// Whether the calling task has a transaction open.
@@ -552,8 +721,22 @@ impl SqlValue {
         self.pool.clone().ok_or_else(|| "sql: database is closed".to_string())
     }
 
+    /// A `BEGIN` / `COMMIT` / `ROLLBACK` given to `run`, `exec`, `query` or
+    /// `one`: the task's transaction (a `COMMIT` with none open runs as it is).
+    fn manual_tx(&self, method: &str, args: &[Value]) -> Option<(&'static str, String)> {
+        if !matches!(method, "run" | "execute" | "query" | "one" | "exec") {
+            return None;
+        }
+        let Some(Value::Str(sql)) = args.first() else { return None };
+        let kind = tx_statement(sql)?;
+        if kind != "begin" && self.txs.mine().is_none() {
+            return None;
+        }
+        Some((kind, sql.to_string()))
+    }
+
     /// The statement a method runs: (op, sql, params, name for errors).
-    fn statement(method: &str, args: &[Value]) -> Result<Option<(Op, String, Vec<Param>)>, String> {
+    fn statement(&self, method: &str, args: &[Value]) -> Result<Option<(Op, String, Vec<Param>)>, String> {
         let (op, with_params) = match method {
             "run" | "execute" => (Op::Execute, true),
             "query" => (Op::Query, true),
@@ -569,7 +752,7 @@ impl SqlValue {
             return Err(format!("{}(sql) expects 1 argument", method));
         }
         let sql = str_arg(&args[0], method)?;
-        let params = if with_params { to_params(&params_arg(args.get(1))?) } else { Vec::new() };
+        let params = if with_params { to_params(&params_arg(args.get(1))?, is_pg(&self.url)) } else { Vec::new() };
         Ok(Some((op, sql, params)))
     }
 
@@ -582,10 +765,11 @@ impl SqlValue {
         }
     }
 
-    /// The work of `begin` / `commit` / `rollback` for the current task, as a future.
+    /// The work of `begin` / `commit` / `rollback` for the current task, as a
+    /// future (`sql`: the statement written by the program, else the plain one).
     #[allow(clippy::type_complexity)]
-    fn tx_op(&self, method: &str) -> Result<std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Tx>, sqlx::Error>> + Send>>, String> {
-        let sql = self.tx_sql(method);
+    fn tx_op(&self, method: &str, sql: Option<String>) -> Result<std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Tx>, sqlx::Error>> + Send>>, String> {
+        let sql = sql.unwrap_or_else(|| self.tx_sql(method).to_string());
         if method == "begin" {
             if self.txs.mine().is_some() {
                 return Err(io_err!("sql.begin: a transaction is already open in this task"));
@@ -612,15 +796,18 @@ fn finish(method: &str, r: Result<Out, sqlx::Error>) -> Result<Value, String> {
     }
 }
 
-/// A transaction step's outcome: the new transaction is the task's.
-fn finish_tx(method: &str, txs: &Txs, task: usize, r: Result<Option<Tx>, sqlx::Error>) -> Result<Value, String> {
-    match r.map_err(|e| io_err!("sql.{}: {}", method, e))? {
-        Some(tx) => {
-            txs.0.borrow_mut().insert(task, tx);
-        }
-        None => {}
+/// A transaction step's outcome: the new transaction is the task's. `caller`:
+/// the method the program called (`run("BEGIN")` gives what `run` gives).
+fn finish_tx(method: &str, caller: &str, txs: &Txs, task: usize, r: Result<Option<Tx>, sqlx::Error>) -> Result<Value, String> {
+    let what = if caller == method { method } else { caller };
+    if let Some(tx) = r.map_err(|e| io_err!("sql.{}: {}", what, e))? {
+        txs.0.borrow_mut().insert(task, tx);
     }
-    Ok(Value::Nil)
+    Ok(match caller {
+        "run" | "execute" => Value::Int(0),
+        "query" => Value::List(Rc::new(RefCell::new(Vec::new()))),
+        _ => Value::Nil,
+    })
 }
 
 impl FoguObject for SqlValue {
@@ -645,16 +832,21 @@ impl FoguObject for SqlValue {
         if !rt::concurrent() {
             return None;
         }
-        if matches!(method, "begin" | "commit" | "rollback") {
-            let fut = match self.tx_op(method) {
+        let manual = self.manual_tx(method, args);
+        if manual.is_some() || matches!(method, "begin" | "commit" | "rollback") {
+            let (kind, sql) = match manual {
+                Some((k, s)) => (k, Some(s)),
+                None => (method_kind(method), None),
+            };
+            let fut = match self.tx_op(kind, sql) {
                 Ok(f) => f,
                 Err(e) => return Some(Err(e)),
             };
-            let (txs, task, method) = (self.txs.clone(), sched::task_id(), method.to_string());
+            let (txs, task, kind, caller) = (self.txs.clone(), sched::task_id(), kind, method.to_string());
             let pending = rt::spawn(fut);
-            return Some(Ok(Box::new(move || pending.try_take().map(|r| finish_tx(&method, &txs, task, r)))));
+            return Some(Ok(Box::new(move || pending.try_take().map(|r| finish_tx(kind, &caller, &txs, task, r)))));
         }
-        let (op, sql, params) = match Self::statement(method, args) {
+        let (op, sql, params) = match self.statement(method, args) {
             Ok(Some(s)) => s,
             Ok(None) => return None,
             Err(e) => return Some(Err(e)),
@@ -679,15 +871,20 @@ impl FoguObject for SqlValue {
     }
 
     fn call(&mut self, method: &str, args: &[Value]) -> Result<Value, String> {
-        if let Some((op, sql, params)) = Self::statement(method, args)? {
+        if let Some((kind, sql)) = self.manual_tx(method, args) {
+            let fut = self.tx_op(kind, Some(sql))?;
+            let r = rt::tokio().block_on(fut);
+            return finish_tx(kind, method, &self.txs, sched::task_id(), r);
+        }
+        if let Some((op, sql, params)) = self.statement(method, args)? {
             let target = self.txs.target(&self.pool()?);
             return finish(method, rt::tokio().block_on(run_op(target, op, sql, params)));
         }
         match method {
             "begin" | "commit" | "rollback" => {
-                let fut = self.tx_op(method)?;
+                let fut = self.tx_op(method, None)?;
                 let r = rt::tokio().block_on(fut);
-                finish_tx(method, &self.txs, sched::task_id(), r)
+                finish_tx(method, method, &self.txs, sched::task_id(), r)
             }
             "close" => {
                 self.txs.0.borrow_mut().clear();
@@ -709,6 +906,14 @@ impl FoguObject for SqlValue {
 }
 
 // ---------- Helpers ----------
+
+fn method_kind(method: &str) -> &'static str {
+    match method {
+        "begin" => "begin",
+        "commit" => "commit",
+        _ => "rollback",
+    }
+}
 
 /// The URL scheme: `sqlite://x.db` and `sqlite::memory:` → `sqlite`.
 fn driver_name(url: &str) -> String {
@@ -750,11 +955,24 @@ fn row_to_map(row: PlainRow) -> Value {
             Cell2::Int(n) => Value::Int(n),
             Cell2::Float(f) => Value::Float(f),
             Cell2::Text(t) => Value::str(t),
-            Cell2::Blob(b) => Value::buffer(b),
+            other => cell_value(other),
         };
         map.insert(name.into(), v);
     }
     Value::Map(Rc::new(RefCell::new(map)))
+}
+
+fn cell_value(c: Cell2) -> Value {
+    match c {
+        Cell2::Null => Value::Nil,
+        Cell2::Bool(b) => Value::Bool(b),
+        Cell2::Int(n) => Value::Int(n),
+        Cell2::Float(f) => Value::Float(f),
+        Cell2::Text(t) => Value::str(t),
+        Cell2::Blob(b) => Value::buffer(b),
+        Cell2::Json(t) => crate::native::json::parse_value(&t).unwrap_or_else(|_| Value::str(t)),
+        Cell2::List(items) => Value::List(Rc::new(RefCell::new(items.into_iter().map(cell_value).collect()))),
+    }
 }
 
 /// A SQLite row: each value is read by what it really holds (SQLite's
@@ -830,16 +1048,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nulls_are_written_into_postgres_statements() {
-        let p = vec![Param::Int(1), Param::Null, Param::Str("x".into()), Param::Null];
-        let (sql, rest) = inline_nulls("INSERT INTO t VALUES ($1, $2, $3, $4) -- $2\n RETURNING '$2', \"$3\"", p);
-        assert_eq!(sql, "INSERT INTO t VALUES ($1, NULL, $2, NULL) -- $2\n RETURNING '$2', \"$3\"");
-        assert_eq!(rest, vec![Param::Int(1), Param::Str("x".into())]);
-        let (sql, rest) = inline_nulls("SELECT $1 WHERE a = $1 OR b = $2", vec![Param::Null, Param::Int(5)]);
-        assert_eq!(sql, "SELECT NULL WHERE a = NULL OR b = $1");
-        assert_eq!(rest, vec![Param::Int(5)]);
-        let (sql, _) = inline_nulls("SELECT $10, $1", (0..10).map(|i| if i == 0 { Param::Null } else { Param::Int(i) }).collect());
-        assert_eq!(sql, "SELECT $9, NULL");
-        assert_eq!(inline_nulls("SELECT $1", vec![Param::Int(1)]).0, "SELECT $1");
+    fn statements_that_need_the_pool() {
+        assert_eq!(tx_statement("BEGIN"), Some("begin"));
+        assert_eq!(tx_statement(" begin isolation level serializable; "), Some("begin"));
+        assert_eq!(tx_statement("START TRANSACTION"), Some("begin"));
+        assert_eq!(tx_statement("commit"), Some("commit"));
+        assert_eq!(tx_statement("END"), Some("commit"));
+        assert_eq!(tx_statement("ROLLBACK"), Some("rollback"));
+        assert_eq!(tx_statement("ROLLBACK TO SAVEPOINT a"), None);
+        assert_eq!(tx_statement("COMMIT AND CHAIN"), None);
+        assert_eq!(tx_statement("BEGIN; INSERT INTO t VALUES (1)"), None);
+        assert_eq!(tx_statement("SELECT 1"), None);
+        assert!(session_statement("SET search_path TO app"));
+        assert!(session_statement("set time zone 'UTC';"));
+        assert!(session_statement("RESET ALL"));
+        assert!(!session_statement("SET LOCAL statement_timeout = 1000"));
+        assert!(!session_statement("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"));
+        assert!(!session_statement("SET a = 1; SELECT 1"));
+        assert!(!session_statement("SELECT set_config('a', 'b', false)"));
+        assert_eq!(default_pool("postgres://u@h/db"), SERVER_POOL);
+        assert_eq!(default_pool("sqlite://x.db"), 1);
     }
 }

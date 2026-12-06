@@ -13,9 +13,9 @@ export const LanguageSection: React.FC<Props> = ({ onRun }) => {
         <h2 className="text-2xl font-bold">Variables and types</h2>
         <p>
           <code>let</code> creates a mutable variable; <code>const</code> a constant: the name
-          cannot be assigned again and what it holds — a map, a list, a struct — is not to be changed through it
-          (<code>cfg.port = 1</code>, <code>xs.push(1)</code>: <code>fogu check</code> warns, W0007, and Fogu 0.9.0 refuses it;
-          declare with <code>let</code> what the program changes). Scope is lexical, each <code>{`{ }`}</code> block creates a new scope and there is <strong>no hoisting</strong>.
+          cannot be assigned again and what it holds — a map, a list, a struct, with everything inside — cannot be changed, through any name
+          (<code>cfg.port = 1</code>, <code>xs.push(1)</code>: the runtime error <code>cannot change a value held by a const</code>, and <code>fogu check</code> warns earlier, W0007;
+          declare with <code>let</code> what the program changes, or change a copy: <code>xs.slice(0)</code>, <code>m.clone()</code>. Native objects and buffers are not frozen). Scope is lexical, each <code>{`{ }`}</code> block creates a new scope and there is <strong>no hoisting</strong>.
           Declaring the same name twice in the same scope is an error.
         </p>
         <DocCodeBlock

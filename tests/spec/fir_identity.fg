@@ -62,7 +62,7 @@ let mixed = []
 for i in 0..120 { mixed.push(i) }
 mixed[60] = "text"
 mixed[90] = 1.5
-const kept = leaves(mixed)
+let kept = leaves(mixed)
 kept.push(-1)
 print("kept", kept.len(), kept[62], kept[123])
 

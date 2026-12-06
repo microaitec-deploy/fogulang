@@ -3,7 +3,7 @@ import websocket from "fogu:websocket"
 import time from "fogu:time"
 
 const server = websocket.listen(0)?           // port 0: any free port
-const clients = []
+let clients = []
 
 // accept connections; each one gets its own task
 fg fn() {

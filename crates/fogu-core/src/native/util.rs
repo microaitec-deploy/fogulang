@@ -459,6 +459,44 @@ pub fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// [`url_decode`] that refuses what it would have to guess: a `%` not followed
+/// by two hex digits, or bytes that are not UTF-8 once decoded.
+pub fn url_decode_strict(s: &str) -> Result<String, String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let hex = |b: u8| (b as char).to_digit(16);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' => match (bytes.get(i + 1).and_then(|b| hex(*b)), bytes.get(i + 2).and_then(|b| hex(*b))) {
+                (Some(h), Some(l)) => {
+                    out.push((h * 16 + l) as u8);
+                    i += 2;
+                }
+                _ => return Err(format!("invalid percent-encoding in '{}'", s)),
+            },
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8(out).map_err(|_| format!("'{}' is not UTF-8 once decoded", s))
+}
+
+/// Adds a request header to a map of headers, keeping every value of a name
+/// that comes more than once (RFC 9110 §5.3: joined with ", "; `cookie` with "; ").
+pub fn add_request_header<S: std::hash::BuildHasher>(headers: &mut std::collections::HashMap<String, String, S>, name: String, value: String) {
+    match headers.get_mut(&name) {
+        Some(old) => {
+            old.push_str(if name == "cookie" { "; " } else { ", " });
+            old.push_str(&value);
+        }
+        None => {
+            headers.insert(name, value);
+        }
+    }
+}
+
 /// The process id (0 on WebAssembly, which has no processes).
 pub fn pid() -> u32 {
     if cfg!(target_family = "wasm") { 0 } else { std::process::id() }

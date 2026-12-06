@@ -1,0 +1,10 @@
+{all: [a, b], last: b, scope: [x y]}
+{a: [1, 2], b: [], c: []}
+{"accept":"text/html, application/json","cookie":"a=1; b=2"}
+200 {"a":["1","2"],"b":"x y"}
+200 {"name":"José"}
+400 form: the body is 'application/json', not application/x-www-form-urlencoded or multipart/form-data
+400 form: the body is 'text/plain', not application/x-www-form-urlencoded or multipart/form-data
+400 form: invalid percent-encoding in '%zz'
+400 form: invalid percent-encoding in '%4'
+400 form: '%FF' is not UTF-8 once decoded

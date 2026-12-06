@@ -1,0 +1,10 @@
+// The same for a map written in a hot loop, after many iterations that only read it.
+const seen = {a: 1}
+let n = 0
+let i = 0
+while i < 100000 {
+    n += seen["a"]
+    if i == 99999 { seen["b"] = n }
+    i += 1
+}
+print("not reached", n)

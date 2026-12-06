@@ -13,10 +13,10 @@ struct Node {
 
 // rows made in a loop, kept by a list of the function, each linked back to its page
 fn render(items) {
-    const page = { title: "items", total: 0 }
-    const rows = []
+    let page = { title: "items", total: 0 }
+    let rows = []
     for item in items {
-        const row = { name: item, page: page }
+        let row = { name: item, page: page }
         rows.push(row)
         row.page.total += 1
     }
@@ -27,11 +27,11 @@ print(render(["a", "b", "c"]))
 
 // a doubly linked list of structs, walked both ways
 fn chain(n) {
-    const first = new Node()
+    let first = new Node()
     first.value = 1
     let last = first
     for i in 2..n + 1 {
-        const node = new Node()
+        let node = new Node()
         node.value = i
         node.prev = last
         last.next = node
@@ -49,11 +49,11 @@ print(chain(5))
 
 // a graph under computed keys, with edges both ways
 fn graph(names) {
-    const nodes = {}
+    let nodes = {}
     for name in names { nodes[name] = { name: name, edges: [] } }
     for i in 0..names.len() - 1 {
-        const a = nodes[names[i]]
-        const b = nodes[names[i + 1]]
+        let a = nodes[names[i]]
+        let b = nodes[names[i + 1]]
         a.edges.push(b)
         b.edges.push(a)
     }
@@ -67,8 +67,8 @@ print(graph(["x", "y", "z"]))
 fn pairs(n) {
     let sum = 0
     for i in 0..n {
-        const a = { n: i }
-        const b = { n: i * 2, peer: a }
+        let a = { n: i }
+        let b = { n: i * 2, peer: a }
         a.peer = b
         sum += a.peer.n + b.peer.n
     }
@@ -82,8 +82,8 @@ fn half(x: int): (int, error) {
     return x / 2, nil
 }
 fn ways(x: int): (str, error) {
-    const box = { x: x }
-    const lid = { box: box }
+    let box = { x: x }
+    let lid = { box: box }
     box.lid = lid
     defer print("  leaving ways", x)
     if x == 0 { return "zero", nil }
@@ -96,17 +96,17 @@ print(ways(7))
 
 // what is read out of such a container and returned is whole
 fn inside(shared) {
-    const holder = { shared: shared, own: { label: "mine", list: [1, 2, 3] } }
-    const back = { holder: holder }
+    let holder = { shared: shared, own: { label: "mine", list: [1, 2, 3] } }
+    let back = { holder: holder }
     holder.back = back
     return holder.own                            // not a local: a value of its own
 }
-const kept = [10, 20]
+let kept = [10, 20]
 const own = inside(kept)
 print(own, kept)
 fn foreign(shared) {
-    const holder = { shared: shared }
-    const back = { holder: holder }
+    let holder = { shared: shared }
+    let back = { holder: holder }
     holder.back = back
     shared.push(30)
     return shared.len()
@@ -115,31 +115,31 @@ print(foreign(kept), kept)                       // the caller's list is the cal
 
 // what does leave is left alone: returned, captured, stored outside, sent
 fn returned() {
-    const a = { n: 1 }
-    const b = { a: a }
+    let a = { n: 1 }
+    let b = { a: a }
     a.b = b
     return a
 }
 print(returned().b.a.n)
 fn captured() {
-    const a = { n: 2 }
-    const b = { a: a }
+    let a = { n: 2 }
+    let b = { a: a }
     a.b = b
     return () => a.b.a.n
 }
 print(captured()())
-const registry = []
+let registry = []
 fn stored() {
-    const a = { n: 3 }
-    const b = { a: a }
+    let a = { n: 3 }
+    let b = { a: a }
     a.b = b
     registry.push(b)
 }
 stored()
 print(registry[0].a.b.a.n)
 fn sent(out) {
-    const a = { n: 4 }
-    const b = { a: a }
+    let a = { n: 4 }
+    let b = { a: a }
     a.b = b
     out <- a
 }
@@ -149,14 +149,14 @@ print((<-pipe).b.a.n)
 
 // natives that only read, a helper with structures of its own, tasks
 fn helper(n) {
-    const up = { n: n }
-    const down = { up: up }
+    let up = { n: n }
+    let down = { up: up }
     up.down = down
     return down.up.n * 2
 }
 fn report(n) {
-    const data = { n: n, parts: [] }
-    const meta = { data: data }
+    let data = { n: n, parts: [] }
+    let meta = { data: data }
     data.meta = meta
     for i in 0..3 { data.parts.push(helper(i)) }
     print(" ", len(data.parts), json.stringify(data.parts), typeof(meta))
@@ -167,8 +167,8 @@ const wg = sync.WaitGroup()
 let done = 0
 fn task(id) {
     defer wg.done()
-    const mine = { id: id }
-    const link = { mine: mine }
+    let mine = { id: id }
+    let link = { mine: mine }
     mine.link = link
     done += link.mine.id
 }
@@ -182,8 +182,8 @@ print(done)
 // the value of an if branch lives on around it
 fn choose(flag) {
     const picked = if flag {
-        const a = { name: "a" }
-        const b = { a: a }
+        let a = { name: "a" }
+        let b = { a: a }
         a.b = b
         a
     } else {

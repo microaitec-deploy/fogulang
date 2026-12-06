@@ -17,7 +17,7 @@ fs.writeText("notes.tmp.txt", "the fox and the dog\nthe end of the story, and th
 const text = fs.readText(opts.file)?
 
 // count, ignoring case and punctuation
-const counts = {}
+let counts = {}
 for line in text.lower().lines() {
     for raw in line.split(" ") {
         const word = raw.replace(",", "").trim()

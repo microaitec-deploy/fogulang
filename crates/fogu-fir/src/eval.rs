@@ -124,7 +124,7 @@ impl<'g> Machine<'g> {
                     (Some(c), Some(EV::Clos(gc))) => Rc::ptr_eq(c, gc),
                     _ => false,
                 };
-                let facts = Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() };
+                let facts = Facts { params, self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), frozen: Vec::new(), natives: Vec::new() };
                 let key = (idx, facts.clone());
                 if !self.cache.contains_key(&key) {
                     let nu = match num::specialize(g, idx, &facts, true) {

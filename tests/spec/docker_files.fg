@@ -33,7 +33,7 @@ print(q.text)
 // ---------- compose files ----------
 docker.writeCompose("compose.tmp.yaml", { volumes: { data: {} }, services: { web: { ports: ["8080:80"], image: "nginx:alpine", environment: { X: "1" }, depends_on: ["db"] }, db: { image: "postgres:17", volumes: ["data:/var/lib/postgresql/data"] } } })?
 print(fs.readText("compose.tmp.yaml")?)
-const c = docker.readCompose("compose.tmp.yaml")?
+let c = docker.readCompose("compose.tmp.yaml")?
 c.services.web.restart = "always"
 print(docker.composeString({ services: { web: c.services.web } }))
 print(docker.compose("compose.tmp.yaml", { project: "shop" }), docker.service("api").name)

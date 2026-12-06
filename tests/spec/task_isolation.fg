@@ -17,7 +17,7 @@ for t in ["a", "b", "c"] {
         out <- r[1].message
     }(t)
 }
-const got = []
+let got = []
 for i in 0..3 { got.push(<-out) }
 print(got.sort())
 

@@ -3,6 +3,8 @@
 #[cfg(not(target_family = "wasm"))]
 pub mod sql;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) mod sql_pg;
+#[cfg(not(target_family = "wasm"))]
 pub mod orm;
 #[cfg(not(target_family = "wasm"))]
 pub mod kv;

@@ -49,6 +49,96 @@ pub enum Value {
     Error(Rc<ErrorValue>),
 }
 
+/// The error of a write to a value a `const` holds (`docs/architecture/const-freeze.md`).
+pub const FROZEN: &str = "cannot change a value held by a const";
+
+#[cold]
+#[inline(never)]
+fn frozen() -> String {
+    FROZEN.to_string()
+}
+
+/// A list, map, sized list or struct instance, to write to: the borrow a
+/// program's write takes. It fails, with the error the program is given, when
+/// a `const` holds the value (or the value is being read, which a write would
+/// have panicked on).
+#[inline]
+pub fn wr<T>(cell: &RefCell<T>) -> Result<std::cell::RefMut<'_, T>, String> {
+    cell.try_borrow_mut().map_err(|_| frozen())
+}
+
+/// Is this container frozen (or being read)? What compiled code asks before
+/// it takes a loop that writes to it.
+#[inline]
+pub fn is_frozen<T>(cell: &RefCell<T>) -> bool {
+    cell.try_borrow_mut().is_err()
+}
+
+/// Takes the shared borrow that is never given back; false when the
+/// container was frozen already.
+fn hold<T>(cell: &RefCell<T>) -> bool {
+    if cell.try_borrow_mut().is_err() {
+        return false;
+    }
+    std::mem::forget(cell.borrow());
+    true
+}
+
+/// What a `const` declaration does to the value it takes: the value can no
+/// longer be changed, through any name — the container, and every container
+/// reachable from it. Freezing is a shared borrow of the `RefCell` that is
+/// never returned, so reads cost nothing more and every write fails the test
+/// it was already making. Native objects, buffers, functions and modules are
+/// left as they are.
+#[inline]
+pub fn freeze(v: &Value) {
+    if matches!(v, Value::List(_) | Value::Map(_) | Value::Array(_) | Value::Struct(_) | Value::Tuple(_)) {
+        freeze_deep(v);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn freeze_deep(v: &Value) {
+    let inner = |x: &Value| matches!(x, Value::List(_) | Value::Map(_) | Value::Array(_) | Value::Struct(_) | Value::Tuple(_));
+    // A list of work, not recursion: a long chain of nodes must not use the stack.
+    // It holds addresses, not clones (no reference count touched per element):
+    // every address is an element of a container frozen just before — which can
+    // no longer change, so the element stays where it is — or of a tuple, which
+    // never changes; and `v`, which keeps all of them alive, outlives the walk.
+    let mut todo: Vec<*const Value> = vec![v as *const Value];
+    while let Some(p) = todo.pop() {
+        // SAFETY: see above
+        let v = unsafe { &*p };
+        match v {
+            Value::List(l) => {
+                if hold(l) {
+                    // SAFETY: frozen: only shared borrows can exist from now on
+                    let items = unsafe { &*l.as_ptr() };
+                    todo.extend(items.iter().filter(|x| inner(x)).map(|x| x as *const Value));
+                }
+            }
+            Value::Map(m) => {
+                if hold(m) {
+                    let items = unsafe { &*m.as_ptr() };
+                    todo.extend(items.values().filter(|x| inner(x)).map(|x| x as *const Value));
+                }
+            }
+            Value::Struct(s) => {
+                if hold(s) {
+                    let items = unsafe { &*s.as_ptr() };
+                    todo.extend(items.values.iter().filter(|x| inner(x)).map(|x| x as *const Value));
+                }
+            }
+            Value::Array(a) => {
+                hold(a);
+            }
+            Value::Tuple(t) => todo.extend(t.iter().filter(|x| inner(x)).map(|x| x as *const Value)),
+            _ => {}
+        }
+    }
+}
+
 /// The interned names of a parameter list (for [`FnValue::param_syms`]).
 pub fn param_syms(params: &[String]) -> Vec<super::symbol::Sym> {
     params.iter().map(|p| super::symbol::intern(p)).collect()

@@ -359,10 +359,10 @@ const name: str | nil = nil
 ### 8.2 Lists
 
 ```fogu
-const values = [1, 2, 3]
+let values = [1, 2, 3]
 ```
 
-Lists are ordered and mutable.
+Lists are ordered and mutable (one held by a `const` is frozen, §7).
 
 Operations:
 
@@ -568,19 +568,26 @@ Immutable binding:
 const name = "Fogu"
 ```
 
-`const` declares a constant: the binding is immutable, and what it holds is not to be changed
-through it (`fogu check` warns, W0007; an error from Fogu 0.9.0). Another name of the same value may
-still change it.
+`const` declares a constant, and a constant is absolute: the name cannot be assigned again
+(so its type cannot change), and **the value it holds cannot be changed** — not through that
+name, not through another name of the same value, not by a function that receives it. A list,
+a map, a sized list or a struct instance taken by a `const` is frozen, with everything
+reachable from it; a write to it is the runtime error `cannot change a value held by a const`
+(`fogu check` warns earlier where it can see the write, W0007). To change it, declare it with
+`let`, or change a copy (`xs.slice(0)`, `m.clone()`): a copy is a new value.
+Native objects (a connection, a channel, a `WaitGroup`), buffers and functions are not frozen:
+on them `const` protects the name. A loop variable and a parameter are not `const`
+declarations.
 
 Example:
 
 ```fogu
 const list = [1, 2]
+list.push(3)            // runtime error: cannot change a value held by a const
 
-list.push(3)
+let copy = list.slice(0)
+copy.push(3)            // valid: `copy` is another value; `list` is still [1, 2]
 ```
-
-is valid.
 
 ---
 

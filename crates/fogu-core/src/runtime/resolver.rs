@@ -924,7 +924,7 @@ impl Resolver<'_> {
             None => "this assignment changes it".to_string(),
         };
         self.warnings.push(format!(
-            "line {}: const '{}' is changed: {} (an error from Fogu 0.9.0; declare it with 'let')",
+            "line {}: const '{}' is changed: {} (an error when it runs; declare it with 'let')",
             self.line, name, how
         ));
     }

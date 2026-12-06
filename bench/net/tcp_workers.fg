@@ -71,7 +71,7 @@ fn serve(seconds) {
     return { accepted: accepted }
 }
 `
-const workers = []
+let workers = []
 for i in 0..n {
     workers.push(sync.Worker(code)?)
 }
@@ -91,7 +91,7 @@ if seconds == 0 {
     Fogu.signal.wait()
 } else {
     let total = 0
-    const counts = []
+    let counts = []
     for k in 0..n {
         const i, r, err = <-results
         if err == nil { counts.push(r.accepted); total = total + r.accepted } else { counts.push(-1) }

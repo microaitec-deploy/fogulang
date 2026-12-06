@@ -1,0 +1,43 @@
+// Fixes from an external report: 405 with Allow, a response header that cannot be
+// sent, a database server that cannot be reached, RSA that lets other tasks run.
+import web from "fogu:web"
+import http from "fogu:http"
+import sql from "fogu:sql"
+import time from "fogu:time"
+import crypto from "fogu:crypto"
+
+const app = web.app()
+app.get("/a", (ctx) => "get").post("/a", (ctx) => "post").delete("/b", (ctx) => "del")
+    .get("/r", (ctx) => web.redirect("/x\r\nSet-Cookie: a=b"))
+    .get("/j", (ctx) => web.json({ ok: true }, { headers: { "x-a": "v\r\nx-b: w" } }))
+app.listen(18571, { quiet: true })?
+
+// a path that exists, with another method: 405 and the methods it has (404 only when no route matches)
+fn probe(method, path) {
+    const r = http.request({ url: "http://127.0.0.1:18571" + path, method: method })?
+    return [r.status, r.headers["allow"]]
+}
+print(probe("PUT", "/a"), probe("GET", "/b"), probe("GET", "/none"), probe("GET", "/a"))
+
+// a header value with a line break cannot be sent: a 500, never a 200 with an empty body
+const r1 = http.get("http://127.0.0.1:18571/r", { redirects: 0 })?
+const r2 = http.get("http://127.0.0.1:18571/j")?
+print(r1.status, r1.headers["set-cookie"], r2.status, r2.headers["x-b"])
+
+// nothing listens on the port: the error comes at once, and names the server
+const t0 = time.monotonic()
+const [db, err] = sql.open("postgres://u:p@127.0.0.1:1/db")
+print(db, str(err).starts_with("error: sql.open: cannot reach the database server at 127.0.0.1:1"), time.monotonic() - t0 < 5)
+
+// making an RSA key takes long: the other tasks run meanwhile
+let ticks = 0
+let stop = false
+fg fn() {
+    while !stop {
+        ticks += 1
+        time.delay(1ms)
+    }
+}()
+const [keys, kerr] = crypto.generateKeyPair("rsa", { bits: 3072 })
+stop = true
+print(kerr, typeof(keys), ticks > 3)

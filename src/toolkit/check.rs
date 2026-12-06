@@ -19,7 +19,7 @@ recursively (skipping hidden folders, node_modules, target, dist and
 fogu_modules); without paths, every .fg file under the current folder.
 
 Warnings: unused variables and imports, unreachable code, shadowed variables,
-a const whose content is changed through it (an error from Fogu 0.9.0)
+a const whose content is changed through it (an error when it runs)
 (prefix a name with '_' to silence the warnings about it).
 
 Options:

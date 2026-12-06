@@ -14,10 +14,10 @@ fn rss() {
 }
 
 fn handle(id) {
-    const page = { id: id, title: "orders" }
-    const rows = []
+    let page = { id: id, title: "orders" }
+    let rows = []
     for i in 0..4 {
-        const row = { n: i, page: page }         // each row knows its page
+        let row = { n: i, page: page }         // each row knows its page
         rows.push(row)
     }
     page.rows = rows                              // and the page its rows: a cycle

@@ -4,7 +4,7 @@ import socketio from "fogu:socketio"
 import time from "fogu:time"
 
 const io = socketio.server()
-const order = []
+let order = []
 io.use((socket) => { order.push("log " + str(socket.auth?.token ?? "none")) })
 io.use((socket) => {
     if socket.auth?.token != "s3cret" { return error("unauthorized") }

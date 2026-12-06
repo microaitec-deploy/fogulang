@@ -1,0 +1,9 @@
+import ffi from "fogu:ffi"
+
+// a freed block is refused by every pointer into it
+const xs = ffi.new("f64", 2)
+const second = xs.add(1)
+second.write(1.5)
+print(second.read())
+ffi.free(xs)
+print(second.read())

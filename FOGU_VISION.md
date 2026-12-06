@@ -78,6 +78,42 @@ Each domain is documented with the boards, systems and services that are
    slower than the one before (`CLAUDE.md`). Publicly, numbers are technical
    information with their method, versions and code, not a headline.
 
+## Growing without fragmenting
+
+Fogu was not made to replace Rust, Go, Python or JavaScript. It was made to bring
+capabilities that usually live in separate technologies into one experience. So the
+question for a new capability is not whether Fogu should have it, but **how it enters
+without the language becoming several languages**.
+
+**The identity.** Five words, and every decision is checked against them:
+
+| | |
+|---|---|
+| **Easy** | simple things stay simple; a feature for experts does not make a script harder to write |
+| **Fast** | the work a program does should not need another language |
+| **Safe** | a mistake is an error with a line, not corrupted memory or silent data loss |
+| **Predictable** | the same program gives the same result on every engine and every platform |
+| **Efficient** | no cost for what a program does not use |
+
+**One way in for each kind of capability.** Fogu does not grow by adding features side by
+side. It grows through two named boundaries, each with one model:
+
+- **FNI — Fogu Native Interoperability.** How Fogu uses what already exists: native
+  libraries (C ABI), the operating system's APIs, existing ecosystems. FNI is `fogu:ffi`:
+  functions, callbacks, pointers, addresses and struct layouts. Low-level access lives
+  *there and only there* — the language itself has no pointer type, no address-of
+  operator and no manual memory. A program that never imports `fogu:ffi` cannot touch
+  raw memory. Design: [docs/architecture/fni.md](docs/architecture/fni.md).
+- **FDE — Fogu Distributed Execution.** How Fogu runs across cores, processes and
+  machines: `fg` tasks, `sync.Worker`, channels, brokers and remote hosts are steps of
+  one model (a task, a message, an error value), not separate frameworks. A capability
+  that distributes work is accepted when it is that model, further away.
+
+**What is protected while Fogu grows:** simplicity, coherence, efficiency,
+interoperability, predictability, and evolution in small steps. The risk is not ambition;
+it is losing architectural coherence. A capability that cannot enter through an existing
+model waits until it can.
+
 ## The fundamental rule
 
 > **No feature, change or improvement may compromise Fogu's performance, efficiency or
@@ -119,8 +155,9 @@ architectural change requires.
 ## What Fogu is not
 
 - **Not a systems language.** No manual memory management, no unsafe code in
-  Fogu programs. Rust is the foundation of the implementation, not part of the
-  identity.
+  the language. Raw memory exists only behind `fogu:ffi`, the boundary to native
+  code (FNI, above), where every pointer Fogu made is bounds-checked. Rust is the
+  foundation of the implementation, not part of the identity.
 - **Not a garbage-collector project.** Values are reference-counted. A tracing
   collector is added only if a measured, real program needs it.
 - **Not everything for everyone.** A module, a target or a board enters the

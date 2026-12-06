@@ -110,6 +110,8 @@ pub enum Op {
     /// `const [a, b] = R[A]`: `C` registers from `R[B]`; the flag: the value
     /// is a list written in the declaration (`interpreter::destructure`).
     Destructure(Reg, Reg, u16, bool),
+    /// `const` took `R[A]`: the value can no longer be changed (`value::freeze`).
+    Freeze(Reg),
     /// A parameter's annotation (`types[B]`).
     CheckParam(Reg, u16),
     /// `let x: T = R[A]` (`types[B]`).

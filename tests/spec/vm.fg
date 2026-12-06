@@ -1,7 +1,7 @@
 import vm from "fogu:vm"
 
 print(vm.runInNewContext("x * 2 + y", { x: 20, y: 2 })?)
-const ctx = vm.createContext({ count: 0 })
+let ctx = vm.createContext({ count: 0 })
 vm.runInContext("count += 1; let msg = `count is ${count}`", ctx)?
 vm.runInContext("count += 1", ctx)?
 print(ctx.sandbox.count, ctx.msg, vm.isContext(ctx), vm.isContext({}))

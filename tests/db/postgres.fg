@@ -1,0 +1,78 @@
+// PostgreSQL types, the pool and transactions written as statements.
+// Needs a server: sh tests/db/run.sh (FOGU_PG_URL=postgres://user:pw@host/db)
+import sql from "fogu:sql"
+import time from "fogu:time"
+
+const url = Fogu.env.FOGU_PG_URL ?? "postgres://fogu:fogu@127.0.0.1:55432/fogu"
+const db = sql.open(url)?
+print("pool", db.pool)
+
+db.exec("DROP TABLE IF EXISTS fogu_types; DROP TYPE IF EXISTS mood")?
+db.exec("CREATE TYPE mood AS ENUM ('sad', 'happy')")?
+db.exec(`CREATE TABLE fogu_types (
+    id uuid PRIMARY KEY, born date, seen timestamptz, at timestamp, t time,
+    data jsonb, j json, tags text[], nums int[], price numeric(10, 3), ip inet, net cidr,
+    m mood, span interval, small int2, n int4, big int8, f float4, b bool, raw bytea, note text)`)?
+
+// written straight from Fogu values: the server says what each $n is
+const id = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+const n = db.run("INSERT INTO fogu_types VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)", [
+    id, "2025-12-06", "2025-12-06T10:30:00.25Z", "2025-12-06 10:30:00", "08:15:30.5",
+    { name: "Ana", roles: ["admin"], age: 30 }, [1, 2, 3], ["a", "b c", "say \"hi\""], [1, 2, 3], 12.5, "10.0.0.1", "10.0.0.0/24",
+    "happy", "1 day 02:03:04", 7, 42, 9007199254740993, 1.5, true, bytes("hi"), nil,
+])?
+print("inserted", n)
+
+const r = db.one("SELECT * FROM fogu_types WHERE id = $1", [id])?
+print(r.id, typeof(r.id))
+print(r.born, r.seen, r.at, r.t)
+print(r.data.name, r.data.roles[0], r.data.age, typeof(r.data))
+print(r.j, typeof(r.j))
+print(r.tags, len(r.tags))
+print(r.nums, r.nums[1] + 1)
+print(r.price, typeof(r.price))
+print(r.ip, r.net, r.m, r.span)
+print(r.small, r.n, r.big, r.f, r.b, r.raw.toString(), r.note)
+
+// the same uuid without hyphens finds the row; a bad one is the server's error
+print(db.one("SELECT count(*) AS c FROM fogu_types WHERE id = $1", ["A0EEBC999C0B4EF8BB6D6BB9BD380A11"])?.c)
+const [_, bad] = db.query("SELECT * FROM fogu_types WHERE id = $1", ["nope"])
+print(bad.message.contains("invalid input syntax for type uuid"))
+
+// arrays, NULLs and expressions
+const a = db.one("SELECT ARRAY[[1, 2], [3, 4]] AS m, ARRAY['x', NULL] AS s, '{}'::int[] AS e, NULL::uuid AS u, $1 AS echo, $2::int + 1 AS two", ["plain", 1])?
+print(a.m, a.s, a.e, a.u, a.echo, a.two)
+print(db.one("SELECT 'NaN'::numeric AS x, -0.05::numeric AS y, 'infinity'::date AS d, '-1 mon'::interval AS i, '::1'::inet AS v6")?)
+print(db.one("SELECT $1::text[] AS t, $2::numeric * 2 AS d, $3::date + 1 AS next", [["q"], 2, "2025-12-31"])?)
+print(len(db.query("SELECT * FROM fogu_types WHERE tags @> $1", [["a"]])?))
+
+// ten statements of 200 ms run at once on the default pool
+const t0 = time.monotonic()
+let done = 0
+const ch = chan(10)
+for i in 0..10 {
+    fg () => { ch <- db.one("SELECT pg_sleep(0.2) AS s") }()
+}
+for i in 0..10 { <-ch; done = done + 1 }
+const ms = (time.monotonic() - t0) * 1000
+print("concurrent", done, ms < 1000)
+
+// a transaction written as statements stays on one connection
+db.run("BEGIN")?
+db.run("INSERT INTO fogu_types (id) VALUES ($1)", ["b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"])?
+print("in tx", db.inTransaction, db.one("SELECT count(*) AS c FROM fogu_types")?.c)
+db.run("ROLLBACK")?
+print("after rollback", db.inTransaction, db.one("SELECT count(*) AS c FROM fogu_types")?.c)
+
+// a session setting reaches every connection
+db.run("SET application_name = 'fogu-test'")?
+let names = []
+const ch2 = chan(10)
+for i in 0..10 {
+    fg () => { ch2 <- db.one("SELECT current_setting('application_name') AS a, pg_sleep(0.05)").a }()
+}
+for i in 0..10 { names.push(<-ch2) }
+print("session", len(names.filter((x) => x == "fogu-test")))
+
+db.exec("DROP TABLE fogu_types; DROP TYPE mood")?
+db.close()

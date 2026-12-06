@@ -54,6 +54,7 @@ struct Server {
     id: u64,
     listener: TcpListener,
     opts: Rc<ServerOptions>,
+    closer: std::sync::Arc<http::Closer>,
 }
 
 /// Where a connection is, for the sweeper.
@@ -82,12 +83,20 @@ struct Shared {
     gone: Cell<bool>,
     /// the gate of the streamed body being sent
     stream: RefCell<Option<sched::Gate>>,
+    /// the server's: once it is closed, the connection ends when it is idle
+    closer: std::sync::Arc<http::Closer>,
 }
 
 impl Shared {
     fn arm(&self, phase: Phase, timeout: Option<Duration>) {
         self.phase.set(phase);
         self.deadline.set(timeout.map(|t| Instant::now() + t));
+        // waiting for the next request of a closed server: there is none
+        if phase == Phase::Head && self.closer.is_closed() {
+            self.deadline.set(None);
+            self.expired.set(true);
+            let _ = self.sock.shutdown(Shutdown::Read);
+        }
     }
 }
 
@@ -118,11 +127,11 @@ thread_local! {
 }
 
 /// A bound listener to serve from this thread (`start_queued` starts it).
-pub fn queue(id: u64, listener: TcpListener, opts: ServerOptions) {
+pub fn queue(id: u64, listener: TcpListener, opts: ServerOptions, closer: std::sync::Arc<http::Closer>) {
     let shortest = [Some(opts.header_timeout), Some(opts.read_timeout), opts.handler_timeout].into_iter().flatten().min().unwrap_or(Duration::from_secs(1));
     let tick = (shortest / 4).clamp(Duration::from_millis(10), Duration::from_secs(1));
     TICK.with(|t| t.set(t.get().min(tick)));
-    QUEUED.with(|q| q.borrow_mut().push(Server { id, listener, opts: Rc::new(opts) }));
+    QUEUED.with(|q| q.borrow_mut().push(Server { id, listener, opts: Rc::new(opts), closer }));
 }
 
 /// Starts the accept task of every queued server.
@@ -150,6 +159,14 @@ fn pause(d: Duration) -> Result<(), String> {
 fn accept_loop(server: Server, it: &Interpreter, env: Rc<RefCell<Environment>>) -> Result<(), String> {
     let fd = server.listener.as_raw_fd();
     loop {
+        // closed (`server.close()`): the connections already accepted are served,
+        // the listener is closed, and the port is free
+        if server.closer.is_closed() {
+            reactor::forget(fd);
+            drop(server);
+            http::server_ended();
+            return Ok(());
+        }
         match server.listener.accept() {
             Ok((sock, remote)) => {
                 // (answers are written in one piece: nothing to gain from Nagle's delay)
@@ -164,6 +181,7 @@ fn accept_loop(server: Server, it: &Interpreter, env: Rc<RefCell<Environment>>) 
                     expired: Cell::new(false),
                     gone: Cell::new(false),
                     stream: RefCell::new(None),
+                    closer: std::sync::Arc::clone(&server.closer),
                 });
                 CONNS.with(|c| c.borrow_mut().insert(fd, Rc::clone(&shared)));
                 let conn = Box::new(Conn {
@@ -205,6 +223,8 @@ fn accept_loop(server: Server, it: &Interpreter, env: Rc<RefCell<Environment>>) 
                 sched::wait_until_on(Some(&gate), || open(&gate))?;
             }
             Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::ConnectionAborted) => {}
+            // the listener was shut down by `close()`: the top of the loop ends it
+            Err(_) if server.closer.is_closed() => {}
             Err(e) => {
                 // out of descriptors…: let connections finish before trying again
                 eprintln!("http.serve: accept: {}", e);
@@ -332,6 +352,21 @@ fn worker(it: &Interpreter) -> Result<(), String> {
 
 /// Acts on the connections whose deadline passed; false when none is open
 /// (the sweeper ends, the next connection starts another).
+/// `server.close()`, on this thread: the connections of that server that wait
+/// for a request end now (the task waiting on one reads the end of its stream);
+/// one in the middle of a request is answered first, then ends (`close_after`).
+pub fn close_idle(closer: &std::sync::Arc<http::Closer>) {
+    CONNS.with(|c| {
+        for s in c.borrow().values() {
+            if std::sync::Arc::ptr_eq(&s.closer, closer) && s.phase.get() == Phase::Head {
+                s.deadline.set(None);
+                s.expired.set(true);
+                let _ = s.sock.shutdown(Shutdown::Read);
+            }
+        }
+    });
+}
+
 fn sweep() -> bool {
     let now = Instant::now();
     let any = CONNS.with(|c| {
@@ -481,7 +516,7 @@ fn parse_head(data: &[u8], opts: &ServerOptions) -> Parsed {
             "range" => ranged = true,
             _ => {}
         }
-        headers.insert(name, value);
+        crate::native::util::add_request_header(&mut headers, name, value);
     }
     let body = if encoded {
         // a length next to an encoding is how requests are smuggled past a
@@ -867,6 +902,7 @@ impl Conn {
                 upgrade,
                 remote: self.remote.clone(),
                 static_guard: false,
+                http2: false,
             })
             .to_value();
             let Some(handler) = http::handler_of(self.server) else {
@@ -967,10 +1003,11 @@ impl Conn {
                 let filled = {
                     let b = inner.borrow();
                     let any = b.as_any();
+                    // (a header that cannot be sent: `plain_of` below answers 500)
                     if let Some(r) = any.downcast_ref::<crate::native::web::ResponseValue>() {
-                        if r.file.is_none() { Some(self.fill(r.status, &r.headers, r.body.as_bytes(), meta)) } else { None }
+                        if r.file.is_none() && http::headers_sendable(&r.headers) { Some(self.fill(r.status, &r.headers, r.body.as_bytes(), meta)) } else { None }
                     } else {
-                        any.downcast_ref::<http::ResponseValue>().map(|r| self.fill(r.status, &r.headers, r.body.as_bytes(), meta))
+                        any.downcast_ref::<http::ResponseValue>().filter(|r| http::headers_sendable(&r.headers)).map(|r| self.fill(r.status, &r.headers, r.body.as_bytes(), meta))
                     }
                 };
                 if let Some(keep) = filled {

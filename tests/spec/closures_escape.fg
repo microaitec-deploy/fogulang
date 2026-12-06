@@ -27,8 +27,8 @@ const h = makeHelper()
 print(h(), h())
 
 // 3. stored in a global structure, the function itself returns nothing
-const registry = []
-const handlers = {}
+let registry = []
+let handlers = {}
 fn register(name) {
     let calls = 0
     fn handle() {
@@ -65,7 +65,7 @@ print(pair(10), pair(7))
 // 5. a map of functions that refer to each other and to shared state
 fn makeAccount() {
     let balance = 0
-    const acc = {}
+    let acc = {}
     acc.deposit = fn(x) {
         balance += x
         return acc.get()
@@ -91,7 +91,7 @@ const box = makeBox()
 print(box.f())
 
 // 7. closures created in a loop keep their own iteration
-const fns = []
+let fns = []
 for i in 0..3 {
     let doubled = i * 2
     fns.push(fn() { return doubled })
@@ -139,7 +139,7 @@ struct Counter2 {
     }
 }
 fn makeInc() {
-    const c = new Counter2()
+    let c = new Counter2()
     return c.inc
 }
 const inc2 = makeInc()

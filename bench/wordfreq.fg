@@ -9,7 +9,7 @@ fn rnd(n) {
 }
 
 const syl = ["ka", "to", "mi", "re", "su", "no", "la", "pe", "di", "vu"]
-const vocab = []
+let vocab = []
 for i in 0..2000 {
     vocab.push(syl[i % 10] + syl[(i / 10) % 10] + syl[(i / 100) % 10] + str(i / 1000))
 }
@@ -17,9 +17,9 @@ for i in 0..2000 {
 // ten words per line, the frequent ones far more often; each line starts with
 // a word in capitals and ends with a full stop, to be undone when counting
 fn makeText(lines) {
-    const out = []
+    let out = []
     for l in 0..lines {
-        const words = []
+        let words = []
         for w in 0..10 {
             const a = rnd(2000)
             const b = rnd(2000)
@@ -32,7 +32,7 @@ fn makeText(lines) {
 }
 
 fn count(text) {
-    const counts = {}
+    let counts = {}
     for line in text.split("\n") {
         if len(line) == 0 { continue }
         for w in line.lower().replace(".", "").split(" ") {

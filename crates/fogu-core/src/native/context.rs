@@ -164,7 +164,9 @@ impl NativeContext {
             Value::Str(s) => s
                 .parse::<i64>()
                 .map(Value::Int)
-                .map_err(|_| format!("cannot convert '{}' to int", s)),
+                // text is data (a form field, a file, a query): what is not a number is an
+                // error value the program decides about, not the end of the program
+                .map_err(|_| io_err!("cannot convert '{}' to int", s)),
             Value::Bool(b) => Ok(Value::Int(if *b { 1 } else { 0 })),
             other => Err(format!(
                 "cannot convert '{}' to int",
@@ -178,7 +180,7 @@ impl NativeContext {
             Value::Str(s) => s
                 .parse::<f64>()
                 .map(Value::Float)
-                .map_err(|_| format!("cannot convert '{}' to float", s)),
+                .map_err(|_| io_err!("cannot convert '{}' to float", s)),
             other => Err(format!(
                 "cannot convert '{}' to float",
                 other.type_name()

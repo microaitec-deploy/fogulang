@@ -378,6 +378,8 @@ fn plan(method: &str, url: &Value, body: Option<&Value>, o: Option<&Value>) -> R
 /// The response, as plain data.
 struct Got {
     status: u16,
+    /// "HTTP/2", "HTTP/1.1"
+    version: &'static str,
     url: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
@@ -490,6 +492,7 @@ fn send(p: Plan) -> Result<Got, String> {
     }
     let mut resp = req.send().map_err(|e| io_err!("{}: {}", what, crate::native::http::error_chain(&e)))?;
     let status = resp.status().as_u16();
+    let version = version_name(resp.version());
     let url = resp.url().to_string();
     let headers = resp
         .headers()
@@ -502,13 +505,23 @@ fn send(p: Plan) -> Result<Got, String> {
         }
         let mut f = std::fs::File::create(&path).map_err(|e| io_err!("http.download: {}: {}", path, e))?;
         let n = resp.copy_to(&mut f).map_err(|e| io_err!("http.download: {}", crate::native::http::error_chain(&e)))?;
-        return Ok(Got { status, url, headers, body: Vec::new(), saved: Some(n), unread: None });
+        return Ok(Got { status, version, url, headers, body: Vec::new(), saved: Some(n), unread: None });
     }
     if p.stream {
-        return Ok(Got { status, url, headers, body: Vec::new(), saved: None, unread: Some(resp) });
+        return Ok(Got { status, version, url, headers, body: Vec::new(), saved: None, unread: Some(resp) });
     }
     let body = resp.bytes().map_err(|e| io_err!("{}: {}", what, crate::native::http::error_chain(&e)))?.to_vec();
-    Ok(Got { status, url, headers, body, saved: None, unread: None })
+    Ok(Got { status, version, url, headers, body, saved: None, unread: None })
+}
+
+fn version_name(v: reqwest::Version) -> &'static str {
+    match v {
+        reqwest::Version::HTTP_2 => "HTTP/2",
+        reqwest::Version::HTTP_3 => "HTTP/3",
+        reqwest::Version::HTTP_10 => "HTTP/1.0",
+        reqwest::Version::HTTP_09 => "HTTP/0.9",
+        _ => "HTTP/1.1",
+    }
 }
 
 fn run(p: Plan) -> Result<Value, String> {
@@ -517,7 +530,7 @@ fn run(p: Plan) -> Result<Value, String> {
     if let Some(n) = g.saved {
         return Ok(Value::Int(n as i64));
     }
-    Ok(NativeObjectRef::new(ClientResponse { status: g.status as i64, url: g.url, headers: g.headers, body: Rc::new(g.body) }).to_value())
+    Ok(NativeObjectRef::new(ClientResponse { status: g.status as i64, version: g.version, url: g.url, headers: g.headers, body: Rc::new(g.body) }).to_value())
 }
 
 /// get/delete/head(url, options?)
@@ -591,6 +604,7 @@ pub fn download(a: &[Value]) -> Result<Value, String> {
 /// A response of the client.
 pub struct ClientResponse {
     status: i64,
+    version: &'static str,
     url: String,
     headers: Vec<(String, String)>,
     body: Rc<Vec<u8>>,
@@ -604,6 +618,7 @@ impl FoguObject for ClientResponse {
     fn get(&self, field: &str) -> Option<Value> {
         match field {
             "status" => Some(Value::Int(self.status)),
+            "version" => Some(Value::str(self.version)),
             "ok" => Some(Value::Bool((200..300).contains(&self.status))),
             "url" => Some(Value::Str(self.url.clone().into())),
             "body" | "text" => Some(Value::Str(String::from_utf8_lossy(&self.body).into_owned().into())),
@@ -878,7 +893,7 @@ impl FoguObject for HttpSession {
         let pending = crate::native::rt::spawn_blocking(move || send_session(p, jar, follow));
         Some(Ok(Box::new(move || {
             pending.try_take().map(|r| {
-                r.map(|g| NativeObjectRef::new(ClientResponse { status: g.status as i64, url: g.url, headers: g.headers, body: Rc::new(g.body) }).to_value())
+                r.map(|g| NativeObjectRef::new(ClientResponse { status: g.status as i64, version: g.version, url: g.url, headers: g.headers, body: Rc::new(g.body) }).to_value())
             })
         })))
     }

@@ -31,7 +31,7 @@ print(typeof(m2.i), typeof(m2.f), typeof(m2.big), typeof(m2.beyond), m2.big == 9
 
 // a tuple holding a cyclic list prints and fails to convert like the list itself
 fn withCycle() {
-    const l = [1]
+    let l = [1]
     l.push(l)
     return l, nil
 }
@@ -39,7 +39,7 @@ print(withCycle())
 print(typeof(json.stringify(withCycle())))
 
 // sleep: zero lets the others run once; tasks wake in the order of their deadlines
-const order = []
+let order = []
 const done = chan(3)
 fg fn() { time.delay(30ms); order.push("30ms"); done <- true }()
 fg fn() { time.delay(10ms); order.push("10ms"); done <- true }()

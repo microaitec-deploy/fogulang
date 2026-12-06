@@ -636,7 +636,7 @@ fn shuffle(a: &[Value]) -> R {
     match &a[0] {
         Value::List(l) => {
             {
-                let mut v = l.borrow_mut();
+                let mut v = crate::runtime::value::wr(l)?;
                 for i in (1..v.len()).rev() {
                     v.swap(i, below(i as u64 + 1) as usize);
                 }

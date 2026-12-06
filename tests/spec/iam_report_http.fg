@@ -1,0 +1,49 @@
+// From the FoguIAM report: a query parameter or a header sent twice is not
+// reduced to one value, and form() reads only a well-formed form.
+import web from "fogu:web"
+import http from "fogu:http"
+import net from "fogu:net"
+
+const app = web.app()
+app.get("/q", (ctx) => {
+    const all = web.queryAll(ctx)
+    return { last: ctx.query.client_id, all: all.client_id, scope: all.scope }
+})
+app.get("/h", (ctx) => ({ accept: ctx.headers["accept"], cookie: ctx.headers["cookie"] }))
+app.post("/f", (ctx) => {
+    const [form, err] = ctx.req.form()
+    if err != nil { return web.text(err.message, { status: 400 }) }
+    return form
+})
+app.listen(18573, { quiet: true })?
+
+// repeated query parameters: ctx.query keeps the last, web.queryAll every one
+print(http.get("http://127.0.0.1:18573/q?client_id=a&scope=x%20y&client_id=b")?.json())
+print(web.queryAll("?a=1&b=&a=2&c"))
+
+// a header sent twice keeps both values (RFC 9110 §5.3); Cookie lines join with "; "
+fn raw(lines) {
+    const c = net.tcpConnect("127.0.0.1:18573", 2s)?
+    c.write(lines.join("\r\n") + "\r\n\r\n")
+    const text = c.readAll()?.text()
+    c.close()
+    return text.split("\r\n\r\n")[1]
+}
+print(raw(["GET /h HTTP/1.1", "Host: x", "Accept: text/html", "Accept: application/json", "Cookie: a=1", "Cookie: b=2", "Connection: close"]))
+
+// form(): only a form body, only valid percent-encoding (sent raw: the
+// client chooses a content type of its own for a text body)
+fn post(ct, body) {
+    const c = net.tcpConnect("127.0.0.1:18573", 2s)?
+    c.write(["POST /f HTTP/1.1", "Host: x", `Content-Type: ${ct}`, `Content-Length: ${len(bytes(body))}`, "Connection: close"].join("\r\n") + "\r\n\r\n" + body)
+    const text = c.readAll()?.text()
+    c.close()
+    return text.split(" ")[1] + " " + text.split("\r\n\r\n")[1]
+}
+print(post("application/x-www-form-urlencoded", "a=1&b=x%20y&a=2"))
+print(post("application/x-www-form-urlencoded; charset=utf-8", "name=Jos%C3%A9"))
+print(post("application/json", "a=1"))
+print(post("text/plain", "a=1"))
+print(post("application/x-www-form-urlencoded", "a=%zz"))
+print(post("application/x-www-form-urlencoded", "a=%4"))
+print(post("application/x-www-form-urlencoded", "a=%FF"))

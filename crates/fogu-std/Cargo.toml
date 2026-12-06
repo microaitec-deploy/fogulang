@@ -1,6 +1,6 @@
 [package]
 name = "fogu-std"
-version = "0.8.8"
+version = "0.8.9"
 edition = "2024"
 description = "Standard library of the Fogu language (fogu:* modules), grouped by area behind cargo features"
 authors = ["Edmilson Soares"]
@@ -78,7 +78,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring"]
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "fs", "io-util", "macros", "signal"] }
-reqwest = { version = "0.12", default-features = false, features = ["native-tls", "charset", "system-proxy", "blocking", "multipart", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "native-tls-alpn", "http2", "charset", "system-proxy", "blocking", "multipart", "json"] }
 native-tls = "0.2"
 tungstenite = { version = "0.24", features = ["native-tls"] }
 # fogu:websocket and fogu:web WebSockets run as tasks on the shared runtime

@@ -41,7 +41,7 @@ print("select", twos)
 // N tasks sleeping, woken in the order of their deadlines
 const order = chan(10)
 for d in [30, 10, 20, 0, 5] { fg fn(d) { time.delay(d * 1ms); order <- d }(d) }
-const r = []
+let r = []
 for i in 0..5 { r.push(<-order) }
 print("order", r)
 print("fast", time.monotonic() - t0 < 20.0)

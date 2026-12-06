@@ -24,7 +24,7 @@ const engines = [
     { name: "vm", args: ["--engine=vm"] },
 ]
 
-const names = []
+let names = []
 for f in fs.list(dir)? {
     if f.ends_with(".fg") && f != "run.fg" {
         const name = f.slice(0, len(f) - 3)

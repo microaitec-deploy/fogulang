@@ -19,7 +19,7 @@ const a = [math.random(), math.randomInt(1, 6), math.uniform(5, 10)]
 math.seed(42)
 const b = [math.random(), math.randomInt(1, 6), math.uniform(5, 10)]
 print(a == b, a[0] >= 0 && a[0] < 1, a[1] >= 1 && a[1] <= 6, a[2] >= 5 && a[2] < 10)
-const xs = [1, 2, 3, 4, 5]
+let xs = [1, 2, 3, 4, 5]
 math.shuffle(xs)
 print(xs.len(), math.sum(xs), [1, 2, 3].contains(math.choice([1, 2, 3])), math.choice([]))
 

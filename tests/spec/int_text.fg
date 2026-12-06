@@ -1,0 +1,10 @@
+// text that is not a number is an error value: the program decides
+const n, err = int("x")
+print(n, err)
+const f, ferr = float("1.5.2")
+print(f, ferr)
+print(int("42") + 1, float("2.5"))
+
+// and ? passes it up
+fn next(s) { return int(s)? + 1 }
+print(next("9"), next("no"))

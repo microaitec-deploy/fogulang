@@ -1,0 +1,22 @@
+// typeof of a member a native object does not have is "nil", not "fn"
+// (B4 of the FoguIAM report); its methods are still functions, and still called.
+import web from "fogu:web"
+import sync from "fogu:sync"
+
+const wg = sync.WaitGroup()
+print(typeof(wg.nothing), typeof(wg.add), wg.nothing == nil)
+wg.add(1)
+wg.done()
+const done = wg.done
+print(typeof(done))
+
+const app = web.app()
+print(typeof(app.nothing), typeof(app.get), typeof(app.handler))
+app.get("/", (ctx) => {
+    return { missing: typeof(ctx.req.nothing), form: typeof(ctx.req.form), method: typeof(ctx.req.method), opt: ctx.req?.nothing }
+})
+print(app.handler()({ method: "GET", path: "/" }).body)
+
+// maps and modules: as before
+const m = { a: 1 }
+print(typeof(m.zz), typeof(m.get), typeof(web.nothing))

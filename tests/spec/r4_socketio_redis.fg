@@ -5,12 +5,12 @@ import net from "fogu:net"
 import time from "fogu:time"
 
 // ---------- a stand-in for Redis: HELLO, SUBSCRIBE, PUBLISH, PUBSUB NUMSUB ----------
-const subs = {}
+let subs = {}
 fn bulk(b) { return bytes("$" + str(b.len()) + "\r\n").concat(bytes(b)).concat(bytes("\r\n")) }
 fn readCommand(c) {
     const head = c.readLine()?
     if head == nil { return nil }
-    const parts = []
+    let parts = []
     for _ in 0..int(head.slice(1)) {
         const n = int(c.readLine()?.slice(1))
         parts.push(c.readExact(n)?)

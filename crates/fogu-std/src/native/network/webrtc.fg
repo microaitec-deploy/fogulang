@@ -19,8 +19,8 @@ import websocket from "fogu:websocket"
 
 const signaling = fn(app, path) {
     const base = path ?? "/rtc"
-    const rooms = {}
-    const ids = { next: 0 }
+    let rooms = {}
+    let ids = { next: 0 }
     app.get(base + "/client.js", fn(ctx) {
         return web.text(CLIENT_JS, { headers: { "content-type": "application/javascript; charset=utf-8" } })
     })
@@ -31,13 +31,13 @@ const signaling = fn(app, path) {
         while true {
             const [m, err] = conn.next()
             if err != nil || m == nil { break }
-            const [msg, perr] = json.parse(m.data)
+            let [msg, perr] = json.parse(m.data)
             if perr != nil || typeof(msg) != "map" { continue }
             if msg.type == "join" {
                 if room == nil && typeof(msg.room) == "str" {
                     room = msg.room
                     if !rooms.has(room) { rooms[room] = {} }
-                    const members = rooms[room]
+                    let members = rooms[room]
                     const others = members.keys()
                     conn.send({ type: "joined", id: id, room: room, peers: others })
                     for other in others { members[other].send({ type: "peer", id: id }) }

@@ -20,15 +20,15 @@ struct Node {
 }
 
 fn handle(id) {
-    const page = { id: id, title: "orders" }
-    const rows = []
+    let page = { id: id, title: "orders" }
+    let rows = []
     for i in 0..4 {
-        const row = { n: i, page: page }
+        let row = { n: i, page: page }
         rows.push(row)
     }
     page.rows = rows
-    const head = new Node()
-    const tail = new Node()
+    let head = new Node()
+    let tail = new Node()
     head.next = tail
     tail.prev = head
     let sum = 0

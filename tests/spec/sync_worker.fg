@@ -13,7 +13,7 @@ print(w.call("missing"))
 
 // several workers at once: each call waits without stopping the other tasks
 const workers = [sync.Worker("./_worker_primes.fg")?, sync.Worker("./_worker_primes.fg")?, sync.Worker("./_worker_primes.fg")?]
-const results = [0, 0, 0]
+let results = [0, 0, 0]
 const wg = sync.WaitGroup()
 let ticks = 0
 for i in 0..3 {

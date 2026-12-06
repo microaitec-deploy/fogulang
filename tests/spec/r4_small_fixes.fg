@@ -7,8 +7,8 @@ const bom = "\u{FEFF}"
 print(bom.len(), bom.code(), "\u{41}\u{1F600}".len(), `t\u{e9}`)
 print("A".code() == "\u{41}".code())
 
-const a = { n: 1, list: [1] }
-const b = a.clone()
+let a = { n: 1, list: [1] }
+let b = a.clone()
 b.n = 2
 b.list.push(2)
 print(a, b)

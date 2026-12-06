@@ -1,0 +1,60 @@
+// fogu:sql against PostgreSQL: the same work as pg.py (psycopg 3).
+//   FOGU_PG_URL=postgres://fogu:fogu@127.0.0.1:55432/fogu fogu bench/sql/pg.fg
+// Prints the best of RUNS runs of each case, in ms.
+import sql from "fogu:sql"
+import time from "fogu:time"
+import math from "fogu:math"
+
+const url = Fogu.env.FOGU_PG_URL ?? "postgres://fogu:fogu@127.0.0.1:55432/fogu"
+const RUNS = int(Fogu.env.RUNS ?? "5")?
+const db = sql.open(url)?
+
+db.exec("DROP TABLE IF EXISTS bench_rows; CREATE TABLE bench_rows (id int PRIMARY KEY, name text, score float8, ok bool, n int8)")?
+db.exec("INSERT INTO bench_rows SELECT i, 'name ' || i, i * 0.5, i % 2 = 0, i * 1000 FROM generate_series(1, 50000) i")?
+db.exec("DROP TABLE IF EXISTS bench_ins; CREATE TABLE bench_ins (id int, name text, score float8)")?
+
+fn best(name, work) {
+    let low = 1e18
+    for r in 0..RUNS {
+        const t0 = time.monotonic()
+        work()
+        const ms = (time.monotonic() - t0) * 1000
+        if ms < low { low = ms }
+    }
+    print(`${name} ${math.round(low * 10) / 10}`)
+}
+
+
+
+best("point_select_x5000", () => {
+    for i in 1..5001 {
+        db.one("SELECT id, name, score FROM bench_rows WHERE id = $1", [i])
+    }
+})
+best("insert_x2000", () => {
+    db.exec("TRUNCATE bench_ins")
+    for i in 0..2000 {
+        db.run("INSERT INTO bench_ins VALUES ($1, $2, $3)", [i, "row", 1.5])
+    }
+})
+best("insert_tx_x2000", () => {
+    db.exec("TRUNCATE bench_ins")
+    db.begin()
+    for i in 0..2000 {
+        db.run("INSERT INTO bench_ins VALUES ($1, $2, $3)", [i, "row", 1.5])
+    }
+    db.commit()
+})
+best("select_50000_rows", () => {
+    const rows = db.query("SELECT id, name, score, ok, n FROM bench_rows")?
+    if len(rows) != 50000 { panic("rows") }
+})
+best("concurrent_10x200ms", () => {
+    const ch = chan(10)
+    for i in 0..10 {
+        fg () => { ch <- db.one("SELECT pg_sleep(0.2)") }()
+    }
+    for i in 0..10 { <-ch }
+})
+db.exec("DROP TABLE bench_rows; DROP TABLE bench_ins")?
+db.close()

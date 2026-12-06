@@ -34,7 +34,7 @@ app.get("/api/me", (ctx) => ({ sub: ctx.user.sub }))
 app.get("/public", (ctx) => "open")
 const h = app.handler()
 const call = (path, auth) => {
-    const headers = {}
+    let headers = {}
     if auth != nil {
         headers.Authorization = auth
     }

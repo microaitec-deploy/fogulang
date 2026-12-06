@@ -55,7 +55,8 @@ pub fn build() -> ModuleValue {
         ENV_MAPS.with(|maps| {
             maps.borrow_mut().retain(|w| match w.upgrade() {
                 Some(m) => {
-                    let mut m = m.borrow_mut();
+                    // (`const env = Fogu.env` holds the map: it stays as it was)
+                    let Ok(mut m) = m.try_borrow_mut() else { return true };
                     if cfg!(windows) && k.to_ascii_uppercase() != k {
                         m.insert(Str::from(k.to_ascii_uppercase()), Value::Str(v.clone().into()));
                     }

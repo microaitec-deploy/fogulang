@@ -1,0 +1,5 @@
+nil fn true
+fn
+nil fn fn
+{"form":"fn","method":"str","missing":"nil","opt":null}
+nil nil nil

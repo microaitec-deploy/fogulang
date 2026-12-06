@@ -1,0 +1,4 @@
+nil error: cannot convert 'x' to int
+nil error: cannot convert '1.5.2' to float
+43 2.5
+10 [nil, error: cannot convert 'no' to int]

@@ -4,7 +4,7 @@ import sync from "fogu:sync"
 const mu = sync.Mutex()
 const wg = sync.WaitGroup()
 const go = chan()
-const log = []
+let log = []
 wg.add(2)
 fg fn() {
     mu.lock()

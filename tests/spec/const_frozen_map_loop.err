@@ -1,0 +1,2 @@
+cannot change a value held by a const
+const_frozen_map_loop.fg:7

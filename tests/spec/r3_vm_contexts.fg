@@ -14,7 +14,7 @@ const g = vm.runInNewContext("fn inc(x) { return x + 10 }\ninc")
 print(g(1), g(2))
 
 // left in the program's own sandbox
-const sb = { base: 100 }
+let sb = { base: 100 }
 vm.runInNewContext("fn add(x) { return base + x }\nconst seen = add(1)", sb)
 print(sb.seen, sb.add(5))
 

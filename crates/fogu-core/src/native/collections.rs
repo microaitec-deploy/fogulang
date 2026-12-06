@@ -7,7 +7,7 @@ use ahash::AHashMap as HashMap;
 use std::rc::Rc;
 
 use crate::runtime::Interpreter;
-use crate::runtime::value::{ErrorValue, Str, Value};
+use crate::runtime::value::{wr, ErrorValue, Str, Value};
 
 use crate::native::context::NativeContext;
 
@@ -154,20 +154,20 @@ fn array_method(
         Ok(match name {
             "len" => Value::Int(a.borrow().len() as i64),
             "push" => {
-                let mut b = a.borrow_mut();
+                let mut b = wr(a)?;
                 for v in args {
                     b.push(v).map_err(|why| array_mismatch(&b, &why))?;
                 }
                 drop(b);
                 recv.clone()
             }
-            "pop" => a.borrow_mut().pop().unwrap_or(Value::Nil),
+            "pop" => wr(a)?.pop().unwrap_or(Value::Nil),
             "shift" => {
-                let mut b = a.borrow_mut();
+                let mut b = wr(a)?;
                 if b.is_empty() { Value::Nil } else { b.remove(0) }
             }
             "unshift" => {
-                let mut b = a.borrow_mut();
+                let mut b = wr(a)?;
                 for (i, v) in args.iter().enumerate() {
                     b.insert(i, v).map_err(|why| array_mismatch(&b, &why))?;
                 }
@@ -178,7 +178,7 @@ fn array_method(
                 need(args, 2, name)?;
                 let n = a.borrow().len();
                 let i = idx(&args[0], n, "insert")?;
-                let mut b = a.borrow_mut();
+                let mut b = wr(a)?;
                 b.insert(i, &args[1]).map_err(|why| array_mismatch(&b, &why))?;
                 drop(b);
                 recv.clone()
@@ -190,10 +190,10 @@ fn array_method(
                 if i >= n {
                     return Err(format!("remove: index {} out of bounds (length {})", i, n));
                 }
-                a.borrow_mut().remove(i)
+                wr(a)?.remove(i)
             }
             "clear" => {
-                a.borrow_mut().clear();
+                wr(a)?.clear();
                 Value::Nil
             }
             "first" => {
@@ -255,16 +255,16 @@ fn list_method(
         Ok(match name {
             "len" => Value::Int(l.borrow().len() as i64),
             "push" => {
-                l.borrow_mut().extend(args.iter().cloned());
+                wr(l)?.extend(args.iter().cloned());
                 recv.clone()
             }
-            "pop" => l.borrow_mut().pop().unwrap_or(Value::Nil),
+            "pop" => wr(l)?.pop().unwrap_or(Value::Nil),
             "shift" => {
-                let mut b = l.borrow_mut();
+                let mut b = wr(l)?;
                 if b.is_empty() { Value::Nil } else { b.remove(0) }
             }
             "unshift" => {
-                let mut b = l.borrow_mut();
+                let mut b = wr(l)?;
                 for (i, v) in args.iter().enumerate() {
                     b.insert(i, v.clone());
                 }
@@ -275,7 +275,7 @@ fn list_method(
                 need(args, 2, name)?;
                 let n = l.borrow().len();
                 let i = idx(&args[0], n, "insert")?;
-                l.borrow_mut().insert(i, args[1].clone());
+                wr(l)?.insert(i, args[1].clone());
                 recv.clone()
             }
             "remove" => {
@@ -285,10 +285,10 @@ fn list_method(
                 if i >= n {
                     return Err(format!("remove: index {} out of bounds (length {})", i, n));
                 }
-                l.borrow_mut().remove(i)
+                wr(l)?.remove(i)
             }
             "clear" => {
-                l.borrow_mut().clear();
+                wr(l)?.clear();
                 Value::Nil
             }
             "first" => l.borrow().first().cloned().unwrap_or(Value::Nil),
@@ -491,11 +491,11 @@ fn map_method(
             "get" => m.borrow().get(&key(args)?).cloned().unwrap_or_else(|| args.get(1).cloned().unwrap_or(Value::Nil)),
             "set" => {
                 need(args, 2, name)?;
-                m.borrow_mut().insert(key(args)?, args[1].clone());
+                wr(m)?.insert(key(args)?, args[1].clone());
                 Value::Map(Rc::clone(m))
             }
-            "remove" => m.borrow_mut().remove(&key(args)?).unwrap_or(Value::Nil),
-            "clear" => { m.borrow_mut().clear(); Value::Nil }
+            "remove" => wr(m)?.remove(&key(args)?).unwrap_or(Value::Nil),
+            "clear" => { wr(m)?.clear(); Value::Nil }
             // clone(): a new map with the same entries (the values themselves are shared)
             "clone" => Value::Map(Rc::new(RefCell::new(m.borrow().clone()))),
             "merge" => {

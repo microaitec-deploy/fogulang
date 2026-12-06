@@ -356,6 +356,9 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     let mut ranges: Vec<Option<(i64, i64)>> = vec![None; params.len()];
     // the slots that hold a sized list
     let mut packed: Vec<Option<u8>> = a.slots.iter().map(|s| a.packed.iter().find(|(n, _)| *n == s.0).map(|(_, c)| *c)).collect();
+    // the slots a const holds: nothing compiled writes to them (the other
+    // parameters, added below, are not containers a program writes to)
+    let frozen: Vec<bool> = a.slots.iter().map(|s| a.frozen.contains(&s.0)).collect();
     match a.kind {
         // bounds that are small and not negative: the fact the JIT keys such a loop on (`LoopKey::small`)
         LoopKind::For { lo, hi, .. } => {
@@ -424,7 +427,7 @@ fn compile_loop(a: &fogu_core::runtime::jit::AltLoop) -> Option<(usize, Vec<bool
     let group = why("unit", passes::optimize(&group, check))?;
     let mut callees = Vec::new();
     let natives = natives_of(&group.units[0], a.env, None, &mut callees);
-    let facts = Facts { params, self_stable: false, ranges, elems, packed, natives };
+    let facts = Facts { params, self_stable: false, ranges, elems, packed, frozen, natives };
     with_session(a.limit_addr, a.line_offset, a.checked, |sess| {
         // (the functions the loop calls are compiled first, for the types it calls them with)
         let t_opt = t0.elapsed();
@@ -659,7 +662,7 @@ fn prepare(f: &Rc<FnValue>, tys: &[Ty], checked: bool) -> Option<(crate::ir::Gro
     let group = why("unit", passes::optimize(&group, check))?;
     let mut callees = Vec::new();
     let natives = natives_of(&group.units[0], env, Some(f), &mut callees);
-    let facts = Facts { params: tys.to_vec(), self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives };
+    let facts = Facts { params: tys.to_vec(), self_stable, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), frozen: Vec::new(), natives };
     Some((group, facts, callees))
 }
 

@@ -1,5 +1,5 @@
 // strings: build 200k items, join, split and measure
-const parts = []
+let parts = []
 for i in 0..200000 { parts.push("item" + str(i)) }
 const text = parts.join(",")
 const back = text.split(",")

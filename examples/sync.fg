@@ -5,7 +5,7 @@ const mu = sync.Mutex()
 const done = sync.WaitGroup()
 const hits = sync.Atomic(0)
 const setup = sync.Once()
-const order = []
+let order = []
 
 for worker in 1..4 {
     done.add(1)

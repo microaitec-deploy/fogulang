@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.9
+
+For Fogu 0.8.9 (no change to the language's syntax).
+
 ## 0.8.8
 
 For Fogu 0.8.8 (no change to the language's syntax).

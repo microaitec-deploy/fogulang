@@ -48,7 +48,7 @@ app.get("/api/clock", (ctx) => {
 })
 
 // ---------- WebSocket chat ----------
-const rooms = {}
+let rooms = {}
 app.ws("/ws/:room", (ws, ctx) => {
     const room = ctx.params.room
     rooms[room] = (rooms[room] ?? []).concat([ws])

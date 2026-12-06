@@ -552,14 +552,19 @@ fn generate_key_pair(a: &[Value]) -> Result<Value, String> {
             if !matches!(bits, 2048 | 3072 | 4096) {
                 return Err(format!("crypto.generateKeyPair: rsa keys have 2048, 3072 or 4096 bits, got {}", bits));
             }
-            let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, bits as usize)
-                .map_err(|e| io_err!("crypto.generateKeyPair: {}", e))?;
-            let private = key.to_pkcs8_pem(LineEnding::LF).map_err(|e| io_err!("crypto.generateKeyPair: {}", e))?;
-            let public = key
-                .to_public_key()
-                .to_public_key_pem(LineEnding::LF)
-                .map_err(|e| io_err!("crypto.generateKeyPair: {}", e))?;
-            Ok(key_pair_value("rsa", bits, private.to_string(), public))
+            // finding the primes of a 4096-bit key takes seconds: off the interpreter's
+            // thread, so the other fg tasks keep running (inline when there are none)
+            let (private, public) = crate::native::rt::offload(move || -> Result<(String, String), String> {
+                let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, bits as usize)
+                    .map_err(|e| io_err!("crypto.generateKeyPair: {}", e))?;
+                let private = key.to_pkcs8_pem(LineEnding::LF).map_err(|e| io_err!("crypto.generateKeyPair: {}", e))?;
+                let public = key
+                    .to_public_key()
+                    .to_public_key_pem(LineEnding::LF)
+                    .map_err(|e| io_err!("crypto.generateKeyPair: {}", e))?;
+                Ok((private.to_string(), public))
+            })??;
+            Ok(key_pair_value("rsa", bits, private, public))
         }
         other => Err(format!("crypto.generateKeyPair: unknown algorithm '{}' (ed25519 p256 p384 rsa)", other)),
     }
@@ -622,7 +627,9 @@ fn sign(a: &[Value]) -> Result<Value, String> {
     let alg = sig_alg(a, "crypto.sign")?;
     let key = str_arg(a, 1, "crypto.sign")?;
     let data = crate::native::util::bytes_of(&a[2], "crypto.sign")?;
-    let out = keys::sign(alg, &key, &data).map_err(|e| io_err!("crypto.sign: {}", e))?;
+    // an RSA signature takes milliseconds: off the interpreter's thread, so the other
+    // fg tasks keep running (inline when there are none)
+    let out = crate::native::rt::offload(move || keys::sign(alg, &key, &data))?.map_err(|e| io_err!("crypto.sign: {}", e))?;
     Ok(Value::buffer(out))
 }
 

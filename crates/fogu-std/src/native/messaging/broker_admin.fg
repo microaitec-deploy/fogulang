@@ -69,7 +69,7 @@ const kind = fn(v) {
 
 // ---------- traffic: rates per second from the samples taken on each refresh ----------
 
-const samples = []
+let samples = []
 const sample = fn(i) {
     // refreshes closer than a second apart would give noisy rates
     if samples.len() > 0 && time.now() - samples[samples.len() - 1].t < 1000 { return nil }
@@ -97,7 +97,7 @@ const perSecond = fn(series) {
 
 // ---------- sessions (a cookie) and HTTP basic auth (for scripts) ----------
 
-const sessions = {}
+let sessions = {}
 
 const cookie = fn(ctx, name) {
     const raw = ctx.headers["cookie"] ?? ""

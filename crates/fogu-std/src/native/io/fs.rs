@@ -10,6 +10,17 @@
 //!
 //! Failures (missing file, permission denied…) are operational errors, so they
 //! reach the program as `error` values.
+//!
+//! **File I/O does not stop the other `fg` tasks.** What reads or writes a
+//! file's contents, walks a tree or waits for the disk (`readText`, `writeText`,
+//! `append`, `copy`, `removeAll`, `list`, `glob`, `sync`…) runs on the blocking
+//! pool while the caller waits cooperatively (`rt::offload`); with no other
+//! task to run it is done inline, at the cost it always had. Questions the
+//! kernel answers from memory (`exists`, `stat`, `mkdir`, `move`) stay inline.
+//!
+//! **Durability**: a write returns when the data is in the system's cache.
+//! `{ sync: true }` on `writeText` / `writeBytes` / `append`, or `fs.sync(path)`,
+//! waits until the disk has it (`fsync`).
 
 use std::collections::BTreeSet;
 use ahash::AHashMap as HashMap;
@@ -19,7 +30,58 @@ use std::time::UNIX_EPOCH;
 use crate::runtime::value::{ModuleValue, Value};
 
 use crate::native::math::nfn;
-use crate::native::util::{map, path_str, str_arg, str_list};
+use crate::native::rt::offload;
+use crate::native::util::{map, max_args, nfn_var, path_str, str_arg, str_list};
+
+/// The `{ sync }` option of the writing functions: wait for the disk (`fsync`)?
+fn sync_opt(v: Option<&Value>, what: &str) -> Result<bool, String> {
+    match v {
+        None | Some(Value::Nil) => Ok(false),
+        Some(Value::Map(m)) => {
+            let m = m.borrow();
+            if let Some(k) = m.keys().find(|k| k.as_str() != "sync") {
+                return Err(format!("{}: unknown option '{}' (sync)", what, k.as_str()));
+            }
+            match m.get("sync") {
+                None | Some(Value::Nil) => Ok(false),
+                Some(Value::Bool(b)) => Ok(*b),
+                Some(other) => Err(format!("{}: 'sync' must be a bool, got '{}'", what, other.type_name())),
+            }
+        }
+        Some(other) => Err(format!("{}: options must be a map, got '{}'", what, other.type_name())),
+    }
+}
+
+/// Writes (or appends) `data`, then waits for the disk when `sync` is set.
+fn write_file(path: &str, data: &[u8], append: bool, sync: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    if append { o.create(true).append(true) } else { o.create(true).write(true).truncate(true) };
+    let mut f = o.open(path)?;
+    f.write_all(data)?;
+    if sync {
+        f.sync_all()?;
+    }
+    Ok(())
+}
+
+/// `fsync` of a file, or of a directory (which makes the names in it durable:
+/// a new file, a rename). Windows has no directory sync and needs none.
+fn sync_path(path: &str) -> std::io::Result<()> {
+    let p = Path::new(path);
+    if p.is_dir() {
+        if cfg!(windows) {
+            return Ok(());
+        }
+        return std::fs::File::open(p)?.sync_all();
+    }
+    // opened for writing where the system allows it: Windows refuses to flush a read-only handle
+    match std::fs::OpenOptions::new().write(true).open(p) {
+        Ok(f) => f.sync_all(),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && !cfg!(windows) => std::fs::File::open(p)?.sync_all(),
+        Err(e) => Err(e),
+    }
+}
 
 pub fn build() -> ModuleValue {
     let mut e: HashMap<String, Value> = HashMap::new();
@@ -30,8 +92,9 @@ pub fn build() -> ModuleValue {
     e.insert("realpath".into(), nfn("realpath", 1, super::path::real));
     e.insert("readText".into(), nfn("readText", 1, |a| {
         let p = str_arg(a, 0, "fs.readText")?;
+        let path = p.clone();
         // (a UTF-8 byte order mark is not part of the text)
-        std::fs::read_to_string(&p)
+        offload(move || std::fs::read_to_string(&path))?
             .map(|text| match text.strip_prefix('\u{feff}') {
                 Some(rest) => Value::str(rest),
                 None => Value::str(text),
@@ -40,39 +103,52 @@ pub fn build() -> ModuleValue {
     }));
     e.insert("readLines".into(), nfn("readLines", 1, |a| {
         let p = str_arg(a, 0, "fs.readLines")?;
-        let text = std::fs::read_to_string(&p).map_err(|err| io_err!("fs.readLines: {}: {}", p, err))?;
+        let path = p.clone();
+        let text = offload(move || std::fs::read_to_string(&path))?.map_err(|err| io_err!("fs.readLines: {}: {}", p, err))?;
         Ok(str_list(text.strip_prefix('\u{feff}').unwrap_or(&text).lines().map(str::to_string)))
     }));
-    e.insert("writeText".into(), nfn("writeText", 2, |a| {
+    // writeText(path, text, { sync }) · writeBytes(path, data, { sync }) · append(path, text, { sync })
+    e.insert("writeText".into(), nfn_var("writeText", 2, |a| {
+        max_args(a, 3, "fs.writeText")?;
         let p = str_arg(a, 0, "fs.writeText")?;
         let text = str_arg(a, 1, "fs.writeText")?;
-        std::fs::write(&p, text)
+        let sync = sync_opt(a.get(2), "fs.writeText")?;
+        let path = p.clone();
+        offload(move || write_file(&path, text.as_bytes(), false, sync))?
             .map(|_| Value::Nil)
             .map_err(|err| io_err!("fs.writeText: {}: {}", p, err))
     }));
     // binary files: a buffer in, a buffer out (writeBytes also takes a str or a list of bytes)
     e.insert("readBytes".into(), nfn("readBytes", 1, |a| {
         let p = str_arg(a, 0, "fs.readBytes")?;
-        std::fs::read(&p).map(Value::buffer).map_err(|err| io_err!("fs.readBytes: {}: {}", p, err))
+        let path = p.clone();
+        offload(move || std::fs::read(&path))?.map(Value::buffer).map_err(|err| io_err!("fs.readBytes: {}: {}", p, err))
     }));
-    e.insert("writeBytes".into(), nfn("writeBytes", 2, |a| {
+    e.insert("writeBytes".into(), nfn_var("writeBytes", 2, |a| {
+        max_args(a, 3, "fs.writeBytes")?;
         let p = str_arg(a, 0, "fs.writeBytes")?;
-        let data = crate::native::util::bytes_of(a.get(1).unwrap_or(&Value::Nil), "fs.writeBytes")?;
-        std::fs::write(&p, &data[..])
+        let data = crate::native::util::bytes_of(a.get(1).unwrap_or(&Value::Nil), "fs.writeBytes")?.to_vec();
+        let sync = sync_opt(a.get(2), "fs.writeBytes")?;
+        let path = p.clone();
+        offload(move || write_file(&path, &data, false, sync))?
             .map(|_| Value::Nil)
             .map_err(|err| io_err!("fs.writeBytes: {}: {}", p, err))
     }));
-    e.insert("append".into(), nfn("append", 2, |a| {
-        use std::io::Write;
+    e.insert("append".into(), nfn_var("append", 2, |a| {
+        max_args(a, 3, "fs.append")?;
         let p = str_arg(a, 0, "fs.append")?;
         let text = str_arg(a, 1, "fs.append")?;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&p)
-            .and_then(|mut f| f.write_all(text.as_bytes()))
+        let sync = sync_opt(a.get(2), "fs.append")?;
+        let path = p.clone();
+        offload(move || write_file(&path, text.as_bytes(), true, sync))?
             .map(|_| Value::Nil)
             .map_err(|err| io_err!("fs.append: {}: {}", p, err))
+    }));
+    // sync(path): returns when the disk has the file's data (fsync); for a folder, the names in it
+    e.insert("sync".into(), nfn("sync", 1, |a| {
+        let p = str_arg(a, 0, "fs.sync")?;
+        let path = p.clone();
+        offload(move || sync_path(&path))?.map(|_| Value::Nil).map_err(|err| io_err!("fs.sync: {}: {}", p, err))
     }));
     e.insert("exists".into(), nfn("exists", 1, |a| {
         Ok(Value::Bool(Path::new(&str_arg(a, 0, "fs.exists")?).exists()))
@@ -101,21 +177,24 @@ pub fn build() -> ModuleValue {
     }));
     e.insert("removeAll".into(), nfn("removeAll", 1, |a| {
         let p = str_arg(a, 0, "fs.removeAll")?;
-        let path = Path::new(&p);
-        if !path.exists() {
-            return Ok(Value::Nil);
-        }
-        let r = if path.is_dir() {
-            std::fs::remove_dir_all(path)
-        } else {
-            std::fs::remove_file(path)
-        };
+        let target = p.clone();
+        let r = offload(move || {
+            let path = Path::new(&target);
+            if !path.exists() {
+                Ok(())
+            } else if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            }
+        })?;
         r.map(|_| Value::Nil).map_err(|err| io_err!("fs.removeAll: {}: {}", p, err))
     }));
     e.insert("copy".into(), nfn("copy", 2, |a| {
         let from = str_arg(a, 0, "fs.copy")?;
         let to = str_arg(a, 1, "fs.copy")?;
-        copy_any(Path::new(&from), Path::new(&to))
+        let (src, dst) = (from.clone(), to.clone());
+        offload(move || copy_any(Path::new(&src), Path::new(&dst)))?
             .map(|_| Value::Nil)
             .map_err(|err| io_err!("fs.copy: {} → {}: {}", from, to, err))
     }));
@@ -128,13 +207,13 @@ pub fn build() -> ModuleValue {
     }));
     e.insert("list".into(), nfn("list", 1, |a| {
         let p = str_arg(a, 0, "fs.list")?;
-        let rd = std::fs::read_dir(&p).map_err(|err| io_err!("fs.list: {}: {}", p, err))?;
-        let mut names: Vec<String> = rd
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect();
-        names.sort();
-        Ok(str_list(names))
+        let dir = p.clone();
+        let names = offload(move || -> std::io::Result<Vec<String>> {
+            let mut names: Vec<String> = std::fs::read_dir(&dir)?.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+            names.sort();
+            Ok(names)
+        })?;
+        names.map(str_list).map_err(|err| io_err!("fs.list: {}: {}", p, err))
     }));
     e.insert("stat".into(), nfn("stat", 1, |a| {
         let p = str_arg(a, 0, "fs.stat")?;
@@ -155,7 +234,7 @@ pub fn build() -> ModuleValue {
     }));
     e.insert("glob".into(), nfn("glob", 1, |a| {
         let pattern = str_arg(a, 0, "fs.glob")?;
-        Ok(str_list(glob(&pattern)))
+        Ok(str_list(offload(move || glob(&pattern))?))
     }));
     e.insert("cwd".into(), nfn("cwd", 0, |_| {
         std::env::current_dir()

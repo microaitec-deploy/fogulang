@@ -1,0 +1,22 @@
+*i32 4 false 0 0
+7 9 -1 9
+12 true
+7 4294967295 *u8
+7 9
+11 16 8
+*u8 fogu gu 102 true false
+ogu fo true
+**u8 *u8 fogu true
+nil
+true *void 0 0 *i32 nil
+9
+4 4 gu nil
+*void true 16843009 16843009 -1
+1 3 5 8
+16 8 [x, y] 8
+{x: 3, y: 0.5} {x: -4, y: 0.0} 0.5
+*f64 2.25 24
+48 16 32 40
+{x: 0, y: 0.0} {x: 9, y: 1.5} [1, 2, 0, 0] fogu
+{x: 1, y: 2.0} 1
+freed

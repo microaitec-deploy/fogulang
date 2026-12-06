@@ -60,8 +60,8 @@ print(late)
 
 // handlers run concurrently: five slow calls take about as long as one
 const t0 = time.monotonic()
-const results = []
-const done = []
+let results = []
+let done = []
 for i in 0..5 {
     fg fn() {
         results.push(c.call("SayHello", { name: "slow" })?.message)

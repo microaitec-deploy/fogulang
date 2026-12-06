@@ -20,11 +20,15 @@ SECTIONS = [
                     ("ffi.open(name)", "Library · error", "A path or a name; <code>\"c\"</code> and <code>\"m\"</code> are the C runtime and the math library. The same name works on every platform: without an extension it gets the platform's prefix and suffix (<code>\"native/mylib\"</code> → <code>native/libmylib.so</code> on Linux, <code>native/libmylib.dylib</code> on macOS, <code>native/mylib.dll</code> on Windows), and another platform's extension is mapped to the native one (<code>\"mylib.dll\"</code> on Linux also tries <code>libmylib.so</code>). The error lists every file tried."),
                     ("lib.func(symbol, [argTypes], returnType = \"void\")", "fn · error", "A Fogu function that calls the symbol."),
                     ("lib.has(symbol) · lib.addr(symbol) · lib.name", "bool · int · str", "<code>addr</code>: the address of a function or a global variable (read it with <code>ffi.read</code>)."),
-                    ("types", "", "<code>i8 i16 i32 i64 u8 u16 u32 u64 isize usize bool f32 f64 ptr str buffer</code>; results also <code>void</code>. <code>str</code> passes a NUL-terminated copy; a <code>str</code> result reads a C string. A <code>ptr</code> takes an int address, <code>nil</code> (NULL), a Buffer or a Callback."),
+                    ("types", "", "<code>i8 i16 i32 i64 u8 u16 u32 u64 isize usize bool f32 f64 ptr str buffer</code>; results also <code>void</code>. <code>str</code> passes a NUL-terminated copy; a <code>str</code> result reads a C string. A <code>ptr</code> takes an int address, <code>nil</code> (NULL), a Buffer, a Callback or a Pointer. <code>*T</code> is a pointer to a <code>T</code> (<code>*i32</code>, <code>**u8</code>, <code>*void</code>): it takes the same values, and as a result or a callback argument it gives a Pointer (<code>nil</code> for NULL) instead of an int."),
                     ("ffi.alloc(size) · ffi.cstring(text)", "Buffer", "Memory for out-parameters and structs (zeroed), or a NUL-terminated copy of a text. Methods: <code>get(type, offset = 0)</code>, <code>set(type, offset, value)</code>, <code>ptr(offset = 0)</code>, <code>text()</code>, <code>bytes(start?, len?)</code>, <code>write(offset, str | bytes | buffer)</code>, <code>toBuffer()</code>, <code>i8 u8 i16 u16 i32 u32 i64 u64 f32 f64(offset)</code>; fields <code>size address</code>. Little-endian."),
                     ("ffi.callback(fn, [argTypes], returnType = \"void\")", "Callback", "A C function pointer that runs <code>fn</code>: pass it as a <code>ptr</code> argument (<code>qsort</code>, <code>EnumWindows</code>, event loops…). Field <code>address</code>; <code>close()</code> releases the function (later calls return 0). Callbacks run on the interpreter's thread while a C function called through <code>fogu:ffi</code> is running; a call from another thread returns 0 and is reported on stderr. An error inside a callback makes the C call that ran it fail with that error."),
                     ("ffi.read(ptr, type, offset = 0) · ffi.write(ptr, type, value, offset = 0)", "value · nil", "Raw memory at an address (or a Buffer)."),
                     ("ffi.string(ptr, len?) · ffi.bytes(ptr, len)", "str · buffer", "A C string (<code>nil</code> for NULL), or a copy of <code>len</code> bytes."),
+                    ("ffi.new(type, count = 1) · ffi.free(pointer)", "Pointer · nil", "Zeroed memory for <code>count</code> values of a type, as a <code>*type</code>. Every read and write through it (and through pointers made from it) is checked against its size; it is freed by <code>ffi.free</code> or when nothing holds it, and using it after <code>ffi.free</code> is an error."),
+                    ("ffi.ptr(value, type = \"u8\") · ffi.addr(value)", "Pointer · int", "<code>ptr</code>: a typed pointer to a Buffer (checked against the buffer, which it keeps alive), or to an address C gave (an int, <code>nil</code>; not checked: Fogu does not know the size of memory it did not make). <code>addr</code>: the address of a Pointer, a Buffer or a Callback as an int."),
+                    ("Pointer", "", "Fields <code>address type null size</code>. <code>read(index = 0)</code> · <code>write(value, index = 0)</code> (as <code>p[index]</code> in C; a <code>**T</code> reads a Pointer) · <code>add(n)</code> (moves by <code>n</code> values) · <code>cast(type)</code> · <code>string(len?)</code> · <code>bytes(len)</code> · <code>equals(other)</code>."),
+                    ("ffi.struct([[name, type], …])", "Struct", "The layout a C compiler gives a struct. A field type is a number type, <code>*T</code>, <code>[type, n]</code> (an array) or another Struct. Fields <code>size align fields</code>; <code>offset(field)</code> · <code>new(count = 1)</code> (a Pointer to zeroed instances) · <code>read(p, index = 0)</code> → map · <code>write(p, map, index = 0)</code> · <code>get(p, field, index = 0)</code> · <code>set(p, field, value, index = 0)</code> · <code>ptr(p, field, index = 0)</code>. <code>p</code> is a Pointer or a Buffer."),
                     ("ffi.sizeof(type) · ffi.NULL · ffi.lastError()", "int", "<code>lastError</code>: <code>errno</code> (<code>GetLastError</code> on Windows) right after the last ffi call."),
                     ("ffi.types · ffi.suffix · ffi.native", "list · str · bool", ""),
                 ],
@@ -44,6 +48,38 @@ print(buf.text(), buf.bytes(0, 3))
                 "run": True,
             },
             {
+                "h3": "Pointers, addresses and structs",
+                "text": "Pointers exist only here, at the boundary with native code: the language has no pointer type "
+                "(<a class=\"underline\" href=\"https://github.com/microaitec-deploy/fogulang/blob/main/docs/architecture/fni.md\">FNI</a>).",
+                "example": r'''
+import ffi from "fogu:ffi"
+const libc = ffi.open("c")?
+
+// typed memory, checked against its size
+const xs = ffi.new("i32", 3)
+xs.write(30)
+xs.write(10, 1)
+xs.write(20, 2)
+print(xs.type, xs.size, xs.read(1), xs.add(2).read())
+
+// a C function that takes and returns pointers
+const strchr = libc.func("strchr", ["*u8", "i32"], "*u8")?
+const text = ffi.cstring("fogu:ffi")
+const at = strchr(text, 58)
+print(at.string(), at.address - ffi.addr(text), strchr(text, 122))
+
+// a struct with the layout C gives it
+const Point = ffi.struct([["x", "i32"], ["y", "f64"]])
+const p = Point.new()
+Point.write(p, { x: 3, y: 0.5 })
+Point.set(p, "x", 4)
+print(Point.size, Point.offset("y"), Point.read(p))
+ffi.free(p)
+ffi.free(xs)
+''',
+                "run": True,
+            },
+            {
                 "h3": "Callbacks",
                 "example": r'''
 import ffi from "fogu:ffi"
@@ -54,7 +90,7 @@ const buf = ffi.alloc(4 * nums.len())
 for i in 0..nums.len() { buf.set("i32", 4 * i, nums[i]) }
 const cmp = ffi.callback(fn(a, b) { return ffi.read(a, "i32") - ffi.read(b, "i32") }, ["ptr", "ptr"], "i32")
 qsort(buf, nums.len(), 4, cmp)
-const out = []
+let out = []
 for i in 0..nums.len() { out.push(buf.get("i32", 4 * i)) }
 print(out)
 ''',
@@ -259,7 +295,7 @@ import vm from "fogu:vm"
 import sync from "fogu:sync"
 const square = vm.Script("Fogu.sleep(20ms)\nn * n")?
 const sem = sync.Semaphore(2)
-const tasks = []
+let tasks = []
 for n in 1..6 { tasks.push(square.spawn({ n: n }, { semaphore: sem })) }
 print(vm.all(tasks)?)
 const t = vm.spawn("while true { Fogu.sleep(5ms) }", nil, { filename: "loop.fg" })
@@ -286,8 +322,8 @@ import vm from "fogu:vm"
 import time from "fogu:time"
 
 // ---------- the host's side ----------
-const hooks = {}                 // event → [ { plugin, fn } ]
-const logs = []
+let hooks = {}                 // event → [ { plugin, fn } ]
+let logs = []
 const inbox = chan(16)           // plugins → host messages
 
 // the API one plugin sees: what it may call on the host
@@ -306,7 +342,7 @@ fn apiFor(name) {
 
 // fire an event: call every hook, each bounded by a deadline, each failure apart
 fn emit(event, data) {
-    const out = []
+    let out = []
     for h in hooks[event] ?? [] {
         const r, err = vm.runInNewContext("hook(data)", { hook: h.fn, data: data }, { timeout: 50ms, filename: h.plugin })
         if err != nil {
@@ -339,7 +375,7 @@ const sources = {
         on("tick", (n) => { while true {} })         // a loop: stopped by the timeout`,
 }
 
-const contexts = {}
+let contexts = {}
 for name, code in sources {
     const ctx = vm.createContext(apiFor(name))
     const _, err = vm.runInContext(code, ctx, { filename: name + ".fg", timeout: 100ms })

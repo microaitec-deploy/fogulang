@@ -1,0 +1,38 @@
+import fs from "fogu:fs"
+
+// { sync: true } and fs.sync wait until the disk has the data (fsync)
+const p = "fs_sync.tmp.txt"
+fs.writeText(p, "one\n", { sync: true })?
+fs.append(p, "two\n", { sync: true })?
+fs.append(p, "three\n")?
+print(fs.sync(p), fs.sync("."))
+print(fs.readLines(p)?)
+fs.writeBytes(p, bytes("raw"), { sync: true })?
+print(fs.readText(p)?)
+const _, e = fs.sync("fs_sync_missing.tmp.txt")
+print(e != nil)
+
+// a write stream: sync() flushes its buffer first
+const w = fs.createWriteStream(p)?
+w.writeLine("streamed")
+print(w.sync())
+print(fs.readLines(p)?)
+w.close()
+
+// inside fg tasks file I/O runs off the interpreter's thread: the tasks take turns
+const done = chan(3)
+for i in 0..3 {
+    fg fn(i) {
+        const name = `fs_sync_${i}.tmp.txt`
+        fs.writeText(name, `task ${i}`, { sync: true })
+        const s = fs.createWriteStream(name, { append: true })?
+        s.write("!")
+        s.sync()
+        s.close()
+        done <- fs.readText(name)?
+    }(i)
+}
+let got = []
+for _ in 0..3 { got.push(<-done) }
+print(got.sort())
+print(fs.list(".")?.filter((f) => f.starts_with("fs_sync_")).len(), fs.glob("fs_sync_*.tmp.txt").len())

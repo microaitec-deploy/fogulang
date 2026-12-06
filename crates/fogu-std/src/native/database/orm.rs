@@ -276,7 +276,7 @@ fn create_client(a: &[Value]) -> Result<Value, String> {
         Some(Value::Bool(true)) => "auto".into(),
         _ => "none".into(),
     };
-    let size = crate::native::sql::pool_option(Some(&a[0]), "create_client")?;
+    let size = crate::native::sql::pool_option(Some(&a[0]), "create_client", crate::native::sql::default_pool(&url))?;
     let conn = SqlConn::open(&url, size).map_err(|e| io_err!("orm: cannot connect: {}", e))?;
     // text filters distinguish case unless `mode: "insensitive"` asks
     // otherwise, as on PostgreSQL (SQLite's LIKE ignores ASCII case by default)

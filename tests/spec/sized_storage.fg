@@ -39,7 +39,7 @@ print(bytes == [2, 77, 3], bytes == [2, 77], [1, 2] == ws.slice(0, 1) + [2], jso
 print((bytes + [1000]).len(), typeof(bytes + [1]))
 
 // a list that another variable references keeps its storage (only checked)
-const shared = [1, 2, 3]
+let shared = [1, 2, 3]
 let view: list<u8> = shared
 view.push(4)
 print(shared, view)

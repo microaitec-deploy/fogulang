@@ -16,7 +16,7 @@ print(crypto.uuid(5, "oid", "1.3.6.1") == crypto.uuidv5("OID", "1.3.6.1"), versi
 print(crypto.uuidv5("dns", bytes("example.com")) == crypto.uuidv5("dns", "example.com"))
 
 // v7: time-ordered, also within the same millisecond
-const ids = []
+let ids = []
 for i in 0..500 { ids.push(crypto.uuidv7()) }
 print(ids == ids.sort(), version(ids[0]), regex.test(ids[0], shape), version(crypto.uuid(7)))
 

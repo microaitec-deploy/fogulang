@@ -1,0 +1,83 @@
+import ffi from "fogu:ffi"
+
+// typed memory: ffi.new(type, count) is a *type to zeroed values
+const xs = ffi.new("i32", 4)
+print(xs.type, xs.size, xs.null, xs.read(), xs.read(3))
+xs.write(7)
+xs.write(9, 1)
+xs.add(2).write(-1)
+print(xs.read(), xs.read(1), xs.read(2), xs.add(1).read())
+print(xs.add(3).address - xs.address, ffi.addr(xs) == xs.address)
+// the same bytes seen as another type
+print(xs.cast("u8").read(), xs.cast("u32").read(2), xs.cast("u8").type)
+
+// ffi.read / ffi.write / ffi.bytes take pointers too
+print(ffi.read(xs, "i32"), ffi.read(xs, "i32", 4))
+ffi.write(xs, "i32", 11, 12)
+print(xs.read(3), len(ffi.bytes(xs, 16)), len(xs.bytes(8)))
+
+// a pointer into a Buffer keeps the Buffer alive and stays inside it
+const buf = ffi.cstring("fogu")
+const p = ffi.ptr(buf)
+print(p.type, p.string(), p.add(2).string(), p.read(), p.equals(buf), p.add(1).equals(buf))
+print(ffi.string(p.add(1)), p.string(2), ffi.addr(buf) == buf.address)
+
+// a pointer to a pointer
+const pp = ffi.new("*u8")
+pp.write(p)
+print(pp.type, pp.read().type, pp.read().string(), pp.read().equals(p))
+pp.write(nil)
+print(pp.read())
+
+// NULL and addresses from elsewhere
+const n = ffi.ptr(nil)
+print(n.null, n.type, n.address, ffi.addr(nil), ffi.ptr(0, "i32").type, n.string())
+print(ffi.ptr(xs.address, "i32").read(1))
+
+// C functions: a *T parameter takes a pointer, a Buffer, an address or nil;
+// a *T result is a pointer, nil for NULL
+const libc = ffi.open("c")?
+const strlen = libc.func("strlen", ["*u8"], "usize")?
+const strchr = libc.func("strchr", ["*u8", "i32"], "*u8")?
+print(strlen(p), strlen(buf), strchr(p, 103).string(), strchr(p, 122))
+const memset = libc.func("memset", ["*void", "i32", "usize"], "*void")?
+const filled = memset(xs, 1, 8)
+print(filled.type, filled.equals(xs), xs.read(), xs.read(1), xs.read(2))
+
+// callbacks get pointers for their *T parameters
+const cmp = ffi.callback(fn(a, b) { return a.read() - b.read() }, ["*i32", "*i32"], "i32")
+const qsort = libc.func("qsort", ["*i32", "usize", "usize", "ptr"], "void")?
+xs.write(5)
+xs.write(3, 1)
+xs.write(8, 2)
+xs.write(1, 3)
+qsort(xs, 4, 4, cmp)
+print(xs.read(0), xs.read(1), xs.read(2), xs.read(3))
+
+// C structs: the layout a C compiler gives them
+const Point = ffi.struct([["x", "i32"], ["y", "f64"]])
+print(Point.size, Point.align, Point.fields, Point.offset("y"))
+const pt = Point.new(2)
+Point.write(pt, { x: 3, y: 0.5 })
+Point.write(pt, { x: -4 }, 1)
+print(Point.read(pt), Point.read(pt, 1), Point.get(pt, "y"))
+Point.set(pt, "y", 2.25, 1)
+const py = Point.ptr(pt, "y", 1)
+print(py.type, py.read(), py.address - pt.address)
+
+// nested structs, arrays and pointers as fields
+const Line = ffi.struct([["from", Point], ["to", Point], ["tag", ["u8", 4]], ["name", "*u8"]])
+print(Line.size, Line.offset("to"), Line.offset("tag"), Line.offset("name"))
+const ln = Line.new()
+Line.write(ln, { to: { x: 9, y: 1.5 }, tag: [1, 2], name: buf })
+const got = Line.read(ln)
+print(got.from, got.to, got.tag, got.name.string())
+
+// a struct in a Buffer
+const b2 = ffi.alloc(Point.size)
+Point.write(b2, { x: 1, y: 2.0 })
+print(Point.read(b2), b2.i32(0))
+
+ffi.free(pt)
+ffi.free(xs)
+print("freed")

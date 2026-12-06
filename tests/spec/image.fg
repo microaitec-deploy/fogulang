@@ -67,7 +67,7 @@ const f, fe = s.encode("xyz")
 print(fe)
 
 // ---------- animated GIF ----------
-const frames = []
+let frames = []
 for i in 0..3 {
     frames.push(image.new(8, 8, ["red", "lime", "blue"][i]))
 }

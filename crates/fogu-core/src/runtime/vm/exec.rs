@@ -496,7 +496,7 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                             }
                         }
                     }
-                    t => it.eval_access(t.clone(), name)?,
+                    t => it.eval_member(t.clone(), name)?,
                 };
                 r!(a) = v;
             }
@@ -505,7 +505,7 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                 let mut done = false;
                 if let Value::Struct(s) = &r!(a) {
                     let slot = &cur.proto.cache[pc - 1];
-                    let mut inst = s.borrow_mut();
+                    let mut inst = crate::runtime::value::wr(s)?;
                     let hit = match &*slot.borrow() {
                         Cache::Field(id, i) if *id == inst.layout.id => Some(*i),
                         _ => None,
@@ -619,7 +619,7 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                     }
                     (Value::List(l), "push", 1) => {
                         let v = take(&mut r!(b + 1));
-                        l.borrow_mut().push(v);
+                        crate::runtime::value::wr(l)?.push(v);
                         r!(a) = recv;
                         continue;
                     }
@@ -679,6 +679,7 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                     r!(b as usize + i) = v;
                 }
             }
+            Op::Freeze(a) => crate::runtime::value::freeze(&r!(a)),
             Op::CheckParam(a, t) => {
                 let (name, ty) = &cur.proto.types[t as usize];
                 if !it.type_matches(&r!(a), ty, env!())? {

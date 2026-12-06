@@ -41,7 +41,7 @@ app.patch("/todos/:id", (ctx) => {
 // the same requests a client would send, through app.handler()
 const call = app.handler()
 const send = (method, path, body, token) => {
-    const headers = { "content-type": "application/json" }
+    let headers = { "content-type": "application/json" }
     if token != nil { headers["authorization"] = "Bearer " + token }
     return call({ method: method, path: path, headers: headers, body: json.stringify(body) })
 }

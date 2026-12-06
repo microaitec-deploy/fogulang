@@ -124,7 +124,7 @@ Available everywhere, without an import.
 - `len(x)` → int — Length of a `str` (characters), `list`, `map`, `buffer` (bytes) or `chan` (queued items).
 - `typeof(x)` → str — `int float str bool nil list map buffer fn duration chan error struct …`
 - `str(x)` → str — Text form of any value (the same text `print` shows).
-- `int(x)` → int — From a float (truncates), a numeric str or a bool. Invalid text stops the program.
+- `int(x)` → int · error — From a float (truncates), a numeric str or a bool. A text that is not a number gives an error value: `const [n, err] = int(text)`, or `int(text)?`.
 - `float(x)` → float — From an int or a numeric str.
 - `bytes(x, encoding = "utf8")` → buffer — A new [buffer](#values): from a str (encodings `utf8 hex base64 base64url latin1`), an int `n` (n zero bytes), a list of byte ints, or a buffer (a copy).
 - `clock()` → float — Seconds since the UNIX epoch, with fractions — use differences to measure time.
@@ -203,7 +203,7 @@ template: 2 items
 - `l.clear() · l.len()` → nil · int
 
 ```fogu
-const nums = [5, 3, 8, 1]
+let nums = [5, 3, 8, 1]
 nums.push(10)
 print(nums, nums.sort(), nums.sort((a, b) => b - a))
 print(nums.map((n) => n * 2), nums.filter((n) => n > 4), nums.find((n) => n > 6))
@@ -232,7 +232,7 @@ output:
 - `m.len() · m.clear()` → int · nil
 
 ```fogu
-const user = { name: "Ana", age: 30 }
+let user = { name: "Ana", age: 30 }
 user.city = "Lisboa"
 print(user.keys(), user.has("age"), user.get("email", "none"))
 print(user.merge({ age: 31, admin: true }))
@@ -347,7 +347,7 @@ no newline: 12
 Signals and the program's events (`emit` stands in for a real Ctrl+C here):
 
 ```fogu
-const seen = []
+let seen = []
 Fogu.signal.on("job.done", fn(d) { seen.push(d.id) })
 Fogu.signal.emit("job.done", { id: 7 })
 fg fn() {
@@ -613,7 +613,8 @@ Files and folders. Failures (missing file, permission) are error values.
 
 - `fs.readText(path)` → str · error — Whole file as UTF-8 text.
 - `fs.readLines(path)` → list · error — Lines without line endings.
-- `fs.writeText(path, text)` → nil · error — Creates or replaces.
+- `fs.writeText(path, text, { sync }?)` → nil · error — Creates or replaces. `sync: true` (also on `writeBytes` and `append`): the data is on the disk (`fsync`) when the call returns. File calls never stop the other tasks: the caller waits, `fg` tasks and servers go on.
+- `fs.sync(path)` → nil · error — `fsync` of a file, or of a folder (after a rename or a new file, so the entry survives a power cut).
 - `fs.readBytes(path) · fs.writeBytes(path, data)` → buffer · nil · error — Binary files (an `.ico`, an image…): the whole file as a `buffer`; `writeBytes` takes a buffer, a str or a list of byte ints and creates or replaces.
 - `fs.append(path, text)` → nil · error — Adds to the end (creates the file).
 - `fs.exists(path) · fs.isFile(path) · fs.isDir(path)` → bool
@@ -630,7 +631,7 @@ Files and folders. Failures (missing file, permission) are error values.
 - `for chunk in r` — Every chunk (or line) until the end. An error ends the loop and stays in `r.error`.
 - `r.pipe(w)` → int · error — Copies the rest into a `WriteStream` or a `web.stream()` response, off the interpreter thread (the bytes never become values); returns the bytes copied.
 - `r.close() · r.bytesRead · r.open · r.path`
-- `fs.createWriteStream(path, { append })` → WriteStream · error — `w.write(data) · w.writeLine(data)` → bytes · error (buffered, 64 KiB), `w.flush()`, `w.close()` / `w.end(data?)`, `w.bytesWritten`.
+- `fs.createWriteStream(path, { append })` → WriteStream · error — `w.write(data) · w.writeLine(data)` → bytes · error (buffered, 64 KiB), `w.flush()`, `w.sync()` (flush, then `fsync`), `w.close()` / `w.end(data?)`, `w.bytesWritten`.
 - `fs.remote(ssh | "user@host", { sudo })` → RemoteFs — The same functions on a server through [fogu:ssh](#fogussh) (plus `upload(local, remote)` and `download(remote, local)`); every call is an SSH command.
 
 ```fogu
@@ -1404,12 +1405,13 @@ import sql from "fogu:sql"
 
 SQLite, PostgreSQL and MySQL/MariaDB by URL: `sqlite://app.db`, `sqlite::memory:`, `postgres://user:pass@host/db`, `mysql://user:pass@host/db`. Parameters: `?` (SQLite/MySQL) or `$1` (PostgreSQL).
 
-- `sql.open(url, { pool = 1 })` → Database · error — `pool`: up to that many connections, so statements of different tasks run at the same time (an in-memory SQLite database is always one). A NULL parameter works on any PostgreSQL column type.
+- `sql.open(url, { pool, connectTimeout = 10s })` → Database · error — `pool`: up to that many connections, so statements of different tasks run at the same time — 10 for a PostgreSQL/MySQL server, 1 for SQLite (one writer; an in-memory database is always one). A `BEGIN` given to `run`/`exec` opens the task's transaction like `begin()` (the task keeps one connection until `COMMIT`/`ROLLBACK`), and a session `SET`/`RESET` outside a transaction reaches every connection. A server that cannot be reached is an error at once (`cannot reach the database server at host:port`); an unknown option stops the program.
+- `PostgreSQL types` — Parameters are sent as the type the server expects for each `$n`: a str fits a `uuid`, `date`, `timestamptz`, `numeric`, `inet`, enum or `text` column, a map or list a `json`/`jsonb` one, a list a `text[]`/`int[]` one, nil any. Results: `json`/`jsonb` → map or list; arrays → lists; `uuid`, `inet` → str; `date`, `timestamp`, `timestamptz` (UTC, `…Z`), `time`, `interval` → ISO 8601 str; `numeric` → exact str (`"12.500"`); `money` → int (minor units).
 - `db.run(sql, params?)` → int · error — One statement with parameters; returns the affected rows (alias `execute`).
 - `db.query(sql, params?)` → list · error — Rows as maps.
 - `db.one(sql, params?)` → map · nil · error — The first row.
 - `db.exec(sql)` → nil · error — Raw SQL without parameters — may hold several statements (migrations).
-- `db.begin() · db.commit() · db.rollback()` → nil · error — Transactions. A transaction belongs to the task that began it, on a connection of its own: its statements run there, while the statements of other tasks use the rest of the pool (with `pool: 1` they wait for its commit or rollback). Each task may have one open.
+- `db.begin() · db.commit() · db.rollback()` → nil · error — Transactions. A transaction belongs to the task that began it, on a connection of its own: its statements run there, while the statements of other tasks use the rest of the pool (with `pool: 1` they wait for its commit or rollback). Each task may have one open; `db.run("BEGIN")` … `db.run("COMMIT")` does the same.
 - `db.driver · db.url · db.pool · db.inTransaction · db.close()` — `inTransaction`: whether the calling task has one open.
 
 ```fogu
@@ -1444,7 +1446,7 @@ A Prisma-style ORM for SQLite, PostgreSQL and MySQL. Models are described in a m
 
 ### Client and schema
 
-- `create_client({ schema, migrate, log, pool = 1 })` → Client · error — `schema: { provider, url, models }`; `log: true` prints every SQL statement; `pool`: connections, as in `sql.open`.
+- `create_client({ schema, migrate, log, pool })` → Client · error — `schema: { provider, url, models }`; `log: true` prints every SQL statement; `pool`: connections, as in `sql.open` (10 for a server, 1 for SQLite).
 - `field: { type, primary, autoincrement, required, unique, defaultValue }` — Types `Int BigInt String Bool Float DateTime Json`; defaults `"now"`, `"uuid"` or a value.
 - `relation: { model, kind, foreignKey, references }` — `one-to-many`, `many-to-one`, `one-to-one`.
 - `db.query(sql, params?) · db.execute(sql, params?)` → list · int — Raw SQL.
@@ -1769,13 +1771,13 @@ A minimal HTTP server (one handler for every request) and an HTTP client. For ro
 - `http.client({ baseUrl, cookies = true, headers, bearer, basicAuth, timeout, ca, insecure, cert, key, redirects })` → HttpClient — A session: `get post put patch delete head request` as in `http`, paths relative to `baseUrl`, the options as defaults (`headers`, `query`, `cookies` merge key by key), one connection pool, and a cookie jar — the cookies servers set are kept per domain and path (with `Max-Age`, `Expires`, `Secure`) and sent back where they apply, also across the redirects it follows; credentials are not sent to another host. `c.cookies` (a map), `c.cookie(name)`, `c.setCookie(name, value, { url })`, `c.clearCookies()`; `cookies: false` keeps none, a map starts with those.
 - `http.download(url, path, opts?)` → int · error — Streams the body to a file; returns the bytes written (non-2xx is an error).
 - `http.stream(url, { method, body, headers, lines, … })` → HttpStream · error — The response with its body read a piece at a time (a stream of [fogu:fs](#fogufs): `read readLine readAll readText pipe close`, `for chunk in s`), and `s.status · s.ok · s.headers · s.url`. Any status is a stream; a network failure is an error value. `lines: true`: `for` gives lines.
-- `res.status · res.ok · res.url · res.headers · res.body` — `headers`: the first value of each (lower case).
+- `res.status · res.ok · res.url · res.headers · res.body · res.version` — `headers`: the first value of each (lower case). `version`: `"HTTP/2"` when an HTTPS server agreed to it (offered by ALPN), else `"HTTP/1.1"`.
 - `res.json() · res.bytes() · res.protobuf(schema, message) · res.header(name) · res.cookies()` — `bytes()`: the body as a [buffer](#values); `protobuf`: the body decoded as that message; `header` joins repeated values.
 
 ### Server
 
-- `http.serve(port | "ip:port", fn(req), { tls: { cert, key }, quiet, reusePort, maxBody, maxHeaderBytes, headerTimeout, readTimeout, handlerTimeout, bodyToDisk, maxDiskBody, bodyDir }?)` → nil — `bodyToDisk: "1mb"`: a request body bigger than that is written to a temporary file as it arrives (memory stays at that size; a 200 MB upload kept the server at 26 MB), up to `maxDiskBody` (2 GB by default, 413 beyond it), in `bodyDir` (the system's temporary folder). Read it with `req.stream()`, `req.save(path)` or `req.form({ toDisk })`; `req.body` still works but reads the file into memory. The file goes with the request unless saved. `tls` serves HTTPS (see [fogu:tls](#fogutls)). `reusePort: true` lets several servers share the port: one per `sync.Worker` serves on several cores (the kernel spreads the connections). On Linux a plain HTTP server runs on the interpreter's own thread, one `fg` task per connection. The handler returns a response (`http.text/json/html/bytes`), a str (text), a buffer (bytes, `application/octet-stream`), any other value (JSON), nil (404) or an `error` (logged; the client gets a 500). Limits (defaults): `maxBody` (10 MB, 413), `maxHeaderBytes` (64 KB for the request line and headers, 431), `headerTimeout` (30s to send the headers; also closes idle keep-alive connections), `readTimeout` (60s for the body, 408), `handlerTimeout` (60s for the program's answer, 504; `0` = none). The request path is made canonical once, before static files, middlewares and routes see it: decoded once (`+` stays `+`), repeated slashes collapsed, `.`/`..` resolved; an encoded `/` or `\`, a raw `\`, a control character or a `..` above the root is a 400. A Rust panic in a handler answers that request with a 500 and the server goes on. Several servers may run in one program. Requests are answered as soon as they arrive while the program is alive — waiting in `Fogu.signal.wait()`, `time.delay`, on a channel… — and each handler runs in its own task, so one that waits does not hold the others. The address is an int port (on 127.0.0.1) or `"0.0.0.0:8080"`, `"[::1]:8080"`, `":8080"`. `maxBody` (10 MB, 413 beyond it) and `maxHeaderBytes` are a number of bytes or a size written out: `"512kb"`, `"10mb"`, `"1gb"`.
-- `req.method · req.path · req.query · req.headers · req.body` — `query` is the raw query string.
+- `http.serve(port | "ip:port", fn(req), { tls: { cert, key }, quiet, reusePort, maxBody, maxHeaderBytes, headerTimeout, readTimeout, handlerTimeout, bodyToDisk, maxDiskBody, bodyDir }?)` → Server · error — Returns the `Server`: `server.close()` stops new connections (requests in progress are answered), frees the port, and lets the program end when nothing else keeps it running; fields `port address closed`. `bodyToDisk: "1mb"`: a request body bigger than that is written to a temporary file as it arrives (memory stays at that size; a 200 MB upload kept the server at 26 MB), up to `maxDiskBody` (2 GB by default, 413 beyond it), in `bodyDir` (the system's temporary folder). Read it with `req.stream()`, `req.save(path)` or `req.form({ toDisk })`; `req.body` still works but reads the file into memory. The file goes with the request unless saved. `tls` serves HTTPS (see [fogu:tls](#fogutls)). `reusePort: true` lets several servers share the port: one per `sync.Worker` serves on several cores (the kernel spreads the connections). On Linux a plain HTTP server runs on the interpreter's own thread, one `fg` task per connection. The handler returns a response (`http.text/json/html/bytes`), a str (text), a buffer (bytes, `application/octet-stream`), any other value (JSON), nil (404) or an `error` (logged; the client gets a 500). Limits (defaults): `maxBody` (10 MB, 413), `maxHeaderBytes` (64 KB for the request line and headers, 431), `headerTimeout` (30s to send the headers; also closes idle keep-alive connections), `readTimeout` (60s for the body, 408), `handlerTimeout` (60s for the program's answer, 504; `0` = none). The request path is made canonical once, before static files, middlewares and routes see it: decoded once (`+` stays `+`), repeated slashes collapsed, `.`/`..` resolved; an encoded `/` or `\`, a raw `\`, a control character or a `..` above the root is a 400. A Rust panic in a handler answers that request with a 500 and the server goes on. Several servers may run in one program. Requests are answered as soon as they arrive while the program is alive — waiting in `Fogu.signal.wait()`, `time.delay`, on a channel… — and each handler runs in its own task, so one that waits does not hold the others. The address is an int port (on 127.0.0.1) or `"0.0.0.0:8080"`, `"[::1]:8080"`, `":8080"`. `maxBody` (10 MB, 413 beyond it) and `maxHeaderBytes` are a number of bytes or a size written out: `"512kb"`, `"10mb"`, `"1gb"`.
+- `req.method · req.path · req.query · req.headers · req.body · req.version` — `query` is the raw query string. `version`: `"HTTP/2"` or `"HTTP/1.1"`. With `tls` the server offers HTTP/2 then HTTP/1.1 by ALPN (`tls.alpn` changes it); plain HTTP is HTTP/1.1. Over HTTP/2, `headers.host` is the request's authority.
 - `req.cookies · req.signedCookies(secret) · http.cookie(name, value, opts)` → map · str — The request's cookies (values decoded); `signedCookies` keeps only those signed with `secret` (see `web.setCookie`). `http.cookie` makes a `Set-Cookie` line; several go out as a list: `headers: { "set-cookie": [a, b] }`.
 - `req.header(name) · req.json() · req.form({ toDisk }) · req.bytes() · req.protobuf(schema, message)` — `form()`: urlencoded and multipart bodies. `form({ toDisk: dir })` — and any body that went to disk — reads a multipart body in 64 KiB blocks and writes each file part into `dir` as it is read (an `UploadedFile` with `path`; `save` moves it); text fields stay in memory (1 MiB each).
 - `req.stream({ lines }) · req.save(path) · req.size · req.spooled · req.bodyPath` → ReadStream · str — The body as a stream (`for chunk in req.stream()`, `read`, `pipe`), or into a file (a body on disk is moved there). `spooled`: whether it went to disk (`bodyToDisk`).
@@ -1862,21 +1864,22 @@ A web framework: routes with parameters, middleware, static files and SPA builds
 ### App
 
 - `web.app()` → App — Methods return the app, so calls can be chained.
-- `app.get/post/put/patch/delete/head/options/all(path, ...middlewares, handler)` → App — `/users/:id` parameters, `*` wildcard.
+- `app.get/post/put/patch/delete/head/options/all(path, ...middlewares, handler)` → App — `/users/:id` parameters, `*` wildcard. A path that has routes, but none for the request's method, answers 405 with `Allow`; 404 is for a path no route matches.
 - `app.use(fn) · app.use(prefix, fn)` → App — Middleware for every request, or under a path prefix.
 - `app.after((ctx, res) => …)` → App — After the handler; returning a value replaces the response.
 - `app.onError((ctx, err) => response)` → App — For runtime errors and returned `error` values (default: a 500 `internal error`; the message goes to the log, never to the client).
 - `app.static(dir) · app.static(prefix, dir, { spa, index, maxAge, dotfiles })` → App — Files served by the server thread: ETag/304, `Cache-Control`; a file under the prefix of an `app.use` middleware is served only after the middlewares let the request through; `spa: true` serves `index.html` for unknown HTML routes (React, Vue, Svelte builds).
 - `app.ws(path, ...middlewares, (ws, ctx) => …, { protocols })` → App — WebSocket routes; the handler runs in its own task with a [WebSocket](#foguwebsocket) on the upgraded HTTP connection.
 - `app.set(key, value) · app.store` → App · map — Shared state (`ctx.store`).
-- `app.listen(port | "ip:port", { host = "127.0.0.1", maxBody = "10mb", maxHeaderBytes, headerTimeout, readTimeout, handlerTimeout, quiet, reusePort, bodyToDisk, maxDiskBody, bodyDir, tls: { cert, key } })` → nil · error — Limits, `reusePort`, bodies on disk and the canonical path as in `http.serve`; an unknown option stops the program. `tls` serves HTTPS: PEM text or file paths (`tls.selfSigned(["localhost"])` for development; options as `tls.listen`). `app.listen("0.0.0.0:3000")` (or `host: "0.0.0.0"`) accepts other machines; IPv6 as `"[::1]:3000"`. A host in the string wins over `host`.
+- `app.listen(port | "ip:port", { host = "127.0.0.1", maxBody = "10mb", maxHeaderBytes, headerTimeout, readTimeout, handlerTimeout, quiet, reusePort, bodyToDisk, maxDiskBody, bodyDir, tls: { cert, key } })` → Server · error — Returns the `Server`: `server.close()` stops new connections (requests in progress are answered), frees the port, and lets the program end when nothing else keeps it running; fields `port address closed`. Limits, `reusePort`, bodies on disk and the canonical path as in `http.serve`; an unknown option stops the program. `tls` serves HTTPS: PEM text or file paths (`tls.selfSigned(["localhost"])` for development; options as `tls.listen`). `app.listen("0.0.0.0:3000")` (or `host: "0.0.0.0"`) accepts other machines; IPv6 as `"[::1]:3000"`. A host in the string wins over `host`.
 - `app.handler()` → fn — Calls the app without a network (tests): `h({ method, path, headers, body })` → Response.
 - `app.routes()` → list
 
 ### Context and responses
 
-- `ctx.method · ctx.path · ctx.params · ctx.query · ctx.headers · ctx.body` — `query` is a map; header names are lower case.
-- `ctx.req.json() · ctx.req.form() · ctx.req.bytes()` — `form()`: fields as str, files as `UploadedFile`.
+- `ctx.method · ctx.path · ctx.params · ctx.query · ctx.headers · ctx.body` — `query` is a map (a parameter sent twice keeps its last value: see `web.queryAll`); header names are lower case, and a header sent twice keeps every value, joined with `, ` (`cookie` with `; `), as RFC 9110 says.
+- `web.queryAll(ctx | queryString)` → map — Every value of every query parameter, in order: `{ client_id: ["a", "b"] }`. For a protocol that must refuse a parameter sent twice (OAuth 2.0, OIDC).
+- `ctx.req.json() · ctx.req.form() · ctx.req.bytes() · ctx.req.version` — `form()`: fields as str (a field sent twice: a list), files as `UploadedFile`. An error value when the body is not `application/x-www-form-urlencoded` or `multipart/form-data`, has an invalid percent-encoding (`%zz`) or is not UTF-8 once decoded.
 - `ctx.set.status · ctx.set.headers` — Adjust the final response from middleware or handlers.
 - `ctx.store` → map — The app's shared map.
 - `handler result` — A str (text or HTML), any value (JSON), a response, or nil (204).
@@ -2053,7 +2056,7 @@ import jwt from "fogu:jwt"
 
 JSON Web Tokens signed with HMAC (HS256/HS384/HS512) or a public key (RS256/384/512, PS256/384/512, ES256/384, EdDSA), with JWK sets fetched from a URL or found by OpenID Connect discovery (Keycloak, Auth0, Entra ID, Google…). A token that fails verification is an error value. The key decides the algorithms: a secret accepts only HS*, a public key only those of its type (and a JWK's own `alg`); `alg: none` is never accepted.
 
-- `jwt.sign(payload, key, { algorithm, keyid, expiresIn, notBefore, issuer, audience, subject, jwtid, header, noTimestamp })` → str — `key`: a secret (HS256 by default) or a PEM private key (its own algorithm by default: RS256, ES256, ES384 or EdDSA). `keyid` goes in the header as `kid`. `iat` is added; durations or seconds for times.
+- `jwt.sign(payload, key, { algorithm, keyid, typ, expiresIn, notBefore, issuer, audience, subject, jwtid, header, noTimestamp })` → str — `typ`: the header's type (`JWT` by default; `at+jwt` for an access token of RFC 9068). A `crit` header is refused by `sign` and by `verify`. `key`: a secret (HS256 by default) or a PEM private key (its own algorithm by default: RS256, ES256, ES384 or EdDSA). `keyid` goes in the header as `kid`. `iat` is added; durations or seconds for times.
 - `jwt.verify(token, key, { algorithms, issuer, audience, subject, leeway, maxAge, ignoreExpiration })` → map · error — The claims. `key`: a secret, a PEM public key or certificate, a JWK, a JWK set (`{ keys }` or a list: the token's `kid` picks the key; `use: enc` keys are skipped), or `jwt.jwks` / `jwt.oidc`.
 - `jwt.jwks(url, { ttl = 10m, minRefresh = 30s, timeout = 5s, issuer })` → Jwks — Keys fetched on first use (waiting cooperatively: other tasks go on), again after `ttl`, and when a token names a key id they lack (key rotation) — at most once per `minRefresh`. If a refresh fails the old keys stay in use. Fields: `url issuer kids size error`.
 - `jwt.oidc(issuer, opts)` → Jwks · error — OpenID Connect discovery: reads `issuer/.well-known/openid-configuration`, then its `jwks_uri`. Tokens must also carry `iss: issuer`.
@@ -2133,7 +2136,7 @@ Socket.IO (protocol v5) servers and clients, compatible with the official JavaSc
 
 ```fogu
 import socketio from "fogu:socketio"
-const log = []
+let log = []
 const io = socketio.server()
 io.on("connection", fn(socket) {
     socket.join("lobby")
@@ -2145,7 +2148,7 @@ io.on("connection", fn(socket) {
 })
 const port = io.listen("127.0.0.1:0")
 
-const got = []
+let got = []
 const c = socketio.connect("http://127.0.0.1:" + str(port), { auth: { token: "t1" } })?
 c.on("chat", fn(m) { got.push(m) })
 c.emit("chat", "hi")
@@ -3357,11 +3360,15 @@ Calls functions of native libraries (C ABI): `.dll`, `.so`, `.dylib`, and lets C
 - `ffi.open(name)` → Library · error — A path or a name; `"c"` and `"m"` are the C runtime and the math library. The same name works on every platform: without an extension it gets the platform's prefix and suffix (`"native/mylib"` → `native/libmylib.so` on Linux, `native/libmylib.dylib` on macOS, `native/mylib.dll` on Windows), and another platform's extension is mapped to the native one (`"mylib.dll"` on Linux also tries `libmylib.so`). The error lists every file tried.
 - `lib.func(symbol, [argTypes], returnType = "void")` → fn · error — A Fogu function that calls the symbol.
 - `lib.has(symbol) · lib.addr(symbol) · lib.name` → bool · int · str — `addr`: the address of a function or a global variable (read it with `ffi.read`).
-- `types` — `i8 i16 i32 i64 u8 u16 u32 u64 isize usize bool f32 f64 ptr str buffer`; results also `void`. `str` passes a NUL-terminated copy; a `str` result reads a C string. A `ptr` takes an int address, `nil` (NULL), a Buffer or a Callback.
+- `types` — `i8 i16 i32 i64 u8 u16 u32 u64 isize usize bool f32 f64 ptr str buffer`; results also `void`. `str` passes a NUL-terminated copy; a `str` result reads a C string. A `ptr` takes an int address, `nil` (NULL), a Buffer, a Callback or a Pointer. `*T` is a pointer to a `T` (`*i32`, `**u8`, `*void`): it takes the same values, and as a result or a callback argument it gives a Pointer (`nil` for NULL) instead of an int.
 - `ffi.alloc(size) · ffi.cstring(text)` → Buffer — Memory for out-parameters and structs (zeroed), or a NUL-terminated copy of a text. Methods: `get(type, offset = 0)`, `set(type, offset, value)`, `ptr(offset = 0)`, `text()`, `bytes(start?, len?)`, `write(offset, str | bytes | buffer)`, `toBuffer()`, `i8 u8 i16 u16 i32 u32 i64 u64 f32 f64(offset)`; fields `size address`. Little-endian.
 - `ffi.callback(fn, [argTypes], returnType = "void")` → Callback — A C function pointer that runs `fn`: pass it as a `ptr` argument (`qsort`, `EnumWindows`, event loops…). Field `address`; `close()` releases the function (later calls return 0). Callbacks run on the interpreter's thread while a C function called through `fogu:ffi` is running; a call from another thread returns 0 and is reported on stderr. An error inside a callback makes the C call that ran it fail with that error.
 - `ffi.read(ptr, type, offset = 0) · ffi.write(ptr, type, value, offset = 0)` → value · nil — Raw memory at an address (or a Buffer).
 - `ffi.string(ptr, len?) · ffi.bytes(ptr, len)` → str · buffer — A C string (`nil` for NULL), or a copy of `len` bytes.
+- `ffi.new(type, count = 1) · ffi.free(pointer)` → Pointer · nil — Zeroed memory for `count` values of a type, as a `*type`. Every read and write through it (and through pointers made from it) is checked against its size; it is freed by `ffi.free` or when nothing holds it, and using it after `ffi.free` is an error.
+- `ffi.ptr(value, type = "u8") · ffi.addr(value)` → Pointer · int — `ptr`: a typed pointer to a Buffer (checked against the buffer, which it keeps alive), or to an address C gave (an int, `nil`; not checked: Fogu does not know the size of memory it did not make). `addr`: the address of a Pointer, a Buffer or a Callback as an int.
+- `Pointer` — Fields `address type null size`. `read(index = 0)` · `write(value, index = 0)` (as `p[index]` in C; a `**T` reads a Pointer) · `add(n)` (moves by `n` values) · `cast(type)` · `string(len?)` · `bytes(len)` · `equals(other)`.
+- `ffi.struct([[name, type], …])` → Struct — The layout a C compiler gives a struct. A field type is a number type, `*T`, `[type, n]` (an array) or another Struct. Fields `size align fields`; `offset(field)` · `new(count = 1)` (a Pointer to zeroed instances) · `read(p, index = 0)` → map · `write(p, map, index = 0)` · `get(p, field, index = 0)` · `set(p, field, value, index = 0)` · `ptr(p, field, index = 0)`. `p` is a Pointer or a Buffer.
 - `ffi.sizeof(type) · ffi.NULL · ffi.lastError()` → int — `lastError`: `errno` (`GetLastError` on Windows) right after the last ffi call.
 - `ffi.types · ffi.suffix · ffi.native` → list · str · bool
 
@@ -3387,6 +3394,45 @@ output:
 copied [99, 111, 112]
 ```
 
+### Pointers, addresses and structs
+
+Pointers exist only here, at the boundary with native code: the language has no pointer type ([FNI](https://github.com/microaitec-deploy/fogulang/blob/main/docs/architecture/fni.md)).
+
+```fogu
+import ffi from "fogu:ffi"
+const libc = ffi.open("c")?
+
+// typed memory, checked against its size
+const xs = ffi.new("i32", 3)
+xs.write(30)
+xs.write(10, 1)
+xs.write(20, 2)
+print(xs.type, xs.size, xs.read(1), xs.add(2).read())
+
+// a C function that takes and returns pointers
+const strchr = libc.func("strchr", ["*u8", "i32"], "*u8")?
+const text = ffi.cstring("fogu:ffi")
+const at = strchr(text, 58)
+print(at.string(), at.address - ffi.addr(text), strchr(text, 122))
+
+// a struct with the layout C gives it
+const Point = ffi.struct([["x", "i32"], ["y", "f64"]])
+const p = Point.new()
+Point.write(p, { x: 3, y: 0.5 })
+Point.set(p, "x", 4)
+print(Point.size, Point.offset("y"), Point.read(p))
+ffi.free(p)
+ffi.free(xs)
+```
+
+output:
+
+```text
+*i32 4 10 20
+:ffi 4 nil
+16 8 {x: 4, y: 0.5}
+```
+
 ### Callbacks
 
 ```fogu
@@ -3398,7 +3444,7 @@ const buf = ffi.alloc(4 * nums.len())
 for i in 0..nums.len() { buf.set("i32", 4 * i, nums[i]) }
 const cmp = ffi.callback(fn(a, b) { return ffi.read(a, "i32") - ffi.read(b, "i32") }, ["ptr", "ptr"], "i32")
 qsort(buf, nums.len(), 4, cmp)
-const out = []
+let out = []
 for i in 0..nums.len() { out.push(buf.get("i32", 4 * i)) }
 print(out)
 ```
@@ -3596,7 +3642,7 @@ import vm from "fogu:vm"
 import sync from "fogu:sync"
 const square = vm.Script("Fogu.sleep(20ms)\nn * n")?
 const sem = sync.Semaphore(2)
-const tasks = []
+let tasks = []
 for n in 1..6 { tasks.push(square.spawn({ n: n }, { semaphore: sem })) }
 print(vm.all(tasks)?)
 const t = vm.spawn("while true { Fogu.sleep(5ms) }", nil, { filename: "loop.fg" })
@@ -3628,8 +3674,8 @@ import vm from "fogu:vm"
 import time from "fogu:time"
 
 // ---------- the host's side ----------
-const hooks = {}                 // event → [ { plugin, fn } ]
-const logs = []
+let hooks = {}                 // event → [ { plugin, fn } ]
+let logs = []
 const inbox = chan(16)           // plugins → host messages
 
 // the API one plugin sees: what it may call on the host
@@ -3648,7 +3694,7 @@ fn apiFor(name) {
 
 // fire an event: call every hook, each bounded by a deadline, each failure apart
 fn emit(event, data) {
-    const out = []
+    let out = []
     for h in hooks[event] ?? [] {
         const r, err = vm.runInNewContext("hook(data)", { hook: h.fn, data: data }, { timeout: 50ms, filename: h.plugin })
         if err != nil {
@@ -3681,7 +3727,7 @@ const sources = {
         on("tick", (n) => { while true {} })         // a loop: stopped by the timeout`,
 }
 
-const contexts = {}
+let contexts = {}
 for name, code in sources {
     const ctx = vm.createContext(apiFor(name))
     const _, err = vm.runInContext(code, ctx, { filename: name + ".fg", timeout: 100ms })
@@ -3993,7 +4039,7 @@ card.save("card.png")?
 print(card.width, card.height, card.getPixel(30, 30))
 const thumb = card.resize(160).grayscale()
 print(thumb.width, thumb.height, image.info("card.png")?)
-const frames = []
+let frames = []
 for i in 0..4 {
     const f = image.new(32, 32, "white")
     f.circle(16, 16, 4 + i * 3, { fill: "#f97316" })

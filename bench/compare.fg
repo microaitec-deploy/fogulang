@@ -103,7 +103,7 @@ fn stats(xs) {
     return { median: median, p95: s[rank - 1], min: s[0], max: s[n - 1], spread: s[n - 1] / s[0] }
 }
 
-const results = []
+let results = []
 let rejected = 0
 print(`A: ${binA} (${version(binA)})`)
 print(`B: ${binB} ${flagsB.join(" ")} (${version(binB)})`)
@@ -121,7 +121,7 @@ for name in programs {
     const expected = warm[1]
     once(binB, flagsB, file, nil)
     const times = { A: [], B: [] }
-    const why = []
+    let why = []
     let round = 0
     while times.A.len() < runs || times.B.len() < runs {
         // A B B A, then B A A B

@@ -48,7 +48,7 @@ print(c.next(2s)?.data)
 c.close()
 
 // a slow handler does not hold the others
-const order = []
+let order = []
 const done = chan(2)
 fg fn() {
     order.push(http.get("http://127.0.0.1:18433/slow")?.text)

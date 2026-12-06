@@ -22,7 +22,7 @@ bus.emit("again")
 print("nested:", nested, "left:", bus.listeners("again"))
 
 // arguments, and off() of an on listener
-const seen = []
+let seen = []
 const h = fn(a, b) { seen.push(a + b) }
 bus.on("sum", h)
 bus.emit("sum", 1, 2)

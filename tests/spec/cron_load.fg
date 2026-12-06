@@ -29,7 +29,7 @@ print("after clear:", cron.list().len())
 // made and removed again, each job holding data of its own
 fn churn(rounds) {
     for r in 0..rounds {
-        const jobs = []
+        let jobs = []
         for i in 0..500 {
             const data = [r, i, "some text kept by the job"]
             jobs.push(cron.every(1h, () => data.len()))
@@ -49,7 +49,7 @@ if grew >= 8000 { print("grew by", grew, "kB") }
 
 // many jobs due at the same instant: each runs once per tick
 let hits = 0
-const many = []
+let many = []
 for i in 0..1000 { many.push(cron.every(1h, () => { hits += 1 })) }
 print("not due:", cron.tick(), hits)
 for job in many { job.remove() }

@@ -4,7 +4,7 @@
 | --- | --- |
 | **Purpose** | A value held by a `const` cannot be changed, through any name |
 | **Kind of change** | Architectural: it touches the memory fundamental (how containers are written) |
-| **Status** | Design note. Decided by the author on 2026-12-01 ("freeze the value at run time"); **not implemented**: it needs the measurements of §6 first, as the engineering principles require |
+| **Status** | **Implemented and on by default** (2026-12-06), by the author's decision to make `const` absolute in this version instead of staging it (§7 records what was planned and what was done). Results of §6: see §9 |
 
 ## 1. The problem
 
@@ -114,3 +114,55 @@ project a version in which it can find and fix its writes before they become err
   alias or a callee.
 - **An explicit `freeze(x)`**: the same mechanism, asked for by the program; `const` then
   stays "the name". It could ship first, as the opt-in of §7 for a single value.
+
+## 9. What was done (2026-12-06)
+
+The author asked for `const` to be absolute in this version ("neither the type nor the content
+of a const may change"), so §7's opt-in stage was skipped: freezing is the default.
+
+- **Mechanism** as §4: `value::freeze` (a shared borrow never returned, walked by address over
+  lists, maps, sized lists, struct instances and tuples), `value::wr` for every write a program
+  makes (interpreter assignments, the VM's `SetField` and fast `push`, the methods of lists,
+  maps and sized lists, `math.shuffle`, `fogu:web`'s `store`, `fogu:vm` sandboxes). The VM has
+  an `Op::Freeze`. Compiled loops: the JIT tells FIR which list and map slots are frozen; FIR
+  declines a loop that writes to one, so the interpreter runs it and reports the error.
+- **A write site that was missed** panics on the `RefCell`; a panic hook prints
+  `cannot change a value held by a const (a native function tried to)` first. Never undefined
+  behaviour.
+- **Scope-end emptying** (§5) uses `try_borrow_mut`: a frozen container is skipped, not emptied.
+- **Measurements.** Minimum of 9 interleaved runs, wall/CPU ms, with an A/A control. Linux:
+  Ubuntu 22.04 in Docker Desktop's VM (kernel 7.0.14-linuxkit, 8 vCPUs) on the same Mac — a
+  virtual machine, so only the comparison inside it counts, not the absolute numbers against
+  the reference machine (a native Ryzen 7 5700U). New build against the 0.8.8 Linux release:
+
+  | program | new | 0.8.8 | 0.8.8 again (A/A) |
+  | --- | --- | --- | --- |
+  | startup | 37.3 / 14.1 | 34.8 / 13.1 | 33.0 / 13.2 |
+  | fib | 71.3 / 34.4 | 77.3 / 35.1 | 64.9 / 34.0 |
+  | loop | 96.1 / 58.8 | 85.3 / 57.6 | 85.1 / 56.3 |
+  | mandel | 68.6 / 28.5 | 67.3 / 28.8 | 66.6 / 27.9 |
+  | maps | 183.4 / 142.7 | 166.4 / 135.5 | 184.7 / 144.8 |
+  | **records** | **145.4 / 102.3** | 128.1 / 91.2 | 123.9 / 91.7 |
+  | sort | 72.4 / 34.0 | 70.8 / 31.8 | 61.7 / 30.7 |
+  | orders | 7345.8 / 7294.3 | 7916.8 / 7874.5 | 6936.8 / 6861.8 |
+  | parser | 6911.0 / 6877.2 | 6768.3 / 6729.5 | 6816.1 / 6776.1 |
+  | cycles | 965.1 / 931.8 | 1014.7 / 985.4 | 962.0 / 931.4 |
+
+  Wall time in the VM is noisy (the startup's 35 ms is mostly loading a 70 MB executable through
+  the VM's file sharing); CPU time is the steadier column. Everything is inside the A/A spread
+  but **records: about 11% more CPU**. It does `const back = json.parse(text)` of 50,000 rows:
+  freezing walks 100,000 containers just made, about 110 ns each — a walk bound by memory,
+  which an eager freeze cannot avoid. 1 million `const` scalars and 100,000 `const` maps of 4
+  keys: no difference. `const` on `json.parse` of a 10 MB document: +17 ms on a 97 ms parse
+  (Linux, walking by address; it was +36 ms on macOS when the walk cloned each value).
+  **This is a measurable regression the design note said would reject the design**, paid only
+  by a program that binds a large value with `const`; with `let` it pays nothing. Freezing
+  lazily (when a frozen container's element is read) would remove it, but would put a test on
+  every read of a list or a map, which §2 rules out. The decision is the author's.
+- **Conversion**: `fogu check` (W0007) found the writes it can see; the runtime found the rest
+  (aliases, methods assigning `this.x`, `const t = xs[i]` followed by `t.x = …`). The
+  repository's tests, examples, benchmarks and embedded Fogu code, and `../libs`, were converted
+  to `let` (`../libs-before-const.tar.gz` is the copy from before).
+- **Libraries written in Fogu** that return a map whose functions change that map break when a
+  program holds the result in a `const`. Keep such state in variables the functions capture
+  (not frozen), as `ai.mcpServer` now does.

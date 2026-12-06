@@ -3,38 +3,38 @@
 import types from "fogu:types"
 import json from "fogu:json"
 
-const m = {}
+let m = {}
 m.self = m
 print(m)
-const l = [1]
+let l = [1]
 l.push(l)
 print(l, str(l), `${l}`)
 struct Node {
     name = "a"
     next = nil
 }
-const a = new Node()
+let a = new Node()
 a.next = a
 print(a)
 // a value shared twice is not a cycle
 const s = [1]
 print([s, s], {x: s, y: s})
 
-const x = [1]
+let x = [1]
 x.push(x)
-const y = [1]
+let y = [1]
 y.push(y)
 print(x == y, x == x, x != y)
-const p = {k: 1}
+let p = {k: 1}
 p.me = p
-const q = {k: 1}
+let q = {k: 1}
 q.me = q
-const r = {k: 2}
+let r = {k: 2}
 r.me = r
 print(p == q, p == r)
 
 print(types.equal(x, y), types.equal(p, r))
-const c = types.clone(p)
+let c = types.clone(p)
 c.k = 5
 print(c, p.k, c.me.k)
 

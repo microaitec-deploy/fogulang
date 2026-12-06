@@ -129,7 +129,7 @@ fn main() {
                 g = passes::optimize(&g, true).unwrap_or_else(|e| die(4, e));
             }
             if a.num {
-                let facts = Facts { params: a.types.clone(), self_stable: true, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() };
+                let facts = Facts { params: a.types.clone(), self_stable: true, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), frozen: Vec::new(), natives: Vec::new() };
                 let u = num::specialize(&g, 0, &facts, true).unwrap_or_else(|e| die(2, e));
                 g = Group { units: vec![u] };
                 verify::group(&g).unwrap_or_else(|e| die(4, e));
@@ -192,7 +192,7 @@ fn measure(a: &Args, program: &[fogu_core::runtime::ast::Stmt], ctx: &ModuleCont
             usage()
         }
     };
-    let facts = Facts { params: a.types.clone(), self_stable: true, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), natives: Vec::new() };
+    let facts = Facts { params: a.types.clone(), self_stable: true, ranges: Vec::new(), elems: Vec::new(), packed: Vec::new(), frozen: Vec::new(), natives: Vec::new() };
     let (mut t_lower, mut t_pass, mut t_num) = (Vec::new(), Vec::new(), Vec::new());
     let mut last = None;
     for i in 0..a.runs + 20 {

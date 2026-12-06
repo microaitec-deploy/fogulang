@@ -10,7 +10,7 @@ struct Point {
         return (this.x ** 2 + this.y ** 2) ** 0.5
     }
 }
-const p = new Point(3, 4)
+let p = new Point(3, 4)
 print(p.x, p.y, p.norm())
 p.x = 6
 p.y = 8

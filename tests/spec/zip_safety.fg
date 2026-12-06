@@ -6,7 +6,7 @@ import crypto from "fogu:crypto"
 
 // writes a binary file: the archive travels inside a carrier zip, unzip drops it
 fn drop(name, b64) {
-  const m = {}
+  let m = {}
   m[name] = crypto.fromBase64(b64, { bytes: true })
   zip.write("carrier.tmp.zip", m)?
   zip.unzip("carrier.tmp.zip", ".", { only: [name] })?

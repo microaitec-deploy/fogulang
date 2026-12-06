@@ -1,0 +1,24 @@
+// A server can be closed (L10 of the FoguIAM report): listen returns it,
+// close() stops new connections, the port is free again, and the program ends
+// when nothing else keeps it running (this test would never end otherwise).
+import web from "fogu:web"
+import http from "fogu:http"
+
+const app = web.app()
+app.get("/", (ctx) => "hello")
+const server = app.listen(18575, { quiet: true })?
+print(typeof(server), server.port, server.closed)
+print(http.get("http://127.0.0.1:18575/")?.body)
+
+server.close()
+server.close()
+print(server.closed)
+const [r, err] = http.get("http://127.0.0.1:18575/", { timeout: 2s })
+print(r, err != nil)
+
+// the same port again, then app.close() closes every server of the app
+const again = app.listen(18575, { quiet: true })?
+print(http.get("http://127.0.0.1:18575/")?.body)
+app.close()
+print(again.closed)
+print("end")

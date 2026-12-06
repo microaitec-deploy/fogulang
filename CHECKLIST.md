@@ -39,7 +39,7 @@ Legend: `[x]` done · `[~]` partial · `[ ]` to do · `[–]` decided otherwise 
 
 ## 3. Variables and scope (§13)
 
-- [x] `let` / `const`; `const` does not freeze the object
+- [x] `let` / `const`; `const` is absolute: it freezes the value it holds, in depth (`docs/architecture/const-freeze.md`)
 - [x] Lexical block scope
 - [x] Redeclaration in the same scope is an error (native functions may be redefined; the REPL allows redeclaring) — `error_redeclaration.fg`
 - [x] Use before declaration and undefined variables detected **before running**, with a "did you mean" suggestion — `resolver_ok.fg`, `error_before_declaration.fg`, `error_undefined.fg`
@@ -142,6 +142,7 @@ Fundamental API (§44):
 - [x] `Fogu.sleep()`, `Fogu.exit()`, `Fogu.hash()` (sha256/sha512), `Fogu.glob()`
 - [x] `Fogu.watch()` (`Fogu.watch(paths).next()` events)
 - [x] `Fogu.sql()` (same as `sql.open`)
+- [x] PostgreSQL types in `fogu:sql` (uuid, dates, numeric, json/jsonb, arrays, inet, enums) and a pool of 10 by default for servers (0.8.9; `tests/db/postgres.fg`)
 - [x] `Fogu.run()` — external processes (§52)
 
 `fogu:*` modules (§46–53, §50):
@@ -151,7 +152,7 @@ Fundamental API (§44):
 | `[x]` | `fogu:math`, `fogu:json`, `fogu:time`, `fogu:net` (TCP/UDP), `fogu:http`, `fogu:cron` |
 | `[x]` | extras not in the spec: `fogu:system`, `fogu:events`, `fogu:kv`, `fogu:surrealkv`, `fogu:sql`, `fogu:web` |
 | `[x]` | `fogu:tls` — TLS client/server over TCP (rustls; mTLS, ALPN, SNI, STARTTLS, peer certificate), HTTPS in `fogu:web` / `fogu:http` (`tls: { cert, key }`), `tls.selfSigned` |
-| `[~]` | `fogu:http` without HTTP/2 or the `http.serve({ port, fetch })` form |
+| `[~]` | `fogu:http`: HTTP/2 over TLS (server and client, 0.8.9); no h2c nor the `http.serve({ port, fetch })` form |
 | `[~]` | `fogu:cron` requires calling `cron.tick()`; it does not run in the background |
 | `[x]` | `fogu:fs`, `fogu:path` (`fs_path.fg`), `fogu:process` (`process.fg`), `fogu:sync` (`sync.fg`), `fogu:test` (`tests/cli.rs`) |
 | `[x]` | extras: `fogu:orm` (Prisma-style ORM, `orm.fg`), `fogu:jwt` (`jwt.fg`), web middleware (`web_middleware.fg`), `fogu:ssh` (ssh/scp/tunnels), `fogu:scylla`, `fogu:fogumq` — the last three tested by hand against real servers |
@@ -161,7 +162,7 @@ Fundamental API (§44):
 | `[x]` | DNS lookups — in `fogu:security` (`dns`, `reverseDns`, hickory) |
 | `[x]` | `fogu:mqtt`, `fogu:nats` (+ JetStream), `fogu:redis`, `fogu:rabbitmq` (AMQP) — tested by hand against real servers |
 | `[x]` | `fogu:kafka` (rskafka; `kafka.fg` offline, tested by hand against Kafka 3.9) — no consumer groups |
-| `[x]` | `fogu:ffi` (§51, `ffi.fg`; without `--allow-ffi` yet), `fogu:playbook` + `fogu play` (Ansible-style, `playbook.fg`) |
+| `[x]` | `fogu:ffi` (§51, `ffi.fg`; without `--allow-ffi` yet; pointers `*T`, addresses and C structs: `docs/architecture/fni.md`), `fogu:playbook` + `fogu play` (Ansible-style, `playbook.fg`) |
 | `[x]` | `fogu:bullmq` (BullMQ v5 compatible, `bullmq.fg`), `fogu:vm` (`node:vm` style, `vm.fg`), `fogu:cli` (prompts, styles, spinners, tables, `clap` arguments; `cli.fg`) |
 | `[x]` | serial, Modbus, USB, HDMI-CEC moved to `libs/hardware` (over `fogu:ffi`) |
 | `[x]` | `fogu:html` (`html.fg`), `fogu:image` (`image.fg`), `fogu:plot` (`plot.fg`); arrays, data frames and ML moved to `libs/datascience` |

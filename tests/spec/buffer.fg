@@ -10,7 +10,7 @@ print(bytes("cafe", "hex").hex(), bytes("aGk=", "base64").text(), bytes("ÿ", "l
 print(bytes([1, 2, 255]).toList(), bytes(b).equals(b), bytes(b) == b, bytes("a") == bytes("b"))
 
 // mutation and growth
-const m = bytes("ab")
+let m = bytes("ab")
 m[0] = 65
 m.push(67, 68).append("EF").append(bytes([71]))
 print(m.text(), m.len())
@@ -36,5 +36,5 @@ print(sum)
 // type annotations and errors
 fn first(data: buffer): int { return data[0] }
 print(first(bytes("Z")))
-const z = bytes(1)
+let z = bytes(1)
 z[0] = 300

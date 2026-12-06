@@ -4,14 +4,14 @@
 // the iteration). Same output with and without the JIT.
 
 // insert and read back (the `maps` benchmark's shape)
-const m = {}
+let m = {}
 for i in 0..3000 { m["k" + str(i)] = i }
 let sum = 0
 for i in 0..3000 { sum = sum + m["k" + str(i)] }
 print(m.len(), sum)
 
 // values of every kind, keys from templates
-const kinds = {}
+let kinds = {}
 for i in 0..200 {
     kinds[`int${i}`] = i
     kinds[`float${i}`] = i * 0.5
@@ -24,7 +24,7 @@ print(kinds.len(), kinds["int7"], kinds["float7"], kinds["bool7"], kinds["text7"
 
 // the value type changes inside the loop (ints, then a float at v25): the
 // read speculated int, deopts there, and the interpreter finishes the loop
-const mix = {}
+let mix = {}
 for i in 0..50 { mix["v" + str(i)] = i }
 mix["v25"] = 25.5
 let total = 0
@@ -32,7 +32,7 @@ for i in 0..50 { total = total + mix["v" + str(i)] }
 print(total)
 
 // a missing key: the JIT deopts, the interpreter sees `nil` and uses `??`
-const sparse = {}
+let sparse = {}
 for i in 0..100 { if i % 2 == 0 { sparse["k" + str(i)] = i } }
 let hits = 0
 for i in 0..100 { hits = hits + (sparse["k" + str(i)] ?? 0) }
@@ -40,7 +40,7 @@ print(hits)
 
 // a map local to a function, in a while loop; floats
 fn histogram(n) {
-    const h = {}
+    let h = {}
     let i = 0
     while i < n {
         h["b" + str(i % 7)] = i * 1.5
@@ -52,7 +52,7 @@ const h = histogram(700)
 print(h.len(), h["b0"], h["b6"])
 
 // counting with a read followed by a write of the same key
-const counts = { x: 0 }
+let counts = { x: 0 }
 for i in 0..1000 {
     counts["x"] = counts["x"] + 1
 }

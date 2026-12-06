@@ -757,3 +757,33 @@ after each, specializes it to `fir.num` and evaluates it against the interpreter
   leave after a `push` or a `print` of the same iteration makes FIR decline the loop.
   The spec suite got a fourth mode (`jit+fir`) and six programs for loops and lists.
   Known gap: an arithmetic error after an effect in the same iteration needs frame states.
+
+## 0.8.9 — FNI pointers, non-blocking file I/O, the FoguIAM report, absolute `const`, PostgreSQL types, HTTP/2
+
+- `fogu:ffi`: `*T` types, `Pointer` (owned memory, Buffer or raw origin; bounds-checked for the
+  first two, use after `ffi.free` refused), `ffi.new free ptr addr struct`
+  (`docs/architecture/fni.md`). Tests `ffi_pointer`, `ffi_pointer_bounds`, `ffi_pointer_freed`.
+- File I/O through `rt::offload`; `fs.sync`, `{ sync: true }`, `WriteStream.sync()` (test `fs_sync`).
+- From the FoguIAM report: B1 `typ`, B2 `crit`, L3 RSA off the interpreter thread, B5 unknown
+  `sql.open` options, B6 an unreachable database fails at once, B3 an unsendable header is a 500,
+  L7 405 with `Allow`, L9 `int("x")` is an error value (tests `jwt_header`, `int_text`,
+  `iam_report_fixes`).
+- `const` freezes its value (`docs/architecture/const-freeze.md` §9; tests `const_frozen*`).
+
+### Known gaps
+
+- From the report, done later in this round: B4 (a native object's missing member read as a
+  method value; tests `typeof_member`), L4/L5 (`web.queryAll`, repeated headers joined) and L6
+  (`form()` validates; test `iam_report_http`), L10 (`server.close()`, `app.close()`; test
+  `web_close`). Then L1 (PostgreSQL types: the native driver, parameters typed by the server;
+  `docs/architecture/postgres.md`, `tests/db/postgres.fg`), L2 (a pool of 10 for servers, with manual
+  `BEGIN` and session `SET` handled), D2 (`bench/sql/`: once the per-statement ping was removed, point `SELECT`s
+  equal psycopg 3's and `INSERT`s and large results are faster; 3× faster than 0.8.8)
+  and HTTP/2 (over TLS, server and client; `docs/architecture/http2.md`, test `http2_tls`).
+- PostgreSQL: composite types and ranges are read as text; `numeric` is exact text (no decimal type). MySQL
+  keeps the `Any` driver. No h2c.
+- `const t = xs[i]` freezes the element inside a list that stays changeable: correct under the
+  rule, surprising in practice; `fogu check` does not warn about it.
+- A Fogu library returning a self-changing map breaks under `const`; the libraries of `../libs`
+  were converted with the checker, not audited for this pattern.
+- The file-I/O offload costs a thread hop per call when other tasks exist; not measured.

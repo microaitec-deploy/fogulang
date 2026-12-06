@@ -1,6 +1,6 @@
 // sorting 300k pseudo-random integers
 let x = 42
-const xs = []
+let xs = []
 for i in 0..300000 {
     x = (x * 1103515245 + 12345) % 2147483648
     xs.push(x)

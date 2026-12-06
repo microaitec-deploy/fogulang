@@ -281,6 +281,11 @@ impl Compiler {
                     let t = self.ty(name, t)?;
                     self.emit(Op::CheckVar(r, t));
                 }
+                // a const holds its value for good (nothing to do for what is
+                // plainly not a container)
+                if !*mutable && !matches!(init, Expr::Int(..) | Expr::Float(..) | Expr::Str(..) | Expr::Bool(..) | Expr::Nil | Expr::Unary { .. }) {
+                    self.emit(Op::Freeze(r));
+                }
                 self.bind(name, r, *mutable)?;
             }
             Stmt::LetList { names, mutable, init } => {
@@ -294,6 +299,9 @@ impl Compiler {
                 self.next = mark;
                 for (i, n) in names.iter().enumerate() {
                     if n != "_" {
+                        if !*mutable {
+                            self.emit(Op::Freeze(base + i as Reg));
+                        }
                         self.bind(n, base + i as Reg, *mutable)?;
                     }
                 }

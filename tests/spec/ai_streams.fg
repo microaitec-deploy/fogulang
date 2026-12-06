@@ -31,7 +31,7 @@ print(stream.is(stream.of(1)), stream.is([1]), stream.is("text"), stream.is(nil)
 // for: the pieces as they arrive
 const s1 = ask("hi")?
 print(stream.is(s1))
-const pieces = []
+let pieces = []
 for piece in s1 { pieces.push(piece) }
 print(pieces, s1.error, s1.done, s1.text)
 
@@ -43,7 +43,7 @@ print(words, err)
 const ch = chan(8)
 const sent, perr = stream.from(ask("hi")?).pipe(ch)
 print(sent, perr)
-const got = []
+let got = []
 for v in ch { got.push(v) }
 print(got.join("|"))
 
@@ -62,7 +62,7 @@ const none, e5 = ask("fail")
 print(none, e5 != nil)
 
 // ---- an MCP tool that answers with a stream: read to its end, joined as the result
-const mcp = ai.mcpServer({ name: "spec", version: "0.1.0" })
+let mcp = ai.mcpServer({ name: "spec", version: "0.1.0" })
 mcp.tool("letters", "A stream of values", {}, (args) => stream.of("a", "b", "c"))
 mcp.tool("answer", "The answer of a model, as it comes", {}, (args) => ask(args.q))
 mcp.tool("broken", "A stream that fails", {}, fn(args) {
@@ -77,7 +77,7 @@ print(json.stringify(call("answer", { q: "hi" }, nil)))
 print(json.stringify(call("broken", {}, nil)))
 
 // progress: each piece, where the transport can speak first
-const notes = []
+let notes = []
 mcp.notify = (msg) => notes.push(msg.params)
 call("letters", {}, { progressToken: "t1" })
 print(json.stringify(notes))

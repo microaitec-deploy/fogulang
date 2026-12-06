@@ -11,7 +11,7 @@ fn rows(n) {
     }
     return out
 }
-const rs = rows(60)
+let rs = rows(60)
 print(rs.len(), rs[0], rs[1], rs[2], rs[3], rs[4])
 print(rs[295], rs[296]["name"], rs[296]["tags"], rs[296]["pos"]["x"], rs[299][2]["k"])
 
@@ -33,7 +33,7 @@ fn table(n) {
     print(m.len(), m["k3"], m["r2"]["at"], m["r2"]["why"], last["row"])
     return m
 }
-const t = table(100)
+let t = table(100)
 t["k3"].push(0)
 print(t["k3"], t["k4"])
 

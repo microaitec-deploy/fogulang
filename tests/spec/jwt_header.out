@@ -1,0 +1,9 @@
+at+jwt
+{alg: HS256, typ: dpop+jwt, x: 1}
+at+jwt
+JWT
+1
+error: jwt: unsupported critical header parameter 'exp2'
+error: jwt: invalid 'crit' header
+error: jwt: invalid 'crit' header
+error: jwt: invalid 'crit' header

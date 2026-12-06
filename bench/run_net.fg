@@ -46,7 +46,7 @@ const netbench = root + "/.bin/netbench"
 }
 // Fogu, the previous Fogu (if given) and the rest, for a `<kind>.<ext>` server
 const impls_of = fn(kind, others) {
-    const out = [{ name: "Fogu", cmd: fogu, args: [dir + "/" + kind + ".fg"] }]
+    let out = [{ name: "Fogu", cmd: fogu, args: [dir + "/" + kind + ".fg"] }]
     if prev != nil { out.push({ name: "Fogu (previous)", cmd: prev, args: [dir + "/" + kind + ".fg"] }) }
     out.push({ name: "Go", cmd: netbench, args: [kind] })
     return out.concat(others)
@@ -95,7 +95,7 @@ const stop = fn(s) {
     time.delay(300ms)
 }
 
-const results = { rounds: rounds }
+let results = { rounds: rounds }
 
 // ---------- HTTP ----------
 if want("http") {
@@ -104,7 +104,7 @@ if want("http") {
         { name: "Python (aiohttp)", cmd: python, args: ["-I", dir + "/http_aiohttp.py"] },
         { name: "Python (stdlib)", cmd: python, args: ["-I", dir + "/http.py"] },
     ])
-    const data = {}
+    let data = {}
     for impl in impls { data[impl.name] = { rps: [], p50: [], p99: [], errors: 0 } }
     for round in 0..rounds {
         for impl in impls {
@@ -116,7 +116,7 @@ if want("http") {
             stop(s)
             const j = json.parse(r.stdout.trim())
             if typeof(j) == "error" { print("load failed for", impl.name, r.stderr); continue }
-            const d = data[impl.name]
+            let d = data[impl.name]
             d.rps.push(j.count / j.seconds)
             d.p50.push(j.p50)
             d.p99.push(j.p99)
@@ -133,7 +133,7 @@ if want("ws") {
         { name: "Bun", cmd: bun, args: [dir + "/ws.js"] },
         { name: "Python (websockets)", cmd: python, args: ["-I", dir + "/ws.py"] },
     ])
-    const data = {}
+    let data = {}
     for impl in impls { data[impl.name] = { mps: [], errors: 0 } }
     for round in 0..rounds {
         for impl in impls {
@@ -166,7 +166,7 @@ const echo = fn(kind, conns, multicore) {
         const half = str(int(system.info.cores / 2))
         impls = [{ name: "Fogu (workers)", cmd: fogu, args: [dir + "/tcp_workers.fg", "PORT_FIRST", half] }].concat(impls)
     }
-    const data = {}
+    let data = {}
     for impl in impls { data[impl.name] = { mps: [], p50: [], p99: [], errors: 0 } }
     for round in 0..rounds {
         for impl in impls {
@@ -179,7 +179,7 @@ const echo = fn(kind, conns, multicore) {
             stop(s)
             const j = json.parse(r.stdout.trim())
             if typeof(j) == "error" { print(kind, "load failed for", impl.name, r.stderr); continue }
-            const d = data[impl.name]
+            let d = data[impl.name]
             d.mps.push(j.count / j.seconds)
             d.p50.push(j.p50)
             d.p99.push(j.p99)
@@ -201,8 +201,8 @@ if want("udp") { results.udp = echo("udp", 64, false) }
 // generator only their second hardware threads.
 if want("scaling") {
     // the logical CPUs of distinct physical cores, in order
-    const physical = []
-    const seen = {}
+    let physical = []
+    let seen = {}
     for cpu in 0..system.info.cores {
         const sib, serr = fs.readText("/sys/devices/system/cpu/cpu" + str(cpu) + "/topology/thread_siblings_list")
         const key = pick(serr == nil, (sib ?? "").trim(), str(cpu))
@@ -211,12 +211,12 @@ if want("scaling") {
             physical.push(cpu)
         }
     }
-    const rows = []
+    let rows = []
     for n in [1, 2, 4, 8] {
         if n > physical.len() { break }
         const serverCpus = physical.slice(0, n).map((c) => str(c)).join(",")
         const used = physical.slice(0, n)
-        const rest = []
+        let rest = []
         for cpu in 0..system.info.cores { if !used.contains(cpu) { rest.push(str(cpu)) } }
         const clientCpus = rest.join(",")
         let impls = [
@@ -226,12 +226,12 @@ if want("scaling") {
         if prev != nil {
             impls.push({ name: "Fogu (previous)", cmd: "taskset", args: ["-c", serverCpus, prev, dir + "/tcp_workers.fg", "PORT_FIRST", str(n)] })
         }
-        const row = { workers: n }
+        let row = { workers: n }
         // at least 10 runs of each: the spread matters as much as the median.
         // Interleaved (each round runs every server once) so that a change of
         // the machine's state during the measurement affects them all alike.
         const reps = pick(rounds < 10, 10, rounds)
-        const allRuns = {}
+        let allRuns = {}
         for impl in impls { allRuns[impl.name] = [] }
         for round in 0..reps {
             for impl in impls {
@@ -280,7 +280,7 @@ const peak = fn(l, n) {
 }
 const TASKS = 20000
 if want("tasks") {
-    const per = {}
+    let per = {}
     for l in langs { per[l.name] = [] }
     for round in 0..rounds {
         for l in langs {
@@ -294,7 +294,7 @@ if want("tasks") {
 }
 
 const timed = fn(name) {
-    const per = {}
+    let per = {}
     for l in langs { per[l.name] = [] }
     for round in 0..rounds {
         for l in langs {
@@ -346,7 +346,7 @@ const cpu = fn() {
     }
     return system.info.os + " " + system.info.arch
 }
-const md = ["# Fogu networking: servers and tasks", "",
+let md = ["# Fogu networking: servers and tasks", "",
     cpu() + " · " + str(results.cores) + " cores · median of " + str(rounds) + " rounds · " + results.versions.Fogu, ""]
 const table = fn(title, note, rows, cols) {
     if rows == nil { return }

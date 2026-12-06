@@ -31,7 +31,7 @@ fn serve() {
     loop { time.delay(1h) }
 }
 `
-const workers = []
+let workers = []
 for i in 0..n {
     workers.push(sync.Worker(code)?)
 }

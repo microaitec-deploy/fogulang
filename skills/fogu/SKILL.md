@@ -36,7 +36,7 @@ servers, workers) must be started in the background and tested with a client.
 
 ```fogu
 let count = 0                     // mutable;  `var` does NOT exist
-const name = "Fogu"               // a constant (use let for a map or list you change)
+const name = "Fogu"               // absolute: a const list/map/struct is frozen in depth; changing it is a runtime error (use let)
 const msg = `Hi ${name}, ${count + 1}`   // template string
 // types: nil bool int float str duration list map buffer fn struct chan error
 const wait = 1500ms               // durations: 500ms 2s 5m 1h 1d; 1s + 500ms == 1500ms
@@ -109,6 +109,12 @@ fn total(...xs) { return xs.reduce((a, b) => a + b, 0) }    // variadic
   tuple literal; build maps key by key or with `a.merge(b)`.
 - No classes or inheritance: `struct` with fields, methods, an optional `new(...)`
   constructor and `embed` for composition; `interface` is structural.
+- **`const` is absolute.** A list, map or struct instance held by a `const` is frozen
+  with everything inside it: `xs.push(1)`, `m.k = 1`, a method that assigns `this.x`,
+  or a function that changes the value it is given, all fail with
+  `cannot change a value held by a const`. Use `let` for anything that changes
+  (an accumulator, a stateful struct instance, a `vm` sandbox); copy with
+  `xs.slice(0)` / `m.clone()` (shallow). Native objects and buffers are not frozen.
 
 ```fogu
 struct Point {
@@ -157,9 +163,9 @@ if err != nil {
   `const v, err = …` where the program must continue.
 - Native functions return `error` **values** for operational failures (missing
   file, refused connection, bad SQL, invalid JSON) but **stop the program** on
-  programming errors (wrong argument type, `int("abc")`, unknown method). Validate
-  untrusted input before converting it, e.g.
-  `if regex.test(s, "^-?[0-9]+$") { n = int(s) }`.
+  programming errors (wrong argument type, unknown method). `int(text)` and
+  `float(text)` of a text that is not a number return an error value:
+  `const [n, err] = int(s)`, or `int(s)?`.
 - `panic("msg")` is for unrecoverable states only.
 
 ## Modules and the standard library
@@ -250,6 +256,13 @@ select {
   `process.run`, `shell.run`, `sql` statements, `w.next()` of queues and
   watchers) let other tasks run; a busy `while true {}` does not. Run slow
   calls in `fg` tasks to overlap them.
+- `sql.open` of a PostgreSQL/MySQL server keeps up to 10 connections (`pool`),
+  so statements of different tasks run at once; a task's transaction
+  (`db.begin()` or `db.run("BEGIN")`) keeps one connection until it ends.
+  PostgreSQL parameters need no casts: a str fits a `uuid`/`date`/`timestamptz`
+  column, a list a `text[]`; `jsonb` comes back as a map, arrays as lists,
+  dates as ISO 8601 text, `numeric` as exact text.
+- An HTTPS server (`tls`) speaks HTTP/2 and HTTP/1.1; `req.version` says which.
 - Servers (`fogu:http`, `fogu:web`) do their work **while the main program
   waits**; each request runs in its own task, so a handler that waits
   does not hold the others. `app.listen(port)` returns at once: keep the program

@@ -21,7 +21,7 @@ print(fs.stat("svc.tmp.sh")?.size > 500)
 const min = service.define({ name: "tiny", exec: "/usr/bin/tiny", limitNofile: nil, user: "app", restart: "on-failure" })
 print(min.unit())
 
-const parsed = service.parseUnit(kv.unit())
+let parsed = service.parseUnit(kv.unit())
 print(parsed.Service.ExecStart, parsed.Service.Environment, parsed.Install)
 parsed.Service.Restart = "on-failure"
 print(service.unitString(parsed))

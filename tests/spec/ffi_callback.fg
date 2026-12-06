@@ -14,7 +14,7 @@ const cmp = ffi.callback(fn(a, b) {
     return ffi.read(a, "i32") - ffi.read(b, "i32")
 }, ["ptr", "ptr"], "i32")
 qsort(buf, nums.len(), 4, cmp)
-const sorted = []
+let sorted = []
 for i in 0..nums.len() { sorted.push(buf.get("i32", 4 * i)) }
 print(sorted, calls > 0)
 print(typeof(cmp.address), cmp.closed)

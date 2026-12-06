@@ -1,13 +1,13 @@
 // Large collections: 3 million list items, 300 000 map keys, a 20 MB text.
 fn fill() {
-    const xs = []
+    let xs = []
     for i in 0..3000000 { xs.push(i) }
     let sum = 0
     for x in xs { sum += x }
     return sum
 }
 fn keys() {
-    const m = {}
+    let m = {}
     for i in 0..300000 { m["k" + str(i)] = i }
     let hits = 0
     for i in 0..300000 {

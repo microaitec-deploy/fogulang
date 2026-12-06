@@ -17,7 +17,7 @@ print(fib(15), total)
 
 // block scopes, loop variables, break and continue
 fn scopes(x) {
-    const out = []
+    let out = []
     for i in 0..3 {
         let y = x * 10 + i
         out.push(y)
@@ -58,19 +58,19 @@ struct Counter {
     }
     fn twice() { return this.inc().inc().n }
 }
-const c = new Counter(5)
+let c = new Counter(5)
 print(c.twice(), c.n)
 
 // maps, lists, indexes; `for` over keys, pairs and text
 fn collect() {
-    const m = { b: 2, a: 1 }
+    let m = { b: 2, a: 1 }
     m.c = m.a + m.b
     m["d"] = 4
     let keys = ""
     for k in m { keys += k }
     let sum = 0
     for _k, v in m { sum += v }
-    const xs = [10, 20, 30]
+    let xs = [10, 20, 30]
     xs[1] += 5
     let idx = 0
     for i, x in xs { idx += i * x }

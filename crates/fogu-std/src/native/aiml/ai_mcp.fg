@@ -29,12 +29,15 @@ const asText = fn(v) {
 
 const createServer = fn(options) {
     const opts = options ?? {}
-    const info = { name: opts.name ?? "fogu-mcp", version: opts.version ?? "1.0.0" }
+    let info = { name: opts.name ?? "fogu-mcp", version: opts.version ?? "1.0.0" }
     if opts.title != nil { info.title = opts.title }
-    const tools = {}
-    const resources = {}
-    const prompts = {}
-    const server = { info: info, notify: nil }
+    let tools = {}
+    let resources = {}
+    let prompts = {}
+    let server = { info: info, notify: nil }
+    // what the stdio transport sends progress with: kept here, not in the map,
+    // so that `const server = ai.mcpServer(...)` (which freezes the map) still serves
+    let transportNotify = nil
 
     const ok = (id, result) => ({ jsonrpc: "2.0", id: id, result: result })
     const fail = (id, code, message) => ({ jsonrpc: "2.0", id: id, error: { code: code, message: message } })
@@ -71,7 +74,7 @@ const createServer = fn(options) {
         }
         // already an MCP result: `content` is a list of blocks with a `type`
         if typeof(v) == "map" && typeof(v.content) == "list" && v.content.len() > 0 && v.content.all((b) => typeof(b) == "map" && typeof(b.type) == "str") { return v }
-        const result = { content: [{ type: "text", text: asText(v) }], isError: false }
+        let result = { content: [{ type: "text", text: asText(v) }], isError: false }
         if typeof(v) == "map" { result.structuredContent = v }
         return result
     }
@@ -80,11 +83,11 @@ const createServer = fn(options) {
         "initialize": fn(params) {
             let version = LATEST
             if SUPPORTED.contains(params?.protocolVersion ?? "") { version = params.protocolVersion }
-            const caps = {}
+            let caps = {}
             if tools.len() > 0 { caps.tools = { listChanged: false } }
             if resources.len() > 0 { caps.resources = { subscribe: false, listChanged: false } }
             if prompts.len() > 0 { caps.prompts = { listChanged: false } }
-            const result = { protocolVersion: version, capabilities: caps, serverInfo: info }
+            let result = { protocolVersion: version, capabilities: caps, serverInfo: info }
             if opts.instructions != nil { result.instructions = opts.instructions }
             return result
         },
@@ -109,12 +112,13 @@ const createServer = fn(options) {
             // for progress gets each piece as it comes, where the transport can send it.
             if stream.is(v) {
                 const token = params._meta?.progressToken
-                const parts = []
+                let parts = []
                 for piece in v {
                     const text = asText(piece)
                     parts.push(text)
-                    if token != nil && server.notify != nil {
-                        server.notify({ jsonrpc: "2.0", method: "notifications/progress",
+                    const send = server.notify ?? transportNotify
+                    if token != nil && send != nil {
+                        send({ jsonrpc: "2.0", method: "notifications/progress",
                             params: { progressToken: token, progress: parts.len(), message: text } })
                     }
                 }
@@ -125,7 +129,7 @@ const createServer = fn(options) {
         },
         "resources/list": fn(params) {
             return { resources: resources.values().map(fn(r) {
-                const out = { uri: r.uri, name: r.name, mimeType: r.mimeType }
+                let out = { uri: r.uri, name: r.name, mimeType: r.mimeType }
                 if r.description != nil { out.description = r.description }
                 return out
             }) }
@@ -140,7 +144,7 @@ const createServer = fn(options) {
         },
         "prompts/list": fn(params) {
             return { prompts: prompts.values().map(fn(p) {
-                const out = { name: p.name, arguments: p.arguments }
+                let out = { name: p.name, arguments: p.arguments }
                 if p.description != nil { out.description = p.description }
                 return out
             }) }
@@ -160,7 +164,7 @@ const createServer = fn(options) {
             } else {
                 messages = [{ role: "user", content: { type: "text", text: asText(v) } }]
             }
-            const result = { messages: messages }
+            let result = { messages: messages }
             if p.description != nil { result.description = p.description }
             return result
         },
@@ -201,7 +205,7 @@ const createServer = fn(options) {
             msg = parsed
         }
         if typeof(msg) == "list" {
-            const out = []
+            let out = []
             for m in msg {
                 const r = handleOne(m)
                 if r != nil { out.push(r) }
@@ -215,7 +219,7 @@ const createServer = fn(options) {
     // the stdio transport: one JSON message per line on stdin/stdout (Claude Desktop, Claude Code…)
     server.serveStdio = fn() {
         // this transport can speak first: progress of a tool that answers with a stream
-        server.notify = (msg) => print(json.stringify(msg))
+        transportNotify = (msg) => print(json.stringify(msg))
         while true {
             const line = system.readLine()
             if line == nil { break }                             // the client closed stdin

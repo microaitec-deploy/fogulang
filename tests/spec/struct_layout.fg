@@ -28,7 +28,7 @@ print(b.describe(), b.who(), b.Base.who(), b.Other.who())
 print(b.Other.tag, typeof(b.Base))
 
 // instances do not share values; methods are shared but bound to their instance
-const c = new Both()
+let c = new Both()
 c.id = 7
 c.Base.id = 8
 print(b.id, c.id, c.describe(), c.Base.describe())
@@ -49,11 +49,11 @@ struct P {
         return this
     }
 }
-const p = new P(1, 2)
+let p = new P(1, 2)
 print(p.move(10).move(5).sum(), p)
 
 // deep copies and structural equality walk the fields
-const q = types.clone(p)
+let q = types.clone(p)
 q.x = 0
 print(p.x, q.x, types.equal(p, new P(16, 2)), types.equal(p, q))
 

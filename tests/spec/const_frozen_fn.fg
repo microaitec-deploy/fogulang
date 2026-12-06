@@ -1,0 +1,21 @@
+// A hot function with a const of its own, and one that writes to what it is given.
+struct Acc { total = 0 }
+fn sum(xs) {
+    const copy = xs
+    let t = 0
+    for x in copy { t += x }
+    return t
+}
+fn add(acc, v) {
+    acc.total += v
+    return acc.total
+}
+let free = new Acc()
+let s = 0
+for i in 0..5000 {
+    s += sum([i, 1])
+    add(free, 1)
+}
+print(s, free.total)
+const held = new Acc()
+print(add(held, 1))

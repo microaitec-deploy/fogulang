@@ -26,7 +26,7 @@ c += "!"
 print(a, b, c, d)
 
 // keys, comparisons, order
-const m = {}
+let m = {}
 for w in ["k", "key", "fifteen bytes!!", "sixteen bytes!!!", "seventeen bytes!!"] {
     m[w] = w.len()
 }
@@ -45,7 +45,7 @@ print("  trimmed  ".trim(), "Fifteen Bytes!!".lower(), "sixteen bytes!!!".upper(
 print(str(1234567890123456), str(123456789012345), int("123456789012345"), "é".code(), char(233))
 
 let total = 0
-const back = []
+let back = []
 for i in 0..3000 { back.push("item" + str(i)) }
 for p in back.join(",").split(",") { total = total + p.len() }
 print(total, back[0], back[2999])

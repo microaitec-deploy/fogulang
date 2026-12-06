@@ -1,7 +1,7 @@
 import web from "fogu:web"
 
 const app = web.app()
-const log = []
+let log = []
 
 app.use((ctx) => {
     log.push(`global ${ctx.method} ${ctx.path}`)

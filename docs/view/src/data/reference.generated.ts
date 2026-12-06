@@ -50,8 +50,8 @@ export const REFERENCE: Record<string, RefData> = {
      ],
      [
       "int(x)",
-      "int",
-      "From a float (truncates), a numeric str or a bool. Invalid text stops the program."
+      "int · error",
+      "From a float (truncates), a numeric str or a bool. A text that is not a number gives an error value: <code>const [n, err] = int(text)</code>, or <code>int(text)?</code>."
      ],
      [
       "float(x)",
@@ -224,7 +224,7 @@ export const REFERENCE: Record<string, RefData> = {
       ""
      ]
     ],
-    "example": "const nums = [5, 3, 8, 1]\nnums.push(10)\nprint(nums, nums.sort(), nums.sort((a, b) => b - a))\nprint(nums.map((n) => n * 2), nums.filter((n) => n > 4), nums.find((n) => n > 6))\nprint(nums.reduce((acc, n) => acc + n, 0), nums.any((n) => n > 9), nums.all((n) => n > 0))\nprint(nums.slice(1, 3), nums.first(), nums.last(), nums.join(\" | \"))",
+    "example": "let nums = [5, 3, 8, 1]\nnums.push(10)\nprint(nums, nums.sort(), nums.sort((a, b) => b - a))\nprint(nums.map((n) => n * 2), nums.filter((n) => n > 4), nums.find((n) => n > 6))\nprint(nums.reduce((acc, n) => acc + n, 0), nums.any((n) => n > 9), nums.all((n) => n > 0))\nprint(nums.slice(1, 3), nums.first(), nums.last(), nums.join(\" | \"))",
     "output": "[5, 3, 8, 1, 10] [1, 3, 5, 8, 10] [10, 8, 5, 3, 1]\n[10, 6, 16, 2, 20] [5, 8, 10] 8\n27 true true\n[3, 8] 5 10 5 | 3 | 8 | 1 | 10",
     "outputTitle": "output"
    },
@@ -272,7 +272,7 @@ export const REFERENCE: Record<string, RefData> = {
       ""
      ]
     ],
-    "example": "const user = { name: \"Ana\", age: 30 }\nuser.city = \"Lisboa\"\nprint(user.keys(), user.has(\"age\"), user.get(\"email\", \"none\"))\nprint(user.merge({ age: 31, admin: true }))\nfor entry in user.entries() { print(entry[0], \"=\", entry[1]) }",
+    "example": "let user = { name: \"Ana\", age: 30 }\nuser.city = \"Lisboa\"\nprint(user.keys(), user.has(\"age\"), user.get(\"email\", \"none\"))\nprint(user.merge({ age: 31, admin: true }))\nfor entry in user.entries() { print(entry[0], \"=\", entry[1]) }",
     "output": "[age, city, name] true none\n{admin: true, age: 31, city: Lisboa, name: Ana}\nage = 30\ncity = Lisboa\nname = Ana",
     "outputTitle": "output"
    },
@@ -453,7 +453,7 @@ export const REFERENCE: Record<string, RefData> = {
    },
    {
     "text": "Signals and the program's events (<code>emit</code> stands in for a real Ctrl+C here):",
-    "example": "const seen = []\nFogu.signal.on(\"job.done\", fn(d) { seen.push(d.id) })\nFogu.signal.emit(\"job.done\", { id: 7 })\nfg fn() {\n    Fogu.sleep(10ms)\n    Fogu.signal.emit(\"SIGINT\")          // a real one comes from Ctrl+C / kill -INT\n}()\nprint(\"stopping on\", Fogu.signal.wait())\nprint(seen, Fogu.signal.wait(\"never\", { timeout: 20ms }))",
+    "example": "let seen = []\nFogu.signal.on(\"job.done\", fn(d) { seen.push(d.id) })\nFogu.signal.emit(\"job.done\", { id: 7 })\nfg fn() {\n    Fogu.sleep(10ms)\n    Fogu.signal.emit(\"SIGINT\")          // a real one comes from Ctrl+C / kill -INT\n}()\nprint(\"stopping on\", Fogu.signal.wait())\nprint(seen, Fogu.signal.wait(\"never\", { timeout: 20ms }))",
     "output": "stopping on SIGINT\n[7] nil",
     "outputTitle": "output"
    },
@@ -921,9 +921,14 @@ export const REFERENCE: Record<string, RefData> = {
       "Lines without line endings."
      ],
      [
-      "fs.writeText(path, text)",
+      "fs.writeText(path, text, { sync }?)",
       "nil · error",
-      "Creates or replaces."
+      "Creates or replaces. <code>sync: true</code> (also on <code>writeBytes</code> and <code>append</code>): the data is on the disk (<code>fsync</code>) when the call returns. File calls never stop the other tasks: the caller waits, <code>fg</code> tasks and servers go on."
+     ],
+     [
+      "fs.sync(path)",
+      "nil · error",
+      "<code>fsync</code> of a file, or of a folder (after a rename or a new file, so the entry survives a power cut)."
      ],
      [
       "fs.readBytes(path) · fs.writeBytes(path, data)",
@@ -1008,7 +1013,7 @@ export const REFERENCE: Record<string, RefData> = {
      [
       "fs.createWriteStream(path, { append })",
       "WriteStream · error",
-      "<code>w.write(data) · w.writeLine(data)</code> → bytes · error (buffered, 64 KiB), <code>w.flush()</code>, <code>w.close()</code> / <code>w.end(data?)</code>, <code>w.bytesWritten</code>."
+      "<code>w.write(data) · w.writeLine(data)</code> → bytes · error (buffered, 64 KiB), <code>w.flush()</code>, <code>w.sync()</code> (flush, then <code>fsync</code>), <code>w.close()</code> / <code>w.end(data?)</code>, <code>w.bytesWritten</code>."
      ],
      [
       "fs.remote(ssh | \"user@host\", { sudo })",
@@ -1915,9 +1920,14 @@ export const REFERENCE: Record<string, RefData> = {
    {
     "api": [
      [
-      "sql.open(url, { pool = 1 })",
+      "sql.open(url, { pool, connectTimeout = 10s })",
       "Database · error",
-      "<code>pool</code>: up to that many connections, so statements of different tasks run at the same time (an in-memory SQLite database is always one). A NULL parameter works on any PostgreSQL column type."
+      "<code>pool</code>: up to that many connections, so statements of different tasks run at the same time — 10 for a PostgreSQL/MySQL server, 1 for SQLite (one writer; an in-memory database is always one). A <code>BEGIN</code> given to <code>run</code>/<code>exec</code> opens the task's transaction like <code>begin()</code> (the task keeps one connection until <code>COMMIT</code>/<code>ROLLBACK</code>), and a session <code>SET</code>/<code>RESET</code> outside a transaction reaches every connection. A server that cannot be reached is an error at once (<code>cannot reach the database server at host:port</code>); an unknown option stops the program."
+     ],
+     [
+      "PostgreSQL types",
+      "",
+      "Parameters are sent as the type the server expects for each <code>$n</code>: a str fits a <code>uuid</code>, <code>date</code>, <code>timestamptz</code>, <code>numeric</code>, <code>inet</code>, enum or <code>text</code> column, a map or list a <code>json</code>/<code>jsonb</code> one, a list a <code>text[]</code>/<code>int[]</code> one, nil any. Results: <code>json</code>/<code>jsonb</code> → map or list; arrays → lists; <code>uuid</code>, <code>inet</code> → str; <code>date</code>, <code>timestamp</code>, <code>timestamptz</code> (UTC, <code>…Z</code>), <code>time</code>, <code>interval</code> → ISO 8601 str; <code>numeric</code> → exact str (<code>\"12.500\"</code>); <code>money</code> → int (minor units)."
      ],
      [
       "db.run(sql, params?)",
@@ -1942,7 +1952,7 @@ export const REFERENCE: Record<string, RefData> = {
      [
       "db.begin() · db.commit() · db.rollback()",
       "nil · error",
-      "Transactions. A transaction belongs to the task that began it, on a connection of its own: its statements run there, while the statements of other tasks use the rest of the pool (with <code>pool: 1</code> they wait for its commit or rollback). Each task may have one open."
+      "Transactions. A transaction belongs to the task that began it, on a connection of its own: its statements run there, while the statements of other tasks use the rest of the pool (with <code>pool: 1</code> they wait for its commit or rollback). Each task may have one open; <code>db.run(\"BEGIN\")</code> … <code>db.run(\"COMMIT\")</code> does the same."
      ],
      [
       "db.driver · db.url · db.pool · db.inTransaction · db.close()",
@@ -1967,9 +1977,9 @@ export const REFERENCE: Record<string, RefData> = {
     "h3": "Client and schema",
     "api": [
      [
-      "create_client({ schema, migrate, log, pool = 1 })",
+      "create_client({ schema, migrate, log, pool })",
       "Client · error",
-      "<code>schema: { provider, url, models }</code>; <code>log: true</code> prints every SQL statement; <code>pool</code>: connections, as in <code>sql.open</code>."
+      "<code>schema: { provider, url, models }</code>; <code>log: true</code> prints every SQL statement; <code>pool</code>: connections, as in <code>sql.open</code> (10 for a server, 1 for SQLite)."
      ],
      [
       "field: { type, primary, autoincrement, required, unique, defaultValue }",
@@ -2457,9 +2467,9 @@ export const REFERENCE: Record<string, RefData> = {
       "The response with its body read a piece at a time (a stream of <a href=\"#mod-fs\">fogu:fs</a>: <code>read readLine readAll readText pipe close</code>, <code>for chunk in s</code>), and <code>s.status · s.ok · s.headers · s.url</code>. Any status is a stream; a network failure is an error value. <code>lines: true</code>: <code>for</code> gives lines."
      ],
      [
-      "res.status · res.ok · res.url · res.headers · res.body",
+      "res.status · res.ok · res.url · res.headers · res.body · res.version",
       "",
-      "<code>headers</code>: the first value of each (lower case)."
+      "<code>headers</code>: the first value of each (lower case). <code>version</code>: <code>\"HTTP/2\"</code> when an HTTPS server agreed to it (offered by ALPN), else <code>\"HTTP/1.1\"</code>."
      ],
      [
       "res.json() · res.bytes() · res.protobuf(schema, message) · res.header(name) · res.cookies()",
@@ -2474,13 +2484,13 @@ export const REFERENCE: Record<string, RefData> = {
     "api": [
      [
       "http.serve(port | \"ip:port\", fn(req), { tls: { cert, key }, quiet, reusePort, maxBody, maxHeaderBytes, headerTimeout, readTimeout, handlerTimeout, bodyToDisk, maxDiskBody, bodyDir }?)",
-      "nil",
-      "<code>bodyToDisk: \"1mb\"</code>: a request body bigger than that is written to a temporary file as it arrives (memory stays at that size; a 200 MB upload kept the server at 26 MB), up to <code>maxDiskBody</code> (2 GB by default, 413 beyond it), in <code>bodyDir</code> (the system's temporary folder). Read it with <code>req.stream()</code>, <code>req.save(path)</code> or <code>req.form({ toDisk })</code>; <code>req.body</code> still works but reads the file into memory. The file goes with the request unless saved. <code>tls</code> serves HTTPS (see <a class=\"underline\" href=\"#mod-tls\">fogu:tls</a>). <code>reusePort: true</code> lets several servers share the port: one per <code>sync.Worker</code> serves on several cores (the kernel spreads the connections). On Linux a plain HTTP server runs on the interpreter's own thread, one <code>fg</code> task per connection. The handler returns a response (<code>http.text/json/html/bytes</code>), a str (text), a buffer (bytes, <code>application/octet-stream</code>), any other value (JSON), nil (404) or an <code>error</code> (logged; the client gets a 500). Limits (defaults): <code>maxBody</code> (10 MB, 413), <code>maxHeaderBytes</code> (64 KB for the request line and headers, 431), <code>headerTimeout</code> (30s to send the headers; also closes idle keep-alive connections), <code>readTimeout</code> (60s for the body, 408), <code>handlerTimeout</code> (60s for the program's answer, 504; <code>0</code> = none). The request path is made canonical once, before static files, middlewares and routes see it: decoded once (<code>+</code> stays <code>+</code>), repeated slashes collapsed, <code>.</code>/<code>..</code> resolved; an encoded <code>/</code> or <code>\\</code>, a raw <code>\\</code>, a control character or a <code>..</code> above the root is a 400. A Rust panic in a handler answers that request with a 500 and the server goes on. Several servers may run in one program. Requests are answered as soon as they arrive while the program is alive — waiting in <code>Fogu.signal.wait()</code>, <code>time.delay</code>, on a channel… — and each handler runs in its own task, so one that waits does not hold the others. The address is an int port (on 127.0.0.1) or <code>\"0.0.0.0:8080\"</code>, <code>\"[::1]:8080\"</code>, <code>\":8080\"</code>. <code>maxBody</code> (10 MB, 413 beyond it) and <code>maxHeaderBytes</code> are a number of <b>bytes</b> or a size written out: <code>\"512kb\"</code>, <code>\"10mb\"</code>, <code>\"1gb\"</code>."
+      "Server · error",
+      "Returns the <code>Server</code>: <code>server.close()</code> stops new connections (requests in progress are answered), frees the port, and lets the program end when nothing else keeps it running; fields <code>port address closed</code>. <code>bodyToDisk: \"1mb\"</code>: a request body bigger than that is written to a temporary file as it arrives (memory stays at that size; a 200 MB upload kept the server at 26 MB), up to <code>maxDiskBody</code> (2 GB by default, 413 beyond it), in <code>bodyDir</code> (the system's temporary folder). Read it with <code>req.stream()</code>, <code>req.save(path)</code> or <code>req.form({ toDisk })</code>; <code>req.body</code> still works but reads the file into memory. The file goes with the request unless saved. <code>tls</code> serves HTTPS (see <a class=\"underline\" href=\"#mod-tls\">fogu:tls</a>). <code>reusePort: true</code> lets several servers share the port: one per <code>sync.Worker</code> serves on several cores (the kernel spreads the connections). On Linux a plain HTTP server runs on the interpreter's own thread, one <code>fg</code> task per connection. The handler returns a response (<code>http.text/json/html/bytes</code>), a str (text), a buffer (bytes, <code>application/octet-stream</code>), any other value (JSON), nil (404) or an <code>error</code> (logged; the client gets a 500). Limits (defaults): <code>maxBody</code> (10 MB, 413), <code>maxHeaderBytes</code> (64 KB for the request line and headers, 431), <code>headerTimeout</code> (30s to send the headers; also closes idle keep-alive connections), <code>readTimeout</code> (60s for the body, 408), <code>handlerTimeout</code> (60s for the program's answer, 504; <code>0</code> = none). The request path is made canonical once, before static files, middlewares and routes see it: decoded once (<code>+</code> stays <code>+</code>), repeated slashes collapsed, <code>.</code>/<code>..</code> resolved; an encoded <code>/</code> or <code>\\</code>, a raw <code>\\</code>, a control character or a <code>..</code> above the root is a 400. A Rust panic in a handler answers that request with a 500 and the server goes on. Several servers may run in one program. Requests are answered as soon as they arrive while the program is alive — waiting in <code>Fogu.signal.wait()</code>, <code>time.delay</code>, on a channel… — and each handler runs in its own task, so one that waits does not hold the others. The address is an int port (on 127.0.0.1) or <code>\"0.0.0.0:8080\"</code>, <code>\"[::1]:8080\"</code>, <code>\":8080\"</code>. <code>maxBody</code> (10 MB, 413 beyond it) and <code>maxHeaderBytes</code> are a number of <b>bytes</b> or a size written out: <code>\"512kb\"</code>, <code>\"10mb\"</code>, <code>\"1gb\"</code>."
      ],
      [
-      "req.method · req.path · req.query · req.headers · req.body",
+      "req.method · req.path · req.query · req.headers · req.body · req.version",
       "",
-      "<code>query</code> is the raw query string."
+      "<code>query</code> is the raw query string. <code>version</code>: <code>\"HTTP/2\"</code> or <code>\"HTTP/1.1\"</code>. With <code>tls</code> the server offers HTTP/2 then HTTP/1.1 by ALPN (<code>tls.alpn</code> changes it); plain HTTP is HTTP/1.1. Over HTTP/2, <code>headers.host</code> is the request's authority."
      ],
      [
       "req.cookies · req.signedCookies(secret) · http.cookie(name, value, opts)",
@@ -2537,7 +2547,7 @@ export const REFERENCE: Record<string, RefData> = {
      [
       "app.get/post/put/patch/delete/head/options/all(path, ...middlewares, handler)",
       "App",
-      "<code>/users/:id</code> parameters, <code>*</code> wildcard."
+      "<code>/users/:id</code> parameters, <code>*</code> wildcard. A path that has routes, but none for the request's method, answers 405 with <code>Allow</code>; 404 is for a path no route matches."
      ],
      [
       "app.use(fn) · app.use(prefix, fn)",
@@ -2571,8 +2581,8 @@ export const REFERENCE: Record<string, RefData> = {
      ],
      [
       "app.listen(port | \"ip:port\", { host = \"127.0.0.1\", maxBody = \"10mb\", maxHeaderBytes, headerTimeout, readTimeout, handlerTimeout, quiet, reusePort, bodyToDisk, maxDiskBody, bodyDir, tls: { cert, key } })",
-      "nil · error",
-      "Limits, <code>reusePort</code>, bodies on disk and the canonical path as in <code>http.serve</code>; an unknown option stops the program. <code>tls</code> serves HTTPS: PEM text or file paths (<code>tls.selfSigned([\"localhost\"])</code> for development; options as <code>tls.listen</code>). <code>app.listen(\"0.0.0.0:3000\")</code> (or <code>host: \"0.0.0.0\"</code>) accepts other machines; IPv6 as <code>\"[::1]:3000\"</code>. A host in the string wins over <code>host</code>."
+      "Server · error",
+      "Returns the <code>Server</code>: <code>server.close()</code> stops new connections (requests in progress are answered), frees the port, and lets the program end when nothing else keeps it running; fields <code>port address closed</code>. Limits, <code>reusePort</code>, bodies on disk and the canonical path as in <code>http.serve</code>; an unknown option stops the program. <code>tls</code> serves HTTPS: PEM text or file paths (<code>tls.selfSigned([\"localhost\"])</code> for development; options as <code>tls.listen</code>). <code>app.listen(\"0.0.0.0:3000\")</code> (or <code>host: \"0.0.0.0\"</code>) accepts other machines; IPv6 as <code>\"[::1]:3000\"</code>. A host in the string wins over <code>host</code>."
      ],
      [
       "app.handler()",
@@ -2593,12 +2603,17 @@ export const REFERENCE: Record<string, RefData> = {
      [
       "ctx.method · ctx.path · ctx.params · ctx.query · ctx.headers · ctx.body",
       "",
-      "<code>query</code> is a map; header names are lower case."
+      "<code>query</code> is a map (a parameter sent twice keeps its last value: see <code>web.queryAll</code>); header names are lower case, and a header sent twice keeps every value, joined with <code>, </code> (<code>cookie</code> with <code>; </code>), as RFC 9110 says."
      ],
      [
-      "ctx.req.json() · ctx.req.form() · ctx.req.bytes()",
+      "web.queryAll(ctx | queryString)",
+      "map",
+      "Every value of every query parameter, in order: <code>{ client_id: [\"a\", \"b\"] }</code>. For a protocol that must refuse a parameter sent twice (OAuth 2.0, OIDC)."
+     ],
+     [
+      "ctx.req.json() · ctx.req.form() · ctx.req.bytes() · ctx.req.version",
       "",
-      "<code>form()</code>: fields as str, files as <code>UploadedFile</code>."
+      "<code>form()</code>: fields as str (a field sent twice: a list), files as <code>UploadedFile</code>. An error value when the body is not <code>application/x-www-form-urlencoded</code> or <code>multipart/form-data</code>, has an invalid percent-encoding (<code>%zz</code>) or is not UTF-8 once decoded."
      ],
      [
       "ctx.set.status · ctx.set.headers",
@@ -2803,9 +2818,9 @@ export const REFERENCE: Record<string, RefData> = {
    {
     "api": [
      [
-      "jwt.sign(payload, key, { algorithm, keyid, expiresIn, notBefore, issuer, audience, subject, jwtid, header, noTimestamp })",
+      "jwt.sign(payload, key, { algorithm, keyid, typ, expiresIn, notBefore, issuer, audience, subject, jwtid, header, noTimestamp })",
       "str",
-      "<code>key</code>: a secret (HS256 by default) or a PEM private key (its own algorithm by default: RS256, ES256, ES384 or EdDSA). <code>keyid</code> goes in the header as <code>kid</code>. <code>iat</code> is added; durations or seconds for times."
+      "<code>typ</code>: the header's type (<code>JWT</code> by default; <code>at+jwt</code> for an access token of RFC 9068). A <code>crit</code> header is refused by <code>sign</code> and by <code>verify</code>. <code>key</code>: a secret (HS256 by default) or a PEM private key (its own algorithm by default: RS256, ES256, ES384 or EdDSA). <code>keyid</code> goes in the header as <code>kid</code>. <code>iat</code> is added; durations or seconds for times."
      ],
      [
       "jwt.verify(token, key, { algorithms, issuer, audience, subject, leeway, maxAge, ignoreExpiration })",
@@ -2931,7 +2946,7 @@ export const REFERENCE: Record<string, RefData> = {
       "After a reconnection to a server with <code>recovery</code>, <code>c.recovered</code> says whether the session came back (the missed broadcasts arrive before the next ones)."
      ]
     ],
-    "example": "import socketio from \"fogu:socketio\"\nconst log = []\nconst io = socketio.server()\nio.on(\"connection\", fn(socket) {\n    socket.join(\"lobby\")\n    socket.on(\"chat\", fn(msg, ack) {\n        io.to(\"lobby\").emit(\"chat\", \"echo:\" + msg)\n        if ack != nil { ack({ ok: true }) }\n    })\n    socket.on(\"disconnect\", fn(reason) { log.push(\"bye\") })\n})\nconst port = io.listen(\"127.0.0.1:0\")\n\nconst got = []\nconst c = socketio.connect(\"http://127.0.0.1:\" + str(port), { auth: { token: \"t1\" } })?\nc.on(\"chat\", fn(m) { got.push(m) })\nc.emit(\"chat\", \"hi\")\nprint(c.emitWithAck(\"chat\", \"ack me\", { timeout: 2s })?)\nFogu.sleep(200ms)\nc.disconnect()\nFogu.sleep(200ms)\nprint(got, log)\nio.close()",
+    "example": "import socketio from \"fogu:socketio\"\nlet log = []\nconst io = socketio.server()\nio.on(\"connection\", fn(socket) {\n    socket.join(\"lobby\")\n    socket.on(\"chat\", fn(msg, ack) {\n        io.to(\"lobby\").emit(\"chat\", \"echo:\" + msg)\n        if ack != nil { ack({ ok: true }) }\n    })\n    socket.on(\"disconnect\", fn(reason) { log.push(\"bye\") })\n})\nconst port = io.listen(\"127.0.0.1:0\")\n\nlet got = []\nconst c = socketio.connect(\"http://127.0.0.1:\" + str(port), { auth: { token: \"t1\" } })?\nc.on(\"chat\", fn(m) { got.push(m) })\nc.emit(\"chat\", \"hi\")\nprint(c.emitWithAck(\"chat\", \"ack me\", { timeout: 2s })?)\nFogu.sleep(200ms)\nc.disconnect()\nFogu.sleep(200ms)\nprint(got, log)\nio.close()",
     "output": "{ok: true}\n[echo:hi, echo:ack me] [bye]",
     "outputTitle": "output"
    }
@@ -4514,7 +4529,7 @@ export const REFERENCE: Record<string, RefData> = {
      [
       "types",
       "",
-      "<code>i8 i16 i32 i64 u8 u16 u32 u64 isize usize bool f32 f64 ptr str buffer</code>; results also <code>void</code>. <code>str</code> passes a NUL-terminated copy; a <code>str</code> result reads a C string. A <code>ptr</code> takes an int address, <code>nil</code> (NULL), a Buffer or a Callback."
+      "<code>i8 i16 i32 i64 u8 u16 u32 u64 isize usize bool f32 f64 ptr str buffer</code>; results also <code>void</code>. <code>str</code> passes a NUL-terminated copy; a <code>str</code> result reads a C string. A <code>ptr</code> takes an int address, <code>nil</code> (NULL), a Buffer, a Callback or a Pointer. <code>*T</code> is a pointer to a <code>T</code> (<code>*i32</code>, <code>**u8</code>, <code>*void</code>): it takes the same values, and as a result or a callback argument it gives a Pointer (<code>nil</code> for NULL) instead of an int."
      ],
      [
       "ffi.alloc(size) · ffi.cstring(text)",
@@ -4537,6 +4552,26 @@ export const REFERENCE: Record<string, RefData> = {
       "A C string (<code>nil</code> for NULL), or a copy of <code>len</code> bytes."
      ],
      [
+      "ffi.new(type, count = 1) · ffi.free(pointer)",
+      "Pointer · nil",
+      "Zeroed memory for <code>count</code> values of a type, as a <code>*type</code>. Every read and write through it (and through pointers made from it) is checked against its size; it is freed by <code>ffi.free</code> or when nothing holds it, and using it after <code>ffi.free</code> is an error."
+     ],
+     [
+      "ffi.ptr(value, type = \"u8\") · ffi.addr(value)",
+      "Pointer · int",
+      "<code>ptr</code>: a typed pointer to a Buffer (checked against the buffer, which it keeps alive), or to an address C gave (an int, <code>nil</code>; not checked: Fogu does not know the size of memory it did not make). <code>addr</code>: the address of a Pointer, a Buffer or a Callback as an int."
+     ],
+     [
+      "Pointer",
+      "",
+      "Fields <code>address type null size</code>. <code>read(index = 0)</code> · <code>write(value, index = 0)</code> (as <code>p[index]</code> in C; a <code>**T</code> reads a Pointer) · <code>add(n)</code> (moves by <code>n</code> values) · <code>cast(type)</code> · <code>string(len?)</code> · <code>bytes(len)</code> · <code>equals(other)</code>."
+     ],
+     [
+      "ffi.struct([[name, type], …])",
+      "Struct",
+      "The layout a C compiler gives a struct. A field type is a number type, <code>*T</code>, <code>[type, n]</code> (an array) or another Struct. Fields <code>size align fields</code>; <code>offset(field)</code> · <code>new(count = 1)</code> (a Pointer to zeroed instances) · <code>read(p, index = 0)</code> → map · <code>write(p, map, index = 0)</code> · <code>get(p, field, index = 0)</code> · <code>set(p, field, value, index = 0)</code> · <code>ptr(p, field, index = 0)</code>. <code>p</code> is a Pointer or a Buffer."
+     ],
+     [
       "ffi.sizeof(type) · ffi.NULL · ffi.lastError()",
       "int",
       "<code>lastError</code>: <code>errno</code> (<code>GetLastError</code> on Windows) right after the last ffi call."
@@ -4552,8 +4587,15 @@ export const REFERENCE: Record<string, RefData> = {
     "outputTitle": "output"
    },
    {
+    "h3": "Pointers, addresses and structs",
+    "text": "Pointers exist only here, at the boundary with native code: the language has no pointer type (<a class=\"underline\" href=\"https://github.com/microaitec-deploy/fogulang/blob/main/docs/architecture/fni.md\">FNI</a>).",
+    "example": "import ffi from \"fogu:ffi\"\nconst libc = ffi.open(\"c\")?\n\n// typed memory, checked against its size\nconst xs = ffi.new(\"i32\", 3)\nxs.write(30)\nxs.write(10, 1)\nxs.write(20, 2)\nprint(xs.type, xs.size, xs.read(1), xs.add(2).read())\n\n// a C function that takes and returns pointers\nconst strchr = libc.func(\"strchr\", [\"*u8\", \"i32\"], \"*u8\")?\nconst text = ffi.cstring(\"fogu:ffi\")\nconst at = strchr(text, 58)\nprint(at.string(), at.address - ffi.addr(text), strchr(text, 122))\n\n// a struct with the layout C gives it\nconst Point = ffi.struct([[\"x\", \"i32\"], [\"y\", \"f64\"]])\nconst p = Point.new()\nPoint.write(p, { x: 3, y: 0.5 })\nPoint.set(p, \"x\", 4)\nprint(Point.size, Point.offset(\"y\"), Point.read(p))\nffi.free(p)\nffi.free(xs)",
+    "output": "*i32 4 10 20\n:ffi 4 nil\n16 8 {x: 4, y: 0.5}",
+    "outputTitle": "output"
+   },
+   {
     "h3": "Callbacks",
-    "example": "import ffi from \"fogu:ffi\"\n// qsort sorts C ints, calling a Fogu comparator for each pair\nconst qsort = ffi.open(\"c\")?.func(\"qsort\", [\"buffer\", \"usize\", \"usize\", \"ptr\"])?\nconst nums = [42, -7, 19, 3, 0]\nconst buf = ffi.alloc(4 * nums.len())\nfor i in 0..nums.len() { buf.set(\"i32\", 4 * i, nums[i]) }\nconst cmp = ffi.callback(fn(a, b) { return ffi.read(a, \"i32\") - ffi.read(b, \"i32\") }, [\"ptr\", \"ptr\"], \"i32\")\nqsort(buf, nums.len(), 4, cmp)\nconst out = []\nfor i in 0..nums.len() { out.push(buf.get(\"i32\", 4 * i)) }\nprint(out)",
+    "example": "import ffi from \"fogu:ffi\"\n// qsort sorts C ints, calling a Fogu comparator for each pair\nconst qsort = ffi.open(\"c\")?.func(\"qsort\", [\"buffer\", \"usize\", \"usize\", \"ptr\"])?\nconst nums = [42, -7, 19, 3, 0]\nconst buf = ffi.alloc(4 * nums.len())\nfor i in 0..nums.len() { buf.set(\"i32\", 4 * i, nums[i]) }\nconst cmp = ffi.callback(fn(a, b) { return ffi.read(a, \"i32\") - ffi.read(b, \"i32\") }, [\"ptr\", \"ptr\"], \"i32\")\nqsort(buf, nums.len(), 4, cmp)\nlet out = []\nfor i in 0..nums.len() { out.push(buf.get(\"i32\", 4 * i)) }\nprint(out)",
     "output": "[-7, 0, 3, 19, 42]",
     "outputTitle": "output"
    }
@@ -4769,7 +4811,7 @@ export const REFERENCE: Record<string, RefData> = {
    },
    {
     "text": "Concurrency: each <code>spawn</code> is a task; timeouts and cancellations are per task.",
-    "example": "import vm from \"fogu:vm\"\nimport sync from \"fogu:sync\"\nconst square = vm.Script(\"Fogu.sleep(20ms)\\nn * n\")?\nconst sem = sync.Semaphore(2)\nconst tasks = []\nfor n in 1..6 { tasks.push(square.spawn({ n: n }, { semaphore: sem })) }\nprint(vm.all(tasks)?)\nconst t = vm.spawn(\"while true { Fogu.sleep(5ms) }\", nil, { filename: \"loop.fg\" })\nFogu.sleep(20ms)\nprint(t.cancel(), t.wait())\nconst ctx = vm.createContext({ count: 0 })\nconst inc = vm.Script(\"{\\nlet c = count\\nFogu.sleep(2ms)\\ncount = c + 1\\n}\")?\nvm.all([0, 1, 2, 3, 4].map((i) => inc.spawn(ctx)))?\nprint(ctx.sandbox.count)",
+    "example": "import vm from \"fogu:vm\"\nimport sync from \"fogu:sync\"\nconst square = vm.Script(\"Fogu.sleep(20ms)\\nn * n\")?\nconst sem = sync.Semaphore(2)\nlet tasks = []\nfor n in 1..6 { tasks.push(square.spawn({ n: n }, { semaphore: sem })) }\nprint(vm.all(tasks)?)\nconst t = vm.spawn(\"while true { Fogu.sleep(5ms) }\", nil, { filename: \"loop.fg\" })\nFogu.sleep(20ms)\nprint(t.cancel(), t.wait())\nconst ctx = vm.createContext({ count: 0 })\nconst inc = vm.Script(\"{\\nlet c = count\\nFogu.sleep(2ms)\\ncount = c + 1\\n}\")?\nvm.all([0, 1, 2, 3, 4].map((i) => inc.spawn(ctx)))?\nprint(ctx.sandbox.count)",
     "output": "[1, 4, 9, 16, 25]\ntrue error: loop.fg:1: runtime error: script execution cancelled\n5",
     "outputTitle": "output"
    },
@@ -4777,7 +4819,7 @@ export const REFERENCE: Record<string, RefData> = {
     "h3": "A complete example: plugins, in both directions",
     "text": "The host gives each plugin an API — functions it may call, a store kept between runs, a channel to send messages back — through the sandbox of its context. A plugin registers hooks the host calls, calls the host back, and defines functions the host reads from the context (<code>ctx.report</code>). Each hook runs with its own deadline: a plugin that fails or loops is stopped and reported alone, the others go on.",
     "title": "plugins.fg",
-    "example": "// Plugins in fogu:vm, both ways: the host gives each plugin an API (functions,\n// a store, a channel); a plugin registers hooks the host calls, calls the host\n// back, and answers messages. A plugin that fails or loops is stopped alone.\nimport vm from \"fogu:vm\"\nimport time from \"fogu:time\"\n\n// ---------- the host's side ----------\nconst hooks = {}                 // event → [ { plugin, fn } ]\nconst logs = []\nconst inbox = chan(16)           // plugins → host messages\n\n// the API one plugin sees: what it may call on the host\nfn apiFor(name) {\n    return {\n        plugin: name,\n        log: (msg) => logs.push(`[${name}] ${msg}`),\n        on: (event, f) => {                       // a plugin registers a hook\n            if !hooks.has(event) { hooks[event] = [] }\n            hooks[event].push({ plugin: name, fn: f })\n        },\n        send: (msg) => { inbox <- { from: name, msg: msg } },\n        store: {},                                // its own state, kept between runs\n    }\n}\n\n// fire an event: call every hook, each bounded by a deadline, each failure apart\nfn emit(event, data) {\n    const out = []\n    for h in hooks[event] ?? [] {\n        const r, err = vm.runInNewContext(\"hook(data)\", { hook: h.fn, data: data }, { timeout: 50ms, filename: h.plugin })\n        if err != nil {\n            out.push(`${h.plugin}: failed (${err.message})`)\n        } else {\n            out.push(`${h.plugin}: ${r}`)\n        }\n    }\n    return out\n}\n\n// ---------- the plugins: code the host did not write ----------\nconst sources = {\n    greeter: `\n        log(\"loaded\")\n        on(\"user.created\", (u) => {\n            send(\"welcome mail for \" + u.name)\n            return \"hello, \" + u.name\n        })`,\n    counter: `\n        store.count = 0\n        on(\"user.created\", (u) => {\n            store.count += 1\n            return \"users so far: \" + str(store.count)\n        })\n        // a function the host can call directly\n        fn report() { return { plugin: plugin, users: store.count } }`,\n    broken: `\n        on(\"user.created\", (u) => u.missing.field)   // a bug: fails, alone\n        on(\"tick\", (n) => { while true {} })         // a loop: stopped by the timeout`,\n}\n\nconst contexts = {}\nfor name, code in sources {\n    const ctx = vm.createContext(apiFor(name))\n    const _, err = vm.runInContext(code, ctx, { filename: name + \".fg\", timeout: 100ms })\n    if err != nil { print(\"could not load\", name, err.message) }\n    contexts[name] = ctx\n}\n\n// host → plugins: events\nfor line in emit(\"user.created\", { name: \"Ana\" }) { print(line) }\nfor line in emit(\"user.created\", { name: \"Rui\" }) { print(line) }\nfor line in emit(\"tick\", 1) { print(line) }\n\n// host → plugin: call a function the plugin defined, and read its state\nconst report = contexts.counter.report\nprint(\"report:\", report())\nprint(\"counter store:\", contexts.counter.sandbox.store)\n\n// plugins → host: the messages they sent, through the channel\nwhile len(inbox) > 0 {\n    const m = <-inbox\n    print(\"inbox:\", m.from, \"->\", m.msg)\n}\nprint(logs)\n\n// a plugin compiled once and run concurrently, each run in its own task\nconst scorer = vm.Script(\"score(x) * weight\")?\nconst tasks = [1, 2, 3].map((x) => scorer.spawn({ x: x, weight: 10, score: (v) => v * v }))\nprint(\"scores:\", vm.all(tasks)?)",
+    "example": "// Plugins in fogu:vm, both ways: the host gives each plugin an API (functions,\n// a store, a channel); a plugin registers hooks the host calls, calls the host\n// back, and answers messages. A plugin that fails or loops is stopped alone.\nimport vm from \"fogu:vm\"\nimport time from \"fogu:time\"\n\n// ---------- the host's side ----------\nlet hooks = {}                 // event → [ { plugin, fn } ]\nlet logs = []\nconst inbox = chan(16)           // plugins → host messages\n\n// the API one plugin sees: what it may call on the host\nfn apiFor(name) {\n    return {\n        plugin: name,\n        log: (msg) => logs.push(`[${name}] ${msg}`),\n        on: (event, f) => {                       // a plugin registers a hook\n            if !hooks.has(event) { hooks[event] = [] }\n            hooks[event].push({ plugin: name, fn: f })\n        },\n        send: (msg) => { inbox <- { from: name, msg: msg } },\n        store: {},                                // its own state, kept between runs\n    }\n}\n\n// fire an event: call every hook, each bounded by a deadline, each failure apart\nfn emit(event, data) {\n    let out = []\n    for h in hooks[event] ?? [] {\n        const r, err = vm.runInNewContext(\"hook(data)\", { hook: h.fn, data: data }, { timeout: 50ms, filename: h.plugin })\n        if err != nil {\n            out.push(`${h.plugin}: failed (${err.message})`)\n        } else {\n            out.push(`${h.plugin}: ${r}`)\n        }\n    }\n    return out\n}\n\n// ---------- the plugins: code the host did not write ----------\nconst sources = {\n    greeter: `\n        log(\"loaded\")\n        on(\"user.created\", (u) => {\n            send(\"welcome mail for \" + u.name)\n            return \"hello, \" + u.name\n        })`,\n    counter: `\n        store.count = 0\n        on(\"user.created\", (u) => {\n            store.count += 1\n            return \"users so far: \" + str(store.count)\n        })\n        // a function the host can call directly\n        fn report() { return { plugin: plugin, users: store.count } }`,\n    broken: `\n        on(\"user.created\", (u) => u.missing.field)   // a bug: fails, alone\n        on(\"tick\", (n) => { while true {} })         // a loop: stopped by the timeout`,\n}\n\nlet contexts = {}\nfor name, code in sources {\n    const ctx = vm.createContext(apiFor(name))\n    const _, err = vm.runInContext(code, ctx, { filename: name + \".fg\", timeout: 100ms })\n    if err != nil { print(\"could not load\", name, err.message) }\n    contexts[name] = ctx\n}\n\n// host → plugins: events\nfor line in emit(\"user.created\", { name: \"Ana\" }) { print(line) }\nfor line in emit(\"user.created\", { name: \"Rui\" }) { print(line) }\nfor line in emit(\"tick\", 1) { print(line) }\n\n// host → plugin: call a function the plugin defined, and read its state\nconst report = contexts.counter.report\nprint(\"report:\", report())\nprint(\"counter store:\", contexts.counter.sandbox.store)\n\n// plugins → host: the messages they sent, through the channel\nwhile len(inbox) > 0 {\n    const m = <-inbox\n    print(\"inbox:\", m.from, \"->\", m.msg)\n}\nprint(logs)\n\n// a plugin compiled once and run concurrently, each run in its own task\nconst scorer = vm.Script(\"score(x) * weight\")?\nconst tasks = [1, 2, 3].map((x) => scorer.spawn({ x: x, weight: 10, score: (v) => v * v }))\nprint(\"scores:\", vm.all(tasks)?)",
     "output": "broken: failed (broken.fg:2: runtime error: access '.field' not applicable to 'nil')\ncounter: users so far: 1\ngreeter: hello, Ana\nbroken: failed (broken.fg:2: runtime error: access '.field' not applicable to 'nil')\ncounter: users so far: 2\ngreeter: hello, Rui\nbroken: failed (broken.fg:3: runtime error: script execution timed out after 50ms)\nreport: {plugin: counter, users: 2}\ncounter store: {count: 2}\ninbox: greeter -> welcome mail for Ana\ninbox: greeter -> welcome mail for Rui\n[[greeter] loaded]\nscores: [10, 40, 90]",
     "outputTitle": "output"
    }
@@ -5190,7 +5232,7 @@ export const REFERENCE: Record<string, RefData> = {
       "Format from the extension; JPEG flattens alpha over white. <code>encode</code> → buffer."
      ]
     ],
-    "example": "import image from \"fogu:image\"\nconst card = image.new(320, 160, \"#1e293b\")\ncard.rect(16, 16, 96, 96, { fill: \"#f97316\", radius: 16 })\ncard.circle(250, 64, 40, { stroke: \"white\", width: 4 })\ncard.text(\"Fogu\", 130, 110, { size: 28, color: \"white\", bold: true })\ncard.save(\"card.png\")?\nprint(card.width, card.height, card.getPixel(30, 30))\nconst thumb = card.resize(160).grayscale()\nprint(thumb.width, thumb.height, image.info(\"card.png\")?)\nconst frames = []\nfor i in 0..4 {\n    const f = image.new(32, 32, \"white\")\n    f.circle(16, 16, 4 + i * 3, { fill: \"#f97316\" })\n    frames.push(f)\n}\nimage.writeGif(\"pulse.gif\", frames, { delay: 80ms })?\nprint(len(image.frames(\"pulse.gif\")?))",
+    "example": "import image from \"fogu:image\"\nconst card = image.new(320, 160, \"#1e293b\")\ncard.rect(16, 16, 96, 96, { fill: \"#f97316\", radius: 16 })\ncard.circle(250, 64, 40, { stroke: \"white\", width: 4 })\ncard.text(\"Fogu\", 130, 110, { size: 28, color: \"white\", bold: true })\ncard.save(\"card.png\")?\nprint(card.width, card.height, card.getPixel(30, 30))\nconst thumb = card.resize(160).grayscale()\nprint(thumb.width, thumb.height, image.info(\"card.png\")?)\nlet frames = []\nfor i in 0..4 {\n    const f = image.new(32, 32, \"white\")\n    f.circle(16, 16, 4 + i * 3, { fill: \"#f97316\" })\n    frames.push(f)\n}\nimage.writeGif(\"pulse.gif\", frames, { delay: 80ms })?\nprint(len(image.frames(\"pulse.gif\")?))",
     "output": "320 160 #f97316\n160 80 {format: png, height: 160, width: 320}\n4",
     "outputTitle": "output"
    }

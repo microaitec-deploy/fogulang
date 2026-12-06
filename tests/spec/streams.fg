@@ -15,7 +15,7 @@ print("written", out.bytesWritten, out.open)
 
 // lines, as a for loop; chunks of a given size; a byte range (end is inclusive)
 const lines = fs.createReadStream("streams.tmp.txt", { lines: true })?
-const seen = []
+let seen = []
 for line in lines { seen.push(line) }
 print(seen, lines.bytesRead, lines.error)
 const r = fs.createReadStream("streams.tmp.txt", { start: 5, end: 10 })?
@@ -63,7 +63,7 @@ let done = false
 fg fn() {
     const base = "http://127.0.0.1:18447"
     const c = http.stream(base + "/count", { lines: true })?
-    const got = []
+    let got = []
     for line in c { got.push(line) }
     print(c.status, c.ok, c.headers["x-kind"], got)
 

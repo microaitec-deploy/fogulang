@@ -259,14 +259,42 @@ fn sign(args: &[Value]) -> Result<Value, String> {
         _ => HashMap::new(),
     };
     header.insert("alg".into(), Value::Str(alg.name().into()));
-    header.insert("typ".into(), Value::Str("JWT".into()));
+    // `typ` as asked (`{ typ: "at+jwt" }` or in `header`), else "JWT"
+    match o.get("typ").filter(|v| !matches!(v, Value::Nil)) {
+        Some(Value::Str(t)) => {
+            header.insert("typ".into(), Value::Str(t.clone()));
+        }
+        Some(other) => return Err(format!("jwt.sign: typ must be a str, got '{}'", other.type_name())),
+        None => match header.get("typ") {
+            Some(Value::Str(_)) => {}
+            Some(other) => return Err(format!("jwt.sign: header.typ must be a str, got '{}'", other.type_name())),
+            None => {
+                header.insert("typ".into(), Value::Str("JWT".into()));
+            }
+        },
+    }
+    // this module implements no critical extension: a token saying one must be understood
+    // could not be verified here either
+    if header.contains_key("crit") {
+        return Err("jwt.sign: the 'crit' header is not supported (no JOSE extension is implemented)".into());
+    }
     if let Some(kid) = o.get("keyid").filter(|v| !matches!(v, Value::Nil)) {
         header.insert("kid".into(), Value::Str(kid.to_display_string().into()));
     }
 
     let enc = |m: HashMap<Str, Value>| b64_encode(stringify_value(&Value::Map(std::rc::Rc::new(RefCell::new(m)))).as_bytes());
     let signing_input = format!("{}.{}", enc(header), enc(claims));
-    let sig = b64_encode(&alg.sign(&key, signing_input.as_bytes())?);
+    // a private-key signature (RSA above all) takes milliseconds: off the interpreter's
+    // thread, so the other fg tasks keep running (inline when there are none)
+    let sig = match alg {
+        #[cfg(not(target_family = "wasm"))]
+        SignAlg::Key(a, pem) => {
+            let data = signing_input.clone().into_bytes();
+            crate::native::rt::offload(move || crate::native::network::keys::sign(a, &pem, &data))?.map_err(|e| io_err!("jwt.sign: {}", e))?
+        }
+        mac => mac.sign(&key, signing_input.as_bytes())?,
+    };
+    let sig = b64_encode(&sig);
     Ok(Value::Str(format!("{}.{}", signing_input, sig).into()))
 }
 
@@ -324,6 +352,16 @@ fn verify_token(token: &str, key: &Key, o: &HashMap<Str, Value>) -> Result<Value
     let alg_name = claim(&parts.header, "alg").to_display_string();
     if alg_name.eq_ignore_ascii_case("none") {
         return Err(io_err!("jwt: unsigned tokens (alg none) are not accepted"));
+    }
+    // RFC 7515 §4.1.11: a token whose `crit` names an extension the verifier does not
+    // implement must be rejected — and none is implemented here. A malformed `crit`
+    // (not a list of names, or empty) is invalid too.
+    match claim(&parts.header, "crit") {
+        Value::Nil if !matches!(&parts.header, Value::Map(m) if m.borrow().contains_key("crit")) => {}
+        Value::List(l) if !l.borrow().is_empty() && l.borrow().iter().all(|v| matches!(v, Value::Str(_))) => {
+            return Err(io_err!("jwt: unsupported critical header parameter '{}'", l.borrow()[0].to_display_string()));
+        }
+        _ => return Err(io_err!("jwt: invalid 'crit' header")),
     }
     match key {
         Key::Secret(secret) => {

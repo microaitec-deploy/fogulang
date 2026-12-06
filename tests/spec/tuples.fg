@@ -15,7 +15,7 @@ print(divide(7, 2), typeof(divide(7, 2)))
 
 // a list returned by a function is one value
 fn rows(n) {
-    const out = []
+    let out = []
     for i in 0..n { out.push({ id: i }) }
     return out
 }

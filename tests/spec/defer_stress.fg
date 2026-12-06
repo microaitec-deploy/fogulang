@@ -33,7 +33,7 @@ fn work(i: int): (int, error) {
     defer { closed += helper() - 3 }
     if i % 7 == 0 { return -1, nil }           // an early return
     const h = half(i)?                         // odd: the error leaves through the defers
-    const log = []
+    let log = []
     defer log.push(h)                          // a method, its receiver kept until the end
     return h, nil
 }

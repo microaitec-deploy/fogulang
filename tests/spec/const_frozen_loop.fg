@@ -1,0 +1,8 @@
+// A hot loop that writes to a const: compiled code must not do the write.
+const out = []
+let n = 0
+for i in 0..100000 {
+    n += i
+    if i == 50000 { out.push(i) }
+}
+print("not reached", n, out)

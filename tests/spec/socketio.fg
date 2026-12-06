@@ -3,7 +3,7 @@ import socketio from "fogu:socketio"
 import web from "fogu:web"
 import time from "fogu:time"
 
-const log = []
+let log = []
 const io = socketio.server()
 io.on("connection", fn(socket) {
     log.push("conn " + str(socket.auth))
@@ -20,7 +20,7 @@ io.on("connection", fn(socket) {
 const port = io.listen("127.0.0.1:0")
 print("listening", port > 0)
 
-const got = []
+let got = []
 const c = socketio.connect("http://127.0.0.1:" + str(port), { auth: { token: "t1" } })?
 c.on("welcome", fn(w) { got.push("welcome " + str(w)) })
 c.on("chat", fn(m) { got.push("client got " + m) })
@@ -53,7 +53,7 @@ io2.close()
 // a server handler can ask a client for an ack and disconnect it (both used
 // to panic outside the runtime), and a client cannot raise "disconnect"
 const io3 = socketio.server()
-const log3 = []
+let log3 = []
 io3.on("connection", fn(s) {
     s.on("disconnect", fn(reason) { log3.push("disconnect " + reason) })
     s.on("ask", fn() {

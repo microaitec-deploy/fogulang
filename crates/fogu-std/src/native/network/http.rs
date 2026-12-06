@@ -54,6 +54,8 @@ pub struct PlainRequest {
     /// a static file a middleware guards: the program runs the middlewares
     /// and answers `serve_static` when they let it through
     pub static_guard: bool,
+    /// it came over HTTP/2
+    pub http2: bool,
 }
 
 /// A request body written to a temporary file as it arrived (`bodyToDisk`):
@@ -315,7 +317,7 @@ impl ServerOptions {
             },
             "tls" => {
                 if !matches!(v, Value::Nil) {
-                    self.tls = Some(crate::native::tls::server_config(v, what, &["http/1.1"])?);
+                    self.tls = Some(crate::native::tls::server_config(v, what, &["h2", "http/1.1"])?);
                 }
             }
             _ => return Ok(false),
@@ -422,6 +424,7 @@ pub fn take_pending_request() -> Option<(u64, Value, Reply)> {
             upgrade: plain.upgrade,
             remote: plain.remote,
             static_guard: plain.static_guard,
+            http2: plain.http2,
         })
         .to_value();
         Some((server, value, tx))
@@ -481,8 +484,52 @@ pub fn send_response(resp: Value, tx: Reply) {
     let _ = tx.send(plain_of(resp));
 }
 
-/// What the server sends for a response `Value`.
+/// The first header of a response that cannot go on the wire (a name that is not a
+/// token, a value with a line break or a control character), described.
+fn bad_header(headers: &HashMap<String, String>) -> Option<String> {
+    let mut names: Vec<&String> = headers.keys().collect();
+    names.sort();
+    for k in names {
+        if hyper::header::HeaderName::from_bytes(k.as_bytes()).is_err() {
+            return Some(format!("the response header name {:?} is not valid", k));
+        }
+        // several Set-Cookie lines travel in one value (`cookies::lines` splits them)
+        for line in crate::native::cookies::lines(k, &headers[k]) {
+            if hyper::header::HeaderValue::from_str(line).is_err() {
+                return Some(format!("the value of the response header '{}' is not valid (a line break or a control character)", k));
+            }
+        }
+    }
+    None
+}
+
+/// Can every header go on the wire as it is? One pass, no allocation: what the
+/// fast path of a server asks before writing; a no sends the response through
+/// [`plain_of`], which answers 500 and says why.
+pub fn headers_sendable(headers: &HashMap<String, String>) -> bool {
+    let token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+    headers.iter().all(|(k, v)| {
+        !k.is_empty() && k.bytes().all(token)
+            // a value: visible characters, spaces and tabs (a Set-Cookie value may hold
+            // several lines, which `bad_header` splits and checks one by one)
+            && (v.bytes().all(|b| b == b'\t' || (b >= 0x20 && b != 0x7f)) || (k == "set-cookie" && bad_header(headers).is_none()))
+    })
+}
+
+/// What the server sends for a response `Value`. A response with a header that
+/// cannot be sent is a 500 (and a line on stderr), never an empty 200.
 pub fn plain_of(resp: Value) -> PlainResponse {
+    let p = plain_of_unchecked(resp);
+    match bad_header(&p.headers) {
+        Some(msg) => {
+            eprintln!("[http] {}: answered 500", msg);
+            PlainResponse::text(500, "internal error")
+        }
+        None => p,
+    }
+}
+
+fn plain_of_unchecked(resp: Value) -> PlainResponse {
     match resp {
         Value::Object(o) => {
             if let Some(p) = crate::native::web::take_special(&o) {
@@ -737,6 +784,109 @@ pub fn serving() -> bool {
 
 type Body = BoxBody<Bytes, Infallible>;
 
+/// What closes a server: set by `server.close()` (or `app.close()`), read by its
+/// accept loop, on whatever thread that runs.
+pub struct Closer {
+    closed: std::sync::atomic::AtomicBool,
+    /// true once closed: the accept loop and every connection of a server on the
+    /// I/O threads watch it
+    signal: tokio::sync::watch::Sender<bool>,
+    /// the listening socket of a server served on the interpreter thread (-1 otherwise):
+    /// shut down to wake its accept loop
+    #[allow(dead_code)]
+    fd: std::sync::atomic::AtomicI64,
+}
+
+impl Closer {
+    fn new() -> std::sync::Arc<Closer> {
+        std::sync::Arc::new(Closer { closed: Default::default(), signal: tokio::sync::watch::Sender::new(false), fd: std::sync::atomic::AtomicI64::new(-1) })
+    }
+    /// Resolves once the server is closed.
+    async fn closed(&self) {
+        let mut rx = self.signal.subscribe();
+        let _ = rx.wait_for(|c| *c).await;
+    }
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    #[cfg(target_os = "linux")]
+    pub fn set_fd(&self, fd: i32) {
+        self.fd.store(fd as i64, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// Stops accepting connections; the requests already received are answered.
+    fn close(&self) -> bool {
+        if self.closed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        // (watched state: a loop or a connection not waiting yet sees it when it does)
+        self.signal.send_replace(true);
+        #[cfg(target_os = "linux")]
+        {
+            let fd = self.fd.load(std::sync::atomic::Ordering::SeqCst);
+            if fd >= 0 {
+                unsafe extern "C" {
+                    fn shutdown(fd: std::ffi::c_int, how: std::ffi::c_int) -> std::ffi::c_int;
+                }
+                const SHUT_RD: std::ffi::c_int = 0;
+                // SAFETY: the listener is still open (its accept loop closes it after
+                // seeing the flag); shutting down a listening socket wakes its accept
+                unsafe { shutdown(fd as std::ffi::c_int, SHUT_RD) };
+            }
+        }
+        crate::runtime::sched::wake();
+        true
+    }
+}
+
+/// Servers whose accept loop still runs (any thread): while there is one, the
+/// request pump keeps the program alive.
+static LIVE_SERVERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// An accept loop ended (its server was closed).
+pub fn server_ended() {
+    LIVE_SERVERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    crate::runtime::sched::wake();
+}
+
+/// What `http.serve` and `app.listen` return: `server.close()`, `server.port`.
+pub struct ServerValue {
+    closer: std::sync::Arc<Closer>,
+    addr: SocketAddr,
+}
+
+impl FoguObject for ServerValue {
+    fn name(&self) -> &str {
+        "Server"
+    }
+    fn get(&self, field: &str) -> Option<Value> {
+        match field {
+            "port" => Some(Value::Int(self.addr.port() as i64)),
+            "address" => Some(Value::str(self.addr.to_string())),
+            "closed" => Some(Value::Bool(self.closer.is_closed())),
+            _ => None,
+        }
+    }
+    fn call(&mut self, method: &str, args: &[Value]) -> Result<Value, String> {
+        match method {
+            // close(): no new connections from now on; requests in progress finish.
+            // The program ends when nothing else keeps it running.
+            "close" => {
+                crate::native::util::max_args(args, 0, "close")?;
+                if self.closer.close() {
+                    // a server served on this thread: its idle connections end now
+                    #[cfg(target_os = "linux")]
+                    crate::native::http_direct::close_idle(&self.closer);
+                }
+                Ok(Value::Nil)
+            }
+            other => Err(format!("Server has no method '{}'", other)),
+        }
+    }
+    fn methods(&self) -> Vec<&'static str> {
+        vec!["close"]
+    }
+}
+
 fn start_server(port: u16, handler: Value, opts: ServerOptions) -> Result<Value, String> {
     match &handler {
         Value::Fn(_) | Value::NativeFn(_) | Value::BoundMethod(_) => {}
@@ -764,6 +914,11 @@ fn start_server(port: u16, handler: Value, opts: ServerOptions) -> Result<Value,
         std::net::TcpListener::bind(addr).map_err(|e| io_err!("http: cannot listen on {}: {}", addr, e))?
     };
     std_listener.set_nonblocking(true).map_err(|e| io_err!("http: {}", e))?;
+    // the port really bound (port 0 picks one)
+    let addr = std_listener.local_addr().unwrap_or(addr);
+    let closer = Closer::new();
+    let handle = NativeObjectRef::new(ServerValue { closer: std::sync::Arc::clone(&closer), addr }).to_value();
+    LIVE_SERVERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
     let server = NEXT_SERVER.with(|n| n.replace(n.get() + 1));
     SERVER_HANDLERS.with(|h| h.borrow_mut().insert(server, handler));
@@ -774,11 +929,15 @@ fn start_server(port: u16, handler: Value, opts: ServerOptions) -> Result<Value,
         if !opts.quiet {
             println!("[http] server listening on http://{}", addr);
         }
-        crate::native::http_direct::queue(server, std_listener, opts);
+        {
+            use std::os::fd::AsRawFd;
+            closer.set_fd(std_listener.as_raw_fd());
+        }
+        crate::native::http_direct::queue(server, std_listener, opts, closer);
         // the interpreter's next call notices the flag and starts the server's task
         let waiting: Waiting = WAITING.with(|w| std::sync::Arc::clone(w.borrow_mut().get_or_insert_with(Default::default)));
         waiting.store(true, std::sync::atomic::Ordering::SeqCst);
-        return Ok(Value::Nil);
+        return Ok(handle);
     }
     // the first server creates this thread's queue; the next ones share it
     let tx_to_main = SERVER_TX.with(|t| {
@@ -810,7 +969,12 @@ fn start_server(port: u16, handler: Value, opts: ServerOptions) -> Result<Value,
             let tls = opts.tls.clone().map(tokio_rustls::TlsAcceptor::from);
             let opts = std::sync::Arc::new(opts);
             loop {
-                let (stream, remote) = match listener.accept().await {
+                let accepted = tokio::select! {
+                    biased;
+                    _ = closer.closed() => break,
+                    a = listener.accept() => a,
+                };
+                let (stream, remote) = match accepted {
                     Ok(p) => p,
                     Err(e) => {
                         eprintln!("http.serve: accept: {}", e);
@@ -820,6 +984,7 @@ fn start_server(port: u16, handler: Value, opts: ServerOptions) -> Result<Value,
                 let tx = tx_to_main.clone();
                 let opts = std::sync::Arc::clone(&opts);
                 let tls = tls.clone();
+                let closer = std::sync::Arc::clone(&closer);
                 let waiting = std::sync::Arc::clone(&waiting);
                 tokio::spawn(async move {
                     // slow clients (slowloris) cannot hold a connection: the
@@ -829,22 +994,58 @@ fn start_server(port: u16, handler: Value, opts: ServerOptions) -> Result<Value,
                     let mut builder = http1::Builder::new();
                     builder.timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(opts.header_timeout).max_buf_size(opts.max_header);
                     let waiting = std::sync::Arc::clone(&waiting);
+                    let opts_h2 = std::sync::Arc::clone(&opts);
                     let service = service_fn(move |req| handle_request(req, server, tx.clone(), std::sync::Arc::clone(&opts), remote, std::sync::Arc::clone(&waiting)));
+                    // a closed server: the request in progress is answered, then the
+                    // connection ends (an idle one ends at once)
+                    macro_rules! serve {
+                        ($io:expr) => {{
+                            let conn = builder.serve_connection($io, service).with_upgrades();
+                            tokio::pin!(conn);
+                            tokio::select! {
+                                _ = conn.as_mut() => {}
+                                _ = closer.closed() => {
+                                    conn.as_mut().graceful_shutdown();
+                                    let _ = conn.await;
+                                }
+                            }
+                        }};
+                    }
                     match tls {
                         // HTTPS: the handshake first (a client that stalls is dropped after 10s)
                         Some(acceptor) => {
                             let Ok(Ok(s)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)).await else { return };
-                            let _ = builder.serve_connection(TokioIo::new(s), service).with_upgrades().await;
+                            // ALPN chose HTTP/2: hyper's HTTP/2 connection, which
+                            // sends a GOAWAY when the server closes
+                            if s.get_ref().1.alpn_protocol() == Some(b"h2") {
+                                let mut h2 = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new());
+                                h2.timer(hyper_util::rt::TokioTimer::new())
+                                    .max_header_list_size(opts_h2.max_header as u32)
+                                    .keep_alive_interval(Some(Duration::from_secs(30)))
+                                    .keep_alive_timeout(Duration::from_secs(20));
+                                let conn = h2.serve_connection(TokioIo::new(s), service);
+                                tokio::pin!(conn);
+                                tokio::select! {
+                                    _ = conn.as_mut() => {}
+                                    _ = closer.closed() => {
+                                        conn.as_mut().graceful_shutdown();
+                                        let _ = conn.await;
+                                    }
+                                }
+                                return;
+                            }
+                            serve!(TokioIo::new(s))
                         }
-                        None => {
-                            let _ = builder.serve_connection(TokioIo::new(stream), service).with_upgrades().await;
-                        }
+                        None => serve!(TokioIo::new(stream)),
                     }
                 });
             }
+            // closed: the listener goes with this task, and the port is free
+            drop(listener);
+            server_ended();
         });
     }
-    Ok(Value::Nil)
+    Ok(handle)
 }
 
 fn full(b: impl Into<Bytes>) -> Body {
@@ -998,12 +1199,20 @@ async fn handle_request(
         }
     }
     let query = req.uri().query().map(|q| q.to_string());
-    let headers: HashMap<String, String> = req
-        .headers()
-        .iter()
-        // values with bytes >= 0x80 are decoded as UTF-8 (lossy), as the client does
-        .map(|(n, v)| (n.to_string(), v.to_str().map(str::to_string).unwrap_or_else(|_| String::from_utf8_lossy(v.as_bytes()).into_owned())))
-        .collect();
+    let mut headers: HashMap<String, String> = HashMap::with_capacity(req.headers().len());
+    // values with bytes >= 0x80 are decoded as UTF-8 (lossy), as the client does;
+    // a name sent twice keeps both values
+    for (n, v) in req.headers().iter() {
+        let v = v.to_str().map(str::to_string).unwrap_or_else(|_| String::from_utf8_lossy(v.as_bytes()).into_owned());
+        crate::native::util::add_request_header(&mut headers, n.to_string(), v);
+    }
+    // HTTP/2 carries the host as the :authority pseudo-header, in the URI
+    let http2 = req.version() == hyper::Version::HTTP_2;
+    if http2 && !headers.contains_key("host") {
+        if let Some(a) = req.uri().authority() {
+            headers.insert("host".into(), a.as_str().to_string());
+        }
+    }
     let upgrade = headers.get("upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket"));
 
     // static files never reach the program, unless a middleware guards them
@@ -1052,6 +1261,7 @@ async fn handle_request(
         upgrade,
         remote: remote.to_string(),
         static_guard,
+        http2,
     };
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<PlainResponse>();
     if tx.send(ServerToMain { server, req: plain, reply: reply_tx }).is_err() {
@@ -1469,10 +1679,16 @@ pub fn serve_pending(it: &Interpreter, env: &Rc<RefCell<Environment>>) {
     if SERVER_TX.with(|t| t.borrow().is_some()) && start_pump() {
         let env = env.clone();
         let started = it.spawn_task(Box::new(move |it| {
-            let _serving = sched::IoGuard::new();
+            let serving = sched::IoGuard::new();
             loop {
-                sched::wait_until(requests_waiting)?;
+                sched::wait_until(|| requests_waiting() || LIVE_SERVERS.load(std::sync::atomic::Ordering::SeqCst) == 0)?;
                 serve_pending(it, &env);
+                // every server was closed: nothing more will come (a new server starts a new pump)
+                if LIVE_SERVERS.load(std::sync::atomic::Ordering::SeqCst) == 0 && !requests_waiting() {
+                    PUMP.with(|p| p.set(false));
+                    drop(serving);
+                    return Ok(());
+                }
             }
         }));
         if let Err(e) = started {
@@ -1585,6 +1801,7 @@ pub struct RequestValue {
     pub remote: String,
     /// see [`PlainRequest::static_guard`]
     pub static_guard: bool,
+    pub http2: bool,
 }
 
 impl RequestValue {
@@ -1611,6 +1828,7 @@ impl FoguObject for RequestValue {
             "method" => Some(Value::Str(self.method.clone().into())),
             "path" => Some(Value::Str(self.path.clone().into())),
             "query" => Some(self.query.clone().map_or(Value::Nil, Value::str)),
+            "version" => Some(Value::str(if self.http2 { "HTTP/2" } else { "HTTP/1.1" })),
             "body" => Some(Value::Str(String::from_utf8_lossy(&self.whole().unwrap_or_default()).into_owned().into())),
             "size" => Some(Value::Int(self.size() as i64)),
             "spooled" => Some(Value::Bool(self.spool.is_some())),
@@ -1986,9 +2204,17 @@ fn form_value(content_type: &str, body: &[u8]) -> Result<Value, String> {
             add(p.name, v);
         }
     } else {
-        for pair in String::from_utf8_lossy(body).split('&').filter(|s| !s.is_empty()) {
+        // only a form says it is one: a JSON or text body is not read as fields
+        let kind = ct.split(';').next().unwrap_or("").trim();
+        if kind != "application/x-www-form-urlencoded" {
+            return Err(io_err!("form: the body is '{}', not application/x-www-form-urlencoded or multipart/form-data", if kind.is_empty() { "of no declared type" } else { kind }));
+        }
+        let text = std::str::from_utf8(body).map_err(|_| io_err!("form: the body is not UTF-8"))?;
+        for pair in text.split('&').filter(|s| !s.is_empty()) {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            add(crate::native::web::url_decode(k), Value::Str(crate::native::web::url_decode(v).into()));
+            let k = crate::native::util::url_decode_strict(k).map_err(|e| io_err!("form: {}", e))?;
+            let v = crate::native::util::url_decode_strict(v).map_err(|e| io_err!("form: {}", e))?;
+            add(k, Value::Str(v.into()));
         }
     }
     Ok(Value::Map(Rc::new(RefCell::new(out))))
@@ -2174,6 +2400,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("assets")).unwrap();
         std::fs::write(dir.join("index.html"), "<h1>x</h1>").unwrap();
         std::fs::write(dir.join("assets/app.js"), "x").unwrap();
+        // as web.static does: the temporary folder is a symlink on macOS
+        let dir = dir.canonicalize().unwrap();
         let m = StaticMount { prefix: "/".into(), dir: dir.clone(), spa: true, index: "index.html".into(), max_age: 0, dotfiles: false };
         assert!(resolve_static(&m, "/").unwrap().ends_with("index.html"));
         assert!(resolve_static(&m, "/assets/app.js").is_some());

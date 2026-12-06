@@ -97,12 +97,12 @@ const cpu = fn() {
 
 // languages are interleaved (each repetition runs every language once), so a
 // change in the machine's load affects all of them alike
-const results = []
+let results = []
 for b in benches {
-    const row = { bench: b, times: {} }
-    const times = {}
-    const outs = {}
-    const broken = {}
+    let row = { bench: b, times: {} }
+    let times = {}
+    let outs = {}
+    let broken = {}
     for l in langs { times[l.name] = [] }
     for i in 0..runs {
         for l in langs {

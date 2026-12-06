@@ -6,7 +6,7 @@ import time from "fogu:time"
 
 // --- Mutex: 6 tasks queue on a held lock; they get it in arrival order
 const mu = sync.Mutex()
-const order = []
+let order = []
 const done = chan(6)
 mu.lock()
 for i in 0..6 {
@@ -25,7 +25,7 @@ print("mutex", order)
 
 // --- Semaphore with one permit: same guarantee, and no task starves
 const sem = sync.Semaphore(1)
-const seen = []
+let seen = []
 const fin = chan(5)
 sem.acquire()
 for i in 0..5 {
@@ -42,9 +42,9 @@ for i in 0..5 { <-fin }
 print("semaphore", seen, sem.available)
 
 // --- cyclic values print, compare and fail to convert in a fixed way
-const a = [1, 2]
+let a = [1, 2]
 a.push(a)
-const m = { name: "m" }
+let m = { name: "m" }
 m.self = m
 print(a, m)
 print(a == a, len(a))

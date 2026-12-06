@@ -43,6 +43,10 @@ use crate::native::util::{list, max_args, nfn_var, str_arg, Num, TypedNative};
 
 #[path = "ffi_calls.rs"]
 mod calls;
+#[path = "ffi_ptr.rs"]
+mod ptr;
+
+use ptr::{Pointee, Pointer};
 
 pub fn build() -> ModuleValue {
     let mut e: HashMap<String, Value> = HashMap::new();
@@ -62,23 +66,30 @@ pub fn build() -> ModuleValue {
         Ok(new_buffer(c.into_bytes_with_nul()))
     }));
     e.insert("callback".into(), nfn_var("callback", 2, new_callback));
+    // pointers, addresses and struct layouts (ffi_ptr.rs)
+    e.insert("ptr".into(), nfn_var("ptr", 1, ptr::ptr));
+    e.insert("addr".into(), nfn_var("addr", 1, ptr::addr));
+    e.insert("new".into(), nfn_var("new", 1, ptr::new));
+    e.insert("free".into(), nfn_var("free", 1, ptr::free));
+    e.insert("struct".into(), nfn_var("struct", 1, ptr::new_struct));
     e.insert("string".into(), nfn_var("string", 1, read_string));
     e.insert("bytes".into(), nfn_var("bytes", 2, read_bytes));
     e.insert("read".into(), nfn_var("read", 2, |a| {
         max_args(a, 3, "ffi.read")?;
-        let p = address(a.first(), "ffi.read")?;
         let t = ty(&str_arg(a, 1, "ffi.read")?)?;
         let off = offset(a.get(2), "ffi.read")?;
-        // SAFETY: the program gave the address; fogu:ffi is unsafe by nature.
-        unsafe { read_at((p + off) as *const u8, t, "ffi.read") }
+        let p = ptr::checked(a.first(), off, size_of(t), "ffi.read")?;
+        // SAFETY: checked against a Buffer or memory of ffi.new; any other address is the
+        // program's word: fogu:ffi is unsafe by nature.
+        unsafe { read_at(p as *const u8, t, "ffi.read") }
     }));
     e.insert("write".into(), nfn_var("write", 3, |a| {
         max_args(a, 4, "ffi.write")?;
-        let p = address(a.first(), "ffi.write")?;
         let t = ty(&str_arg(a, 1, "ffi.write")?)?;
         let off = offset(a.get(3), "ffi.write")?;
+        let p = ptr::checked(a.first(), off, size_of(t), "ffi.write")?;
         // SAFETY: as for ffi.read.
-        unsafe { write_at((p + off) as *mut u8, t, &a[2], "ffi.write")? };
+        unsafe { write_at(p as *mut u8, t, &a[2], "ffi.write")? };
         Ok(Value::Nil)
     }));
     e.insert("sizeof".into(), nfn_var("sizeof", 1, |a| {
@@ -123,7 +134,20 @@ enum Ty {
     Void,
 }
 
+/// A type name with what a `*T` points to: `"*i32"` is a `ptr` whose values
+/// are [`Pointer`]s to `i32`; a plain `"ptr"` stays an address (an int).
+fn full_ty(name: &str) -> Result<(Ty, Option<Pointee>), String> {
+    if name.starts_with('*') {
+        return Ok((Ty::Ptr, Some(Pointee::parse(name)?)));
+    }
+    Ok((ty(name)?, None))
+}
+
 fn ty(name: &str) -> Result<Ty, String> {
+    if name.starts_with('*') {
+        Pointee::parse(name)?;
+        return Ok(Ty::Ptr);
+    }
     Ok(match name {
         // the C names, the Rust names and the language's sized types (int8 … float64)
         "i8" | "char" | "int8" => Ty::I8,
@@ -324,9 +348,9 @@ impl FoguObject for LibValue {
                 if params.contains(&Ty::Void) {
                     return Err("func: 'void' is only valid as the return type".into());
                 }
-                let ret = match args.get(2) {
-                    None | Some(Value::Nil) => Ty::Void,
-                    Some(v) => ty(&v.to_display_string())?,
+                let (ret, ret_ptr) = match args.get(2) {
+                    None | Some(Value::Nil) => (Ty::Void, None),
+                    Some(v) => full_ty(&v.to_display_string())?,
                 };
                 if ret == Ty::Buffer {
                     return Err("func: 'buffer' is only valid as an argument (return a 'ptr')".into());
@@ -345,8 +369,9 @@ impl FoguObject for LibValue {
                     return Err("func: up to 32 arguments".into());
                 }
                 let addr = self.symbol(&symbol, "func")?;
-                let typed = if stub.is_some() { direct_entry(addr, &params, ret) } else { None };
-                let f = FnInfo { lib: Rc::clone(&self.lib), addr, params, ret, name: symbol, stub };
+                // a `*T` result is a Pointer, not a number: no direct entry
+                let typed = if stub.is_some() && ret_ptr.is_none() { direct_entry(addr, &params, ret) } else { None };
+                let f = FnInfo { lib: Rc::clone(&self.lib), addr, params, ret, ret_ptr, name: symbol, stub };
                 Ok(native_fn(f, typed))
             }
             "has" => {
@@ -382,6 +407,8 @@ struct FnInfo {
     addr: usize,
     params: Vec<Ty>,
     ret: Ty,
+    /// what a `*T` result points to (the result is then a [`Pointer`], `nil` for NULL)
+    ret_ptr: Option<Pointee>,
     name: String,
     /// the generated caller, or `None` for the precompiled signatures
     stub: Option<ffi_stub::Caller>,
@@ -512,6 +539,8 @@ fn to_word(t: Ty, v: &Value, keep: &mut KeepAlive, what: &dyn Fn() -> String) ->
                 let p = buf.data.borrow_mut().as_mut_ptr() as u64;
                 keep.buffers.push(Rc::clone(&buf.data));
                 p
+            } else if let Some(p) = b.as_any().downcast_ref::<Pointer>() {
+                p.word(&what(), &mut keep.buffers)?
             } else if let Some(cb) = b.as_any().downcast_ref::<Callback>() {
                 if t == Ty::Buffer {
                     return Err(bad());
@@ -598,6 +627,9 @@ pub fn call_ffi(id: usize, args: &[Value], it: &Interpreter, env: &Rc<RefCell<En
     if let Some(err) = PENDING.with(|p| p.borrow_mut().take()) {
         return Err(err);
     }
+    if let Some(to) = f.ret_ptr {
+        return Ok(Pointer::from_c(out, to));
+    }
     // SAFETY: a `str` result is a C string by the declared signature.
     Ok(unsafe { from_word(f.ret, out) })
 }
@@ -609,6 +641,8 @@ pub fn call_ffi(id: usize, args: &[Value], it: &Interpreter, env: &Rc<RefCell<En
 struct CbInfo {
     func: Value,
     params: Vec<Ty>,
+    /// per parameter, what a `*T` points to (the Fogu function then gets a [`Pointer`])
+    pointees: Vec<Option<Pointee>>,
     ret: Ty,
 }
 
@@ -649,6 +683,10 @@ fn new_callback(a: &[Value]) -> Result<Value, String> {
         other => return Err(format!("ffi.callback(fn, types, ret) expects a function, got '{}'", other.type_name())),
     };
     let params = param_types(a.get(1), "ffi.callback")?;
+    let pointees: Vec<Option<Pointee>> = match a.get(1) {
+        Some(Value::List(l)) => l.borrow().iter().map(|v| full_ty(&v.to_display_string()).map(|t| t.1)).collect::<Result<_, _>>()?,
+        _ => Vec::new(),
+    };
     if params.iter().any(|t| matches!(t, Ty::Void | Ty::Buffer)) {
         return Err("ffi.callback: 'void' and 'buffer' are not valid parameter types (use 'ptr')".into());
     }
@@ -660,7 +698,7 @@ fn new_callback(a: &[Value]) -> Result<Value, String> {
         return Err("ffi.callback: a callback cannot return 'str' or 'buffer' (return a 'ptr')".into());
     }
     let kinds: Vec<Kind> = params.iter().map(|t| t.kind()).collect();
-    let info = Rc::new(CbInfo { func, params: params.clone(), ret });
+    let info = Rc::new(CbInfo { func, params: params.clone(), pointees, ret });
     let id = CALLBACKS.with(|c| {
         let mut c = c.borrow_mut();
         c.push(Some(info));
@@ -714,7 +752,11 @@ fn run_callback(id: usize, args: *const u64) -> Result<u64, String> {
     let mut vals = Vec::with_capacity(info.params.len());
     for (i, t) in info.params.iter().enumerate() {
         // SAFETY: the stub stored one word per declared parameter; `str` is a C string by the signature.
-        vals.push(unsafe { from_word(*t, *args.add(i)) });
+        let word = unsafe { *args.add(i) };
+        vals.push(match info.pointees.get(i).copied().flatten() {
+            Some(to) => Pointer::from_c(word, to),
+            None => unsafe { from_word(*t, word) },
+        });
     }
     // SAFETY: the interpreter outlives the ffi call that registered `ctx`.
     let it = unsafe { &*it };
@@ -772,23 +814,6 @@ impl FoguObject for Callback {
 // Raw memory
 // ---------------------------------------------------------------------
 
-fn address(v: Option<&Value>, what: &str) -> Result<usize, String> {
-    match v {
-        Some(Value::Int(p)) if *p != 0 => Ok(*p as usize),
-        Some(Value::Int(_)) | Some(Value::Nil) => Err(format!("{}: NULL pointer", what)),
-        Some(Value::Object(o)) => {
-            let inner = o.inner();
-            let b = inner.borrow();
-            if let Some(buf) = b.as_any().downcast_ref::<Buffer>() {
-                Ok(buf.data.borrow_mut().as_mut_ptr() as usize)
-            } else {
-                Err(format!("{}: expected an address (int) or a Buffer", what))
-            }
-        }
-        _ => Err(format!("{}: expected an address (int) or a Buffer", what)),
-    }
-}
-
 fn offset(v: Option<&Value>, what: &str) -> Result<usize, String> {
     match v {
         None | Some(Value::Nil) => Ok(0),
@@ -831,10 +856,7 @@ unsafe fn write_at(p: *mut u8, t: Ty, v: &Value, what: &str) -> Result<(), Strin
         Value::Int(n) => *n,
         Value::Bool(b) => i64::from(*b),
         Value::Float(_) if matches!(t, Ty::F32 | Ty::F64) => 0,
-        Value::Object(_) if t == Ty::Ptr => address(Some(v), what).or_else(|_| {
-            let mut keep = KeepAlive::default();
-            to_word(Ty::Ptr, v, &mut keep, &|| what.to_string()).map(|w| w as usize)
-        })? as i64,
+        Value::Object(_) | Value::Nil if t == Ty::Ptr => ptr::address_of(v, what)? as i64,
         other => return Err(format!("{}: cannot write a '{}' as {:?}", what, other.type_name(), t)),
     };
     let x = match v {
@@ -863,13 +885,23 @@ fn read_string(a: &[Value]) -> Result<Value, String> {
     if matches!(a.first(), Some(Value::Int(0)) | Some(Value::Nil)) {
         return Ok(Value::Nil);
     }
-    let p = address(a.first(), "ffi.string")?;
+    // a pointer knows its memory: it reads the text itself, inside its bounds
+    if let Some(Value::Object(o)) = a.first() {
+        if o.with_name(|n| n == "Pointer") {
+            return o.call("string", &a[1..]);
+        }
+    }
+    let len = match a.get(1) {
+        None | Some(Value::Nil) => None,
+        Some(Value::Int(n)) if *n >= 0 => Some(*n as usize),
+        _ => return Err("ffi.string(ptr, len?): len must be an int >= 0".into()),
+    };
+    let p = ptr::checked(a.first(), 0, len.unwrap_or(0), "ffi.string")?;
     // SAFETY: the program gave the address; fogu:ffi is unsafe by nature.
     let s = unsafe {
-        match a.get(1) {
-            None | Some(Value::Nil) => CStr::from_ptr(p as *const std::ffi::c_char).to_string_lossy().into_owned(),
-            Some(Value::Int(n)) if *n >= 0 => String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, *n as usize)).into_owned(),
-            _ => return Err("ffi.string(ptr, len?): len must be an int >= 0".into()),
+        match len {
+            None => CStr::from_ptr(p as *const std::ffi::c_char).to_string_lossy().into_owned(),
+            Some(n) => String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, n)).into_owned(),
         }
     };
     Ok(Value::Str(s.into()))
@@ -878,11 +910,11 @@ fn read_string(a: &[Value]) -> Result<Value, String> {
 /// ffi.bytes(ptr, len): a copy of `len` bytes at `ptr`, as a buffer.
 fn read_bytes(a: &[Value]) -> Result<Value, String> {
     max_args(a, 2, "ffi.bytes")?;
-    let p = address(a.first(), "ffi.bytes")?;
     let n = match a.get(1) {
         Some(Value::Int(n)) if (0..=1 << 30).contains(n) => *n as usize,
         _ => return Err("ffi.bytes(ptr, len): len must be an int between 0 and 1 GB".into()),
     };
+    let p = ptr::checked(a.first(), 0, n, "ffi.bytes")?;
     // SAFETY: as for ffi.string.
     Ok(Value::buffer(unsafe { std::slice::from_raw_parts(p as *const u8, n) }.to_vec()))
 }

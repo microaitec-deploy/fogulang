@@ -3,7 +3,7 @@ import { create_client } from "fogu:orm"
 const url = "sqlite://orm.tmp.db"
 
 fn schema(withBio) {
-    const fields = {
+    let fields = {
         id:    { type: "String", primary: true, defaultValue: "uuid" },
         name:  { type: "String", required: true },
         score: { type: "Float",  defaultValue: 0 },

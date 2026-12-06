@@ -4,7 +4,7 @@
 import json from "fogu:json"
 
 const long = "a_key_longer_than_fifteen_bytes"
-const m = { b: 2, a: 1, fifteen_bytes_k: 15, sixteen_bytes_ke: 16 }
+let m = { b: 2, a: 1, fifteen_bytes_k: 15, sixteen_bytes_ke: 16 }
 m[long] = "long"
 m["ação"] = "utf8"
 m[""] = "empty"
@@ -36,7 +36,7 @@ print(merged)
 
 // the same literal evaluated many times gives independent maps
 fn make(i) { return { index: i, a_rather_long_field_name: i * 2 } }
-const made = []
+let made = []
 for i in 0..3 { made.push(make(i)) }
 made[0].index = 99
 made[1].a_rather_long_field_name = -1
@@ -45,7 +45,7 @@ print(made)
 // keys that come from data
 const parsed = json.parse("{\"short\":1,\"a key with spaces and more than 15 bytes\":2}")
 print(parsed.short, parsed["a key with spaces and more than 15 bytes"], parsed.keys())
-const counts = {}
+let counts = {}
 for w in "the quick brown fox jumps over the lazy dog the end".split(" ") {
     counts[w] = (counts[w] ?? 0) + 1
 }

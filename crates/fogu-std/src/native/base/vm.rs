@@ -132,6 +132,8 @@ fn opts(v: Option<&Value>, what: &str) -> Result<Opts, String> {
 fn sandbox_arg(v: Option<&Value>, what: &str) -> Result<Option<Rc<RefCell<HashMap<Str, Value>>>>, String> {
     match v {
         None | Some(Value::Nil) => Ok(None),
+        // the context writes its variables back to the sandbox after each run
+        Some(Value::Map(m)) if m.try_borrow_mut().is_err() => Err(format!("{}: the sandbox is held by a const, and a context writes its variables to it: declare it with 'let'", what)),
         Some(Value::Map(m)) => Ok(Some(Rc::clone(m))),
         Some(other) => Err(format!("{}: the sandbox must be a map, got '{}'", what, other.type_name())),
     }
@@ -169,7 +171,7 @@ impl Drop for ContextValue {
         // a sandbox nobody else holds (`runInNewContext(code)`) has copies of the
         // context's functions: it goes first, so only the cycle is left
         if Rc::strong_count(&self.sandbox) == 1 {
-            let values = std::mem::take(&mut *self.sandbox.borrow_mut());
+            let values = self.sandbox.try_borrow_mut().map(|mut s| std::mem::take(&mut *s));
             drop(values);
         }
         Environment::release_context(&self.env, 1);
@@ -234,7 +236,8 @@ impl ContextValue {
     /// Variables → sandbox keys.
     fn push(&self) {
         let env = self.env.borrow();
-        let mut sb = self.sandbox.borrow_mut();
+        // (`const s = ctx.sandbox` froze it after the context was made: it stays as it was)
+        let Ok(mut sb) = self.sandbox.try_borrow_mut() else { return };
         for name in env.names() {
             if let Some((v, _)) = env.get_own(&name) {
                 sb.insert(name.into(), v);

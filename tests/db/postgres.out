@@ -1,0 +1,21 @@
+pool 10
+inserted 1
+a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11 str
+2025-12-06 2025-12-06T10:30:00.25Z 2025-12-06T10:30:00 08:15:30.5
+Ana admin 30 map
+[1, 2, 3] list
+[a, b c, say "hi"] 3
+[1, 2, 3] 3
+12.500 str
+10.0.0.1 10.0.0.0/24 happy P1DT2H3M4S
+7 42 9007199254740993 1.5 true hi nil
+1
+true
+[[1, 2], [3, 4]] [x, nil] [] nil plain 2
+{d: infinity, i: P-1M, v6: ::1, x: NaN, y: -0.05}
+{d: 4, next: 2026-01-01, t: [q]}
+1
+concurrent 10 true
+in tx true 2
+after rollback false 1
+session 10

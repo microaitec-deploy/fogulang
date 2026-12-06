@@ -158,7 +158,7 @@ card.save("card.png")?
 print(card.width, card.height, card.getPixel(30, 30))
 const thumb = card.resize(160).grayscale()
 print(thumb.width, thumb.height, image.info("card.png")?)
-const frames = []
+let frames = []
 for i in 0..4 {
     const f = image.new(32, 32, "white")
     f.circle(16, 16, 4 + i * 3, { fill: "#f97316" })

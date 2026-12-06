@@ -35,21 +35,21 @@ struct Heap {
     fn size() { return this.items.len() }
     fn top() { return this.items[0] }
     fn push(o) {
-        const xs = this.items
+        let xs = this.items
         xs.push(o)
         let i = xs.len() - 1
         while i > 0 {
             const parent = (i - 1) / 2
             if !this.less(xs[i], xs[parent]) { break }
-            const t = xs[i]
+            let t = xs[i]
             xs[i] = xs[parent]
             xs[parent] = t
             i = parent
         }
     }
     fn pop() {
-        const xs = this.items
-        const last = xs.pop()
+        let xs = this.items
+        let last = xs.pop()
         const n = xs.len()
         if n == 0 { return }
         xs[0] = last
@@ -61,7 +61,7 @@ struct Heap {
             if l < n && this.less(xs[l], xs[best]) { best = l }
             if r < n && this.less(xs[r], xs[best]) { best = r }
             if best == i { break }
-            const t = xs[i]
+            let t = xs[i]
             xs[i] = xs[best]
             xs[best] = t
             i = best
@@ -69,8 +69,8 @@ struct Heap {
     }
 }
 
-const bids = new Heap(-1)
-const asks = new Heap(1)
+let bids = new Heap(-1)
+let asks = new Heap(1)
 let trades = 0
 let volume = 0
 
@@ -80,7 +80,7 @@ fn submit(id) {
     let qty = 1 + rnd(50)
     if buy {
         while qty > 0 && asks.size() > 0 && asks.top().price <= price {
-            const best = asks.top()
+            let best = asks.top()
             let q = qty
             if best.qty < q { q = best.qty }
             trades += 1
@@ -92,7 +92,7 @@ fn submit(id) {
         if qty > 0 { bids.push(new Order(id, price, qty)) }
     } else {
         while qty > 0 && bids.size() > 0 && bids.top().price >= price {
-            const best = bids.top()
+            let best = bids.top()
             let q = qty
             if best.qty < q { q = best.qty }
             trades += 1

@@ -50,7 +50,7 @@ srv.service("demo.Chat", {
     Secret: fn(req, call) { return { text: "the secret is " + req.text } },
 })
 // interceptors run before every handler
-const seen = []
+let seen = []
 srv.use(fn(call) {
     seen.push(call.method)
     if call.method == "demo.Chat/Secret" && call.metadata["token"] != "s3cret" {
