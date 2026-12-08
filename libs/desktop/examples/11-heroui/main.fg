@@ -81,7 +81,7 @@ app.command("tasks.add", fn(p) {
 })
 
 app.command("tasks.toggle", fn(id) {
-    const t = find(id)?
+    let t = find(id)?
     t.done = !t.done
     changed()?
     return t

@@ -54,8 +54,54 @@ pub const FROZEN: &str = "cannot change a value held by a const";
 
 #[cold]
 #[inline(never)]
-fn frozen() -> String {
-    FROZEN.to_string()
+fn frozen(addr: usize) -> String {
+    match trace_site(addr) {
+        Some(site) => format!("{} (frozen by the const at {})", FROZEN, site),
+        None => FROZEN.to_string(),
+    }
+}
+
+// `FOGU_CONST_TRACE=1`: each frozen container remembers the `const` that froze
+// it, and the error of a write to it names that line. Off (the default) it
+// costs one test of a flag per `const` that takes a container.
+thread_local! {
+    static TRACE: std::cell::RefCell<Option<(String, ahash::AHashMap<usize, std::rc::Rc<str>>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Is `FOGU_CONST_TRACE` set? (Read once.)
+#[inline]
+pub fn tracing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FOGU_CONST_TRACE").is_ok_and(|v| !v.is_empty() && v != "0"))
+}
+
+/// The `const` about to freeze a value (`file:line`), when tracing.
+#[cold]
+pub fn note_const_site(file: &str, line: u32) {
+    TRACE.with(|t| {
+        let mut t = t.borrow_mut();
+        let site = format!("{}:{}", file, line);
+        match t.as_mut() {
+            Some((s, _)) => *s = site,
+            None => *t = Some((site, Default::default())),
+        }
+    });
+}
+
+#[cold]
+fn trace_hold(addr: usize) {
+    TRACE.with(|t| {
+        if let Some((site, map)) = t.borrow_mut().as_mut() {
+            map.entry(addr).or_insert_with(|| std::rc::Rc::from(site.as_str()));
+        }
+    });
+}
+
+fn trace_site(addr: usize) -> Option<String> {
+    if !tracing() {
+        return None;
+    }
+    TRACE.with(|t| t.borrow().as_ref().and_then(|(_, m)| m.get(&addr).map(|s| s.to_string())))
 }
 
 /// A list, map, sized list or struct instance, to write to: the borrow a
@@ -64,7 +110,7 @@ fn frozen() -> String {
 /// have panicked on).
 #[inline]
 pub fn wr<T>(cell: &RefCell<T>) -> Result<std::cell::RefMut<'_, T>, String> {
-    cell.try_borrow_mut().map_err(|_| frozen())
+    cell.try_borrow_mut().map_err(|_| frozen(cell as *const RefCell<T> as *const u8 as usize))
 }
 
 /// Is this container frozen (or being read)? What compiled code asks before
@@ -81,6 +127,9 @@ fn hold<T>(cell: &RefCell<T>) -> bool {
         return false;
     }
     std::mem::forget(cell.borrow());
+    if tracing() {
+        trace_hold(cell as *const RefCell<T> as *const u8 as usize);
+    }
     true
 }
 

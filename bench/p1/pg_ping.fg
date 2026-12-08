@@ -1,0 +1,31 @@
+// What a statement costs on a connection in steady use, and on one left idle past the
+// pool's one-second threshold (0.8.10 checks such a connection before reusing it).
+//   fogu bench/p1/pg_ping.fg        (needs a server: sh tests/db/run.sh starts one)
+import sql from "fogu:sql"
+import time from "fogu:time"
+
+let url = Fogu.env["FOGU_PG_URL"] ?? "postgres://fogu:fogu@127.0.0.1:55432/fogu"
+let db = sql.open(url, { pool: 1 })?
+fn pct(xs, p) {
+    let s = xs.sort((a, b) => a < b)
+    let rank = int(p * float(s.len()))
+    if rank >= s.len() { rank = s.len() - 1 }
+    return s[rank]
+}
+fn one() {
+    let t = time.monotonic()
+    db.one("SELECT 1 AS v")?
+    return (time.monotonic() - t) * 1e6
+}
+for i in 0..200 { one() }
+let hot = []
+for i in 0..3000 { hot.push(one()) }
+let idle = []
+for i in 0..12 {
+    time.delay(1500ms)
+    idle.push(one())
+}
+let f = (x) => str(int(x))
+print(`hot statement:      p50 ${f(pct(hot, 0.5))} µs, p99 ${f(pct(hot, 0.99))} µs`)
+print(`after 1.5 s idle:   p50 ${f(pct(idle, 0.5))} µs, min ${f(pct(idle, 0.0))} µs, max ${f(pct(idle, 1.0))} µs`)
+db.close()

@@ -350,6 +350,11 @@ struct Scope {
     /// Names of this scope declared with `const` (a subset of `immutable`):
     /// what they hold is not to be changed through them either.
     consts: HashSet<String>,
+    /// Names of this scope that hold a part of a `const` (`const t = xs[0]`,
+    /// `for x in xs`, `let m = cfg.clone()`): the const, and how many levels of
+    /// the value are the name's own (0: none; 1: a `clone()`, whose first level
+    /// is new). W0007 follows writes through them (`docs/architecture/copies.md`).
+    parts: HashMap<String, (String, u8)>,
     /// The annotation of the variables declared here with one (`let x: int`).
     annotated: HashMap<String, TypeExpr>,
     /// The structs declared directly in this scope (L11: `S()`, `new N(1)`, methods).
@@ -526,15 +531,31 @@ fn consts(stmts: &[Stmt]) -> HashSet<String> {
     out
 }
 
-/// The name an assignment target starts at: `cfg` of `cfg.a[0].b`.
-fn root_name(target: &Expr) -> Option<&str> {
-    match target {
-        Expr::Ident(n) => Some(n.as_str()),
-        Expr::Access { target, .. } | Expr::OptAccess { target, .. } | Expr::Index { target, .. } => root_name(target),
-        Expr::OptChain(inner) => root_name(inner),
+/// `cfg.a[0].b`: its root name and how many fields or elements it goes down (3).
+fn path_of(e: &Expr) -> Option<(&str, usize)> {
+    match e {
+        Expr::Ident(n) => Some((n.as_str(), 0)),
+        Expr::Access { target, .. } | Expr::OptAccess { target, .. } | Expr::Index { target, .. } => {
+            path_of(target).map(|(n, d)| (n, d + 1))
+        }
+        Expr::OptChain(inner) => path_of(inner),
         _ => None,
     }
 }
+
+/// A path as the program wrote it, for messages: `mine.tags`, `xs[…].name`.
+fn path_text(e: &Expr) -> String {
+    match e {
+        Expr::Ident(n) => n.to_string(),
+        Expr::Access { target, field } | Expr::OptAccess { target, field } => format!("{}.{}", path_text(target), field),
+        Expr::Index { target, .. } => format!("{}[…]", path_text(target)),
+        Expr::OptChain(inner) => path_text(inner),
+        _ => "…".into(),
+    }
+}
+
+/// Methods that change a list, and no native object has.
+const LIST_CHANGES: &[&str] = &["push", "pop", "shift", "unshift", "insert"];
 
 /// The names a list of statements declares that cannot be assigned.
 fn immutables(stmts: &[Stmt]) -> HashSet<String> {
@@ -757,7 +778,7 @@ fn walk_expr(e: &Expr, out: &mut HashSet<String>) {
 }
 
 /// Edit distance (to suggest similar names).
-fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
@@ -806,6 +827,7 @@ impl Resolver<'_> {
         self.scopes.push(Scope {
             immutable,
             consts: consts(stmts),
+            parts: HashMap::new(),
             declared,
             all,
             fn_boundary,
@@ -913,20 +935,85 @@ impl Resolver<'_> {
         None
     }
 
-    /// Warns that what the `const` `name` holds is changed through it (by an
-    /// assignment to a field or an element, or by `method`). An error from 0.9.0.
-    fn const_changed(&mut self, name: &str, method: Option<&str>) {
-        if name.starts_with('_') || !self.binding(name).is_some_and(|s| s.consts.contains(name)) {
+    /// Is `name` a const here?
+    fn is_const(&self, name: &str) -> bool {
+        self.binding(name).is_some_and(|s| s.consts.contains(name))
+    }
+
+    /// The const `name` holds a part of, and how many levels are its own.
+    fn part_of(&self, name: &str) -> Option<(String, u8)> {
+        if self.is_const(name) {
+            return Some((name.to_string(), 0));
+        }
+        self.binding(name).and_then(|s| s.parts.get(name).cloned())
+    }
+
+    /// What a new name bound to `init` holds of a const (`parts`).
+    fn part_from(&self, init: &Expr) -> Option<(String, u8)> {
+        if let Expr::Call { callee, args } = init {
+            if let (Expr::Access { target, field }, true) = (&**callee, args.is_empty()) {
+                if field == "clone" {
+                    if let Some((root, steps)) = path_of(target) {
+                        let (owner, own) = self.part_of(root)?;
+                        return (steps >= own as usize).then_some((owner, 1));
+                    }
+                }
+            }
+            return None;
+        }
+        let (root, steps) = path_of(init)?;
+        let (owner, own) = self.part_of(root)?;
+        // `let t = cfg` of a const: the same frozen value; `let m = copy.tags` of a clone
+        (steps >= own as usize).then_some((owner, 0))
+    }
+
+    /// Records (or forgets) what `name`, declared or assigned just now, holds of a const.
+    fn note_part(&mut self, name: &str, init: &Expr) {
+        if self.is_const(name) {
             return;
         }
-        let how = match method {
-            Some(m) => format!("'{}.{}()' changes it", name, m),
-            None => "this assignment changes it".to_string(),
+        let part = self.part_from(init);
+        let mut crossed_fn = false;
+        for s in self.scopes.iter_mut().rev() {
+            if s.declared.contains(name) || (crossed_fn && s.all.contains(name)) {
+                match part {
+                    Some(p) => { s.parts.insert(name.to_string(), p); }
+                    None => { s.parts.remove(name); }
+                }
+                return;
+            }
+            if s.fn_boundary {
+                crossed_fn = true;
+            }
+        }
+    }
+
+    /// Warns that a const's value is changed through `path` (`cfg.tags`, `t`,
+    /// `mine.db`): `depth` is how far below its root name the changed container
+    /// is (0: the root's own value), `how` what changes it. An error when it runs.
+    fn const_changed(&mut self, path: &Expr, depth: usize, how: String) {
+        let Some((root, _)) = path_of(path) else { return };
+        if root.starts_with('_') {
+            return;
+        }
+        let Some((owner, own)) = self.part_of(root) else { return };
+        if depth < own as usize {
+            return;
+        }
+        let msg = if owner == root {
+            format!("const '{}' is changed: {} (an error when it runs; declare it with 'let')", root, how)
+        } else if own == 1 {
+            format!(
+                "const '{}' is changed: {} through '{}', a clone() of it: clone() copies one level, below it the values are still the const's (an error when it runs; use deepClone() for a copy that is all yours)",
+                owner, how, root
+            )
+        } else {
+            format!(
+                "const '{}' is changed: {} through '{}', which holds a part of it (an error when it runs; change a copy, {}.deepClone(), or declare '{}' with 'let')",
+                owner, how, root, root, owner
+            )
         };
-        self.warnings.push(format!(
-            "line {}: const '{}' is changed: {} (an error when it runs; declare it with 'let')",
-            self.line, name, how
-        ));
+        self.warnings.push(format!("line {}: {}", self.line, msg));
     }
 
     fn type_of(&self, name: &str) -> Ty {
@@ -1198,6 +1285,7 @@ impl Resolver<'_> {
             None => init_ty,
         };
         self.set_type(name, var_ty);
+        self.note_part(name, init);
         Ok(())
     }
 
@@ -1273,6 +1361,16 @@ impl Resolver<'_> {
                 let mut vars: HashSet<String> = HashSet::from([var.clone()]);
                 vars.extend(var2.iter().cloned());
                 self.push(&[], vars, false);
+                // `for x in xs` of a const: each element is a part of it
+                if let Some((root, steps)) = path_of(iter) {
+                    if let Some((owner, _)) = self.part_of(root).filter(|(_, own)| steps + 1 >= *own as usize) {
+                        if let Some(s) = self.scopes.last_mut() {
+                            for v in std::iter::once(var).chain(var2.iter()) {
+                                s.parts.insert(v.clone(), (owner.clone(), 0));
+                            }
+                        }
+                    }
+                }
                 self.loops += 1;
                 self.branch(body);
                 self.loops -= 1;
@@ -1563,8 +1661,13 @@ impl Resolver<'_> {
                 self.expr(target)?;
                 // `cfg.replicas = 5`, `xs[0] = 1` of a `const`: what it holds is changed
                 if !matches!(&**target, Expr::Ident(_)) {
-                    if let Some(name) = root_name(target) {
-                        self.const_changed(name, None);
+                    if let Some((_, steps)) = path_of(target) {
+                        self.const_changed(target, steps - 1, "this assignment changes it".to_string());
+                    }
+                } else if let Expr::Ident(name) = &**target {
+                    // `t = []`: no longer a part of a const (`t = xs[1]`: another one)
+                    if op.is_none() {
+                        self.note_part(name, value);
                     }
                 }
                 if let Expr::Ident(name) = &**target {
@@ -1656,14 +1759,16 @@ impl Resolver<'_> {
         }
         if let Expr::Access { target, field } = callee {
             // `xs.push(1)`, `m.set(k, v)` of a `const` known to be a list or a map
-            if let Expr::Ident(name) = &**target {
-                let changes = match self.type_of(name) {
-                    Ty::List => matches!(field.as_str(), "push" | "pop" | "shift" | "unshift" | "insert" | "remove" | "clear"),
-                    Ty::Map => matches!(field.as_str(), "set" | "remove" | "clear"),
-                    _ => false,
+            if let Some((root, steps)) = path_of(target) {
+                let how = format!("'{}.{}()' changes it", path_text(target), field);
+                let changes = match (steps, self.type_of(root)) {
+                    (0, Ty::List) => matches!(field.as_str(), "push" | "pop" | "shift" | "unshift" | "insert" | "remove" | "clear"),
+                    (0, Ty::Map) => matches!(field.as_str(), "set" | "remove" | "clear"),
+                    // a part of a const map or list (`cfg.tags.push`), or a name holding one
+                    (_, t) => LIST_CHANGES.contains(&field.as_str()) && (steps > 0 || !self.is_const(root)) && (matches!(t, Ty::List | Ty::Map) || !self.is_const(root)),
                 };
                 if changes {
-                    self.const_changed(name, Some(field));
+                    self.const_changed(target, steps, how);
                 }
             }
             match &**target {
@@ -1863,6 +1968,19 @@ mod tests {
         let ok = "let m = {a: 1}\nm.a = 2\nconst ys = [2, 1]\nprint(ys.sort(), ys[0], ys.len())\nconst _z = {}\n_z.a = 1\nstruct P { x: int\n fn set(v) { this.x = v } }\nprint(m)\n";
         let r = run(ok);
         assert!(r.errors.is_empty() && r.warnings.is_empty(), "{:?} {:?}", r.errors, r.warnings);
+    }
+
+    #[test]
+    fn follows_a_const_into_other_names() {
+        // copies.md: parts of a const (`rows[0]`, `for r in`), a clone() below its first level, `cfg.tags.push`
+        let src = "const cfg = {port: 1, tags: [\"a\"], db: {h: 1}}\nconst rows = [{n: 1}]\nlet mine = cfg.clone()\nmine.port = 2\nmine.tags.push(\"x\")\nmine.db.h = 2\ncfg.tags.push(\"y\")\nlet t = rows[0]\nt.n = 5\nfor r in rows {\n    r.n = 3\n}\nlet free = cfg.deepClone()\nfree.tags.push(\"ok\")\nlet u = rows[0]\nu = {n: 9}\nu.n = 10\nlet c = mine.tags\nc.push(1)\nprint(mine, free, t, u, c)\n";
+        let r = run(src);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let lines: Vec<&str> = r.warnings.iter().map(|w| w.split(':').next().unwrap()).collect();
+        assert_eq!(lines, vec!["line 5", "line 6", "line 7", "line 9", "line 11", "line 19"], "{:?}", r.warnings);
+        assert!(r.warnings[0].contains("const 'cfg' is changed: 'mine.tags.push()' changes it through 'mine', a clone() of it"), "{:?}", r.warnings);
+        assert!(r.warnings[3].contains("const 'rows' is changed: this assignment changes it through 't', which holds a part of it"), "{:?}", r.warnings);
+        assert!(r.warnings[4].contains("through 'r'"), "{:?}", r.warnings);
     }
 
     #[test]

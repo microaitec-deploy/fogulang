@@ -97,16 +97,16 @@ pub const NON_RETAINING: &[(&str, &str)] = &[("fogu:json", "stringify")];
 /// bool.
 const LIST_METHODS: &[&str] = &[
     "len", "push", "pop", "shift", "unshift", "insert", "remove", "clear", "first", "last", "contains", "index_of", "join", "reverse",
-    "slice", "concat", "sort", "map", "filter", "each", "find", "any", "all", "reduce",
+    "slice", "concat", "sort", "map", "filter", "each", "find", "any", "all", "reduce", "clone", "deepClone",
 ];
 const CALLBACKS: &[&str] = &["sort", "map", "filter", "each", "find", "any", "all", "reduce"];
-const MAP_METHODS: &[&str] = &["len", "keys", "values", "entries", "has", "get", "set", "remove", "clear", "clone", "merge"];
+const MAP_METHODS: &[&str] = &["len", "keys", "values", "entries", "has", "get", "set", "remove", "clear", "clone", "deepClone", "merge"];
 const PLAIN: &[&str] = &["len", "join", "contains", "index_of", "has", "clear"];
 /// Give back an element, or a new container of the elements — never the
 /// receiver itself (checked against `native/collections.rs`).
 const READS: &[&str] = &[
     "pop", "shift", "first", "last", "slice", "concat", "map", "filter", "each", "find", "any", "all", "reduce", "get", "keys", "values", "entries",
-    "clone",
+    "clone", "deepClone",
 ];
 /// Compare with `==`, which runs a struct's `equals` method.
 const COMPARING: &[&str] = &["contains", "index_of"];

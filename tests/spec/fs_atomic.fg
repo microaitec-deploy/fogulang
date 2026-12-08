@@ -1,0 +1,20 @@
+import fs from "fogu:fs"
+
+// writeAtomic: the old file or the new one, never a mix; synced by default
+const p = "fs_atomic.tmp.txt"
+print(fs.writeAtomic(p, "first\n"))
+fs.writeAtomic(p, "second\n")?
+print(fs.readText(p)?)
+fs.writeAtomic(p, bytes([104, 105]), { sync: false })?
+print(fs.readText(p)?)
+
+// no temporary file is left next to it
+print(fs.list(".").filter((n) => n.starts_with(".fs_atomic")).len())
+
+// a folder that does not exist: an error value, nothing written
+const _, e = fs.writeAtomic("fs_atomic_missing.tmp/x.txt", "x")
+print(e != nil)
+
+// options are checked
+const _, e2 = fs.writeAtomic(p, "x", { sync: true })
+print(e2, fs.readText(p)?)

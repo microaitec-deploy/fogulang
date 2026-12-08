@@ -787,3 +787,198 @@ after each, specializes it to `fir.num` and evaluates it against the interpreter
 - A Fogu library returning a self-changing map breaks under `const`; the libraries of `../libs`
   were converted with the checker, not audited for this pattern.
 - The file-I/O offload costs a thread hop per call when other tasks exist; not measured.
+
+## 0.8.10 — consolidation: copies, atomic writes, failures, the libraries under `const`
+
+- Copies: `clone()` (one level) and `deepClone()` (`docs/architecture/copies.md`; test `copies`);
+  `types.clone` no longer shares sized lists and tuples.
+- `fs.writeAtomic` (test `fs_atomic`; `tests/durability/`).
+- W0007 follows a const into other names (resolver test `follows_a_const_into_other_names`);
+  `FOGU_CONST_TRACE=1` names the const that froze a value.
+- `fogu:sql`: idle connections pinged before use (`tests/db/faults.fg`, `tests/db/restart.sh`).
+- `fogu:scylla`: connect, first prepare and `use` off the interpreter thread (R2).
+- Fixed, found by the P1.1 measurement: a call scope with a local closure and a big local container was never
+  freed (`docs/architecture/closure-cycles.md`; tests `closures_big_scope`, `tests/stress/closures_local.fg`).
+- Measured against 0.8.9 on three engines (`bench/compare.fg`, `bench/compare_stats.py`, `bench/p1/`): below.
+- From the 0.8.9 known gaps: "`const t = xs[i]` … `fogu check` does not warn" — it does now; "the
+  libraries … not audited" — they were run under the new runtime: 238 tests of fpga, robotics and
+  desktop failed (`const` taking state other objects hold); converted with `FOGU_CONST_TRACE`, all pass
+  as on 0.8.8.
+
+### Maturity
+
+Four levels, kept apart. A level is claimed only with its evidence, and one level does not imply the next.
+
+- **Implemented**: the code exists.
+- **Tested**: reproducible tests pass, named here (the spec suite runs every test on three engines:
+  interpreter, JIT, VM).
+- **Measured**: there is a number, with the machine, the load, the engine and the number of runs.
+- **Validated**: exercised in a representative scenario against a criterion written before the run (a long
+  run, a real failure, a real application). Validation covers the scenarios that were run, nothing else.
+
+Machines: **macOS** — the development machine (Intel Core i7-1068NG7, 8 threads, 32 GB), 2026-12-06 to
+2026-12-08, other programs stopped but a desktop session open; **Linux** — x86_64, Ubuntu 22.04 in Docker on
+that machine (8 CPUs, kernel 7.0.14-linuxkit): a virtual machine, so its numbers compare two binaries run
+there and are not absolute figures. "—" means not done. No real ARM64 or constrained hardware was used.
+
+| capability | implemented | tested | measured | validated | not shown |
+|---|---|---|---|---|---|
+| `const` freezes deeply | yes | `const_frozen*` (macOS, Linux); `../libs` suites (fpga 91, robotics 368, desktop 42) | cost of freezing: +4% on a map-building loop, +11 ms on a 10 MB parsed document, the same on 0.8.9 | the three libraries converted and passing | large applications (FoguDB, IAM, Chat) under it |
+| W0007 across names | yes | resolver unit tests; no warning left in `../libs` | — | — | values passed through functions (seen at run time only) |
+| `clone` / `deepClone` | yes | `copies`, `copies_graph` (sharing, cycles, closures, 100 000 levels in a task) | — | — | freeing a value about a million levels deep inside a task (gap below) |
+| `fs.writeAtomic` | yes | `fs_atomic` | 40 `SIGKILL`s of the writer, 0 torn files (macOS); 25 LazyFS power cuts, 0 torn (Linux) | for those two failure models | real power loss on real disks and controllers; network file systems |
+| `fs.sync`, `{ sync: true }` | yes | `fs_sync` | LazyFS: 25 of 25 survived with sync, 25 of 25 torn without | for that failure model | the truncate-then-write window of `writeText` is open by design |
+| PostgreSQL types | yes | `tests/db/postgres.fg` (macOS, Linux; three engines) | — | — | composite types, ranges (text) |
+| PostgreSQL pool and failures | yes | `tests/db/faults.fg` (macOS, Linux) | `tests/db/restart.sh`: failures only while the server is down (340 ms); P1.1 and P1.3 below | a real restart; 10 minutes of load with 0 failed statements | hours or days of load; a pool against a remote server |
+| closure scopes freed (the fix below) | yes | `closures_big_scope` (three engines, macOS and Linux), `tests/stress/closures_local.fg`, `tests/stress/scopes_diff.py` | memory per call and under PostgreSQL load, below | the scenarios run: lists, maps and structs of 250 to 1000 values, the 255 / 256 / 257 / 300 boundary, a 10-minute PostgreSQL load | every pattern of closures and cycles; the residual retention (gap below) |
+| HTTP/2 (TLS) | yes | `http2_tls` (macOS, Linux) | `bench/h2/abuse.py` (macOS): rapid reset answered with GOAWAY, 200 concurrent streams then refused, 1 MB headers refused, 500 idle connections leave other clients served (~32 ms); h2load on Linux, below | — | long runs; clients other than h2load, curl and the suite's |
+| HTTP error answers (431, 400) | yes | `http_serve` | 200 of 200 delivered (13 to 21 of 200 on 0.8.9), macOS | — | — |
+| `tls.selfSigned` certificates | yes | `tls` (macOS, Linux) | — | — | — |
+| file I/O off the thread | yes | `fs_sync` (tasks alternate) | P1.4 below | — | disks under load; Linux numbers |
+| RSA off the thread | yes | `iam_report_fixes` | P1.5 below | — | Linux numbers |
+| tasks that compute (R4) | no automatic yield | — | `docs/architecture/cpu-tasks.md`: lateness = the longest computation between waits (366 ms JIT, 2278 ms VM, 9981 ms interpreter); 20 000 `fs.exists` in a row hold the other tasks 41 ms | — | a decision for a later version |
+| `fogu:scylla` off the thread | yes | builds; statements were tested before | — | — | a test against a server |
+| FNI pointers | yes | `ffi_pointer*` (macOS, Linux) | — | — | C++ / Rust libraries; raw-origin pointers are unchecked by design; the rest of FNI (ABI and memory rules) is design work for 0.8.11 |
+| FDE | no | — | — | — | everything: `FOGU_VISION.md` is a design, not a capability |
+
+**The suite for 0.8.10.** Linux: 849 runs (283 tests, three engines), 0 failed; `tests/db` passes. macOS: 283
+tests; `sync_worker` fails on every engine (`{ core: 0 }` pins a CPU, which exists on Linux and Windows only; the
+same on 0.8.8), everything else passes. `tests/stress/scopes_diff.py`: 2000 random programs per engine on macOS
+and 1000 on Linux, 0 differences between `FOGU_SCOPES=load` and `FOGU_SCOPES=0`. That differential test had been
+empty since 0.8.9: its generator declared containers with `const`, so every program stopped at its first write;
+it declares them with `let` since 0.8.10 (17 of 2000 programs still end with an error, the same in both modes).
+
+#### The scope leak (fixed) — `docs/architecture/closure-cycles.md`
+
+Found by P1.1: the process grew under a PostgreSQL load while the driver did not. Cause, present in 0.8.9 and
+before: a call scope with a local closure and a list, map or struct of about 255 values or more was never freed.
+
+| scenario (macOS, default engine) | 0.8.9 and 0.8.10 before the fix | 0.8.10 |
+|---|---|---|
+| handler with a helper and a 250-item list, memory after each 5000 calls | flat, 9.1 MB | flat, 9.1 MB |
+| the same, 255 or 256 items | 42 → 140 MB | flat, 9.1 MB |
+| the same, 1000 items | 132 → 501 MB | flat, 9.1 MB |
+| a map of 300 items | 132 → 501 MB | flat, 9.3 MB |
+| a list of 300 struct instances | 238 → 931 MB | flat, 7.9 MB |
+| a closure stored past the 256th value of a local list (the residual case) | 53 → 183 MB | 53 → 183 MB, kept on purpose |
+
+Flat too with `FOGU_SCOPES=0`, `--no-jit` and `--engine=vm`. The rule that makes it safe did not change: a
+cycle is broken only when the count of references to the scope accounts for every one of them, and whatever
+the bounded walk does not reach can only lower that count, which keeps the scope.
+
+#### Speed against 0.8.9 (macOS)
+
+Method: `bench/compare.fg` (a warm-up, then runs interleaved A B B A, every output checked) and
+`bench/compare_stats.py` (ratio of medians, B / A, with a 95% interval by bootstrap over whole rounds). "No
+difference detected" means the interval includes 1; its width is the smallest difference the runs could have
+shown. Load is the 1-minute average; runs started below 3 and the runner refuses above 4. Results taken under
+load below 3 and below 4 are not the same precision and are not mixed.
+
+Three binaries (0.8.9, 0.8.10 before the scope fix, 0.8.10), 10 programs, 9 runs per binary, load 1.9 to 3.3:
+
+| engine | against | ratios, lowest to highest | intervals wholly above 1 |
+|---|---|---|---|
+| JIT | 0.8.9 | 0.915 – 1.002 | none |
+| JIT | before the fix | 0.964 – 1.025 | none |
+| interpreter | 0.8.9 | 0.956 – 1.011 | none |
+| interpreter | before the fix | 0.978 – 1.006 | none |
+| VM | 0.8.9 | 0.955 – 1.056 | none |
+| VM | before the fix | 0.925 – 1.029 | `maps` 1.029 [1.002, 1.059] |
+
+`maps` repeated with 40 runs per binary, before the fix against after, load 2.5 to 3.0: VM 1.015 [0.983, 1.052],
+JIT 1.008 [0.977, 1.024], interpreter 0.993 [0.962, 1.017] — no difference detected (the control `fib`:
+0.988 [0.972, 1.008] on the VM, 0.981 [0.965, 1.003] on the JIT). Before the fix, against 0.8.9, `maps` with 40
+runs: JIT 0.999 [0.938, 1.019], interpreter 0.997 [0.967, 1.012] (load rose to 4.5 during this one: reduced
+precision), VM 1.005 [0.987, 1.020]. With 9 runs the intervals are several percent wide: a difference under
+about 3% (5% on the noisier programs) would not have been seen.
+
+#### P1 measurements (macOS unless said)
+
+| what | conditions | result |
+|---|---|---|
+| P1.1 PostgreSQL, long (`bench/p1/pg_long.fg`: 20 tasks, pool of 5, mixed statements) | PostgreSQL 16 in Docker; 600 s per version, one run each, one after the other; load below 3 at the start, 8 at the end (the test's own) | 0.8.10: 1 493 672 statements, 0 failed, p99 per 30 s window 5.7 – 10.3 ms and not growing, memory 20.3 → 24.8 MB at 60 s → 26.8 MB at 600 s (+0.05 MB in the last 90 s). 0.8.9: 1 519 124 statements, 0 failed, p99 5.2 – 8.6 ms, memory 21.4 → 66.6 MB and still growing (+3.9 MB in the last 90 s) |
+| the same, before the fix against after | eight runs of 150 s, interleaved, four per binary, load 1.8 to 2.6 at each start | statements per run 369 944 – 372 381 before, 366 630 – 372 485 after (means differ by 0.3%, less than the spread of either): no difference detected. Worst-window p99 7.0 – 8.3 ms before, 7.3 – 9.2 ms after: four runs each, exploratory. Memory at 150 s: 33.9 – 38.8 MB before, 25.6 – 26.2 MB after |
+| SQL after an idle second (`bench/p1/pg_ping.fg`) | the same server | a statement on a connection in use costs the same on both versions; the first one after 1.5 s idle costs about 1.4 ms more on 0.8.10 (the liveness round trip, through Docker's network) |
+| P1.4 file I/O (`bench/p1/io.fg`) | 15 runs per version | `readText` 1 KB 16.1 µs (0.8.9) / 16.2 µs (0.8.10) alone, 22.8 / 23.4 with another task running; `writeText` 1 KB 146.0 / 145.0 µs; `readText` 1 MB 113.9 / 117.7 µs; `exists` 2.1 µs: no difference detected |
+| P1.5 RSA-2048 signatures (`bench/p1/rsa.fg`) | one series per version | p50 617 µs (0.8.9) / 625 µs (0.8.10) alone, 663 / 672 with another task; a 1 ms ticker is late 284 / 276 µs at p99: no difference |
+| HTTP, hyper path (what macOS and Windows use for plain servers), keep-alive | A B B A | requests per second, 0.8.10 / 0.8.9: 1.073 [1.010, 1.115] |
+| the same, a connection per request | 20 runs, A B B A | requests per second 0.991 [0.975, 1.010], p50 0.999 [0.980, 1.015]: no difference detected, within ±2% |
+
+#### Linux, against the 0.8.9 release (2026-12-08)
+
+Docker on the macOS machine (8 virtual CPUs): the 0.8.10 build against the released `fogu-linux-x86_64` of 0.8.9,
+both on the same copy of the benchmark programs. The load generators run in the same virtual machine, whose
+1-minute load was 4.1 (median) and up to 8.3 during the runs, their own work included: **reduced precision**, good
+for comparing the two binaries, not for absolute figures or for comparing with the reference machine.
+SHA-256 of the binaries measured: 0.8.10 build `906e4ca86911c45cd3b27deac399cfa0f31a422882c8711fdcd5e7aec5be761a`, 0.8.9 release `fb60e40f0604fe111ddda419a9d5c04480b6559e5a10a6b5318df16c71f53fc5`.
+
+`bench/run_net.fg`, 5 rounds, median (it runs 0.8.10 then 0.8.9 in each round, not interleaved); 0 errors everywhere:
+
+| | 0.8.10 | 0.8.9 |
+|---|---:|---:|
+| HTTP, 64 keep-alive connections, requests/s (p50 / p99 ms) | 52 288 (1.06 / 4.03) | 53 493 (1.07 / 4.04) |
+| WebSocket echo, 50 connections, messages/s | 93 111 | 91 611 |
+| TCP echo, 64 connections, messages/s (p50 / p99 ms) | 72 950 (0.76 / 2.83) | 75 665 (0.75 / 2.64) |
+| TCP echo, 256 connections, messages/s | 59 053 | 54 564 |
+| TCP echo, 256 connections, 4 workers (`tcp_workers.fg`) | 232 587 (Go: 230 833) | not run |
+| UDP echo, 64 sockets, messages/s (p50 / p99 ms) | 97 505 (0.59 / 2.0) | 98 074 (0.57 / 2.1) |
+| scaling, TCP 256 connections, 1 / 2 / 4 cores, 10 runs each | 58 387 / 116 918 / 241 082 | 57 442 / 116 517 / 246 081 |
+
+The 8-core row of "scaling" cannot be measured there (no CPU is left for the load generator). TCP with 64
+connections was 3% lower in two such runs, so it and HTTP were measured interleaved (A B B A, 12 runs of 5 s per
+binary, load 2.2 to 4.4): TCP 91 663 against 90 967 messages/s, ratio 1.008 [0.998, 1.040], p50 0.62 / 0.63 ms, p99
+2.16 / 2.14 ms; HTTP 66 787 against 64 426 requests/s, ratio 1.037 [0.977, 1.127], p50 0.83 / 0.87 ms, p99 3.53 /
+4.00 ms. No difference detected; the earlier 3% was the fixed order.
+
+P1.2, HTTP/2 over TLS under h2load (`bench/h2/server.fg`, `/json`; 50 connections, 20 streams each; eight server
+starts interleaved, three loads of 200 000 requests per start, load 4.0 to 4.7): every request answered 200 on both;
+requests/s, median of 12 loads, 71 542 (61 959 – 78 183) on 0.8.10 and 69 224 (60 835 – 77 704) on 0.8.9; mean time
+per request 7.9 – 11.0 ms and 8.3 – 10.9 ms; memory after each load 34.8 – 40.0 MB and 34.1 – 38.7 MB, not growing
+from one load to the next. Three loads are not a long run.
+
+P1.3, PostgreSQL (`bench/p1/pg_long.fg`, 300 s, one run per version, one after the other; the server in another
+container, reached through the host; load 5.2 before the 0.8.10 run, 1.1 before the 0.8.9 run): 576 227 statements
+on 0.8.10 and 550 448 on 0.8.9, 0 failed on both; p99 per window 9.4 – 13.6 ms and 10.0 – 12.0 ms; memory 28.2 →
+31.4 MB on 0.8.10 (29.6 – 29.8 MB from 60 s to 270 s) and 28.8 → 49.3 MB, still growing, on 0.8.9. The first
+statement after 1.5 s idle: p50 7.9 ms on 0.8.10, 4.9 ms on 0.8.9 (the liveness round trip, about 3 ms through
+Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
+
+### Known gaps
+
+- R8: `%2F` in a path is refused (400) on purpose; when an encoded `/` should be accepted needs a design.
+- R4 / P1.6: a task that computes without waiting does not yield; measured, options and a recommendation in
+  `docs/architecture/cpu-tasks.md`; until then long computations go to a `sync.Worker` or yield by hand.
+- Freeing a list nested about a million levels deep inside a task overflows the task's stack (the drop of
+  `Rc` is recursive; 0.8.8 too). Copying such a value works (`deepClone` is iterative since 0.8.10).
+- Under `--engine=vm`, a long loop entered once is not handed to the JIT (`cpu-tasks.md`).
+- `writeAtomic` after a crash can leave `.<name>.<pid>.<n>.tmp` next to the file; nothing removes it.
+- **FIR verification failure, cause to be determined** (`docs/architecture/fir-verify-effects.md`): a loop with a
+  statement, then `if true { let … }`, fails the FIR verifier (`pass.effects: two ops whose effects conflict changed
+  their order`). On 0.8.9 too. The verifier runs only in the spec suite and debug builds; with it off the loop is
+  compiled and four order-sensitive loops give the interpreter's and the VM's results, on 0.8.9 and 0.8.10. Whether
+  it is a false positive of the verifier or a pass that reorders is not known. Nothing was changed; for 0.8.11.
+- **A scope kept by a closure the walk does not reach** (`docs/architecture/closure-cycles.md`): a closure of the
+  scope stored in a local container beyond the first 256 values walked keeps the scope, even when the closure is
+  no longer used, because the runtime cannot prove there are no further references. Deliberate: retention, never
+  unsafe cleanup.
+- Memory under a PostgreSQL load still drifts after it levels: about 1.4 bytes per statement between the first and
+  the tenth minute (+0.05 MB in the last 90 s). Not explained; not the scope leak (the same run on 0.8.9 grows 20
+  times faster). Longer runs are needed to tell a slow leak from an allocator settling.
+- What the speed comparison cannot see: differences under about 3% on the compute programs (9 runs; `maps`, 40 runs,
+  about 2%, 5% on the VM) and under 2% on HTTP. `fib`, `loop`, `mandel`, `records`, `parser`, `orders`, `strings`,
+  `sort` and `wordfreq` have 9 runs per binary and engine only.
+- The 10-minute PostgreSQL run did 1.7% fewer statements on 0.8.10 than on 0.8.9 (one run each, not interleaved).
+  The interleaved runs show it does not come from the scope fix; whether the idle-connection check accounts for it
+  was not isolated.
+- **The published network results are those of 0.7.5** (`bench/results_net.json`, `docs/benchmarks.md`: 2026-11-12, the
+  16-thread reference machine). They were not measured again for 0.8.9 or 0.8.10 on that machine, and the multi-core
+  TCP cases ("256 connections", "scaling") could not have been on 0.8.9: `bench/net/tcp_workers.fg` kept its
+  connections in a `const` map, which 0.8.9 froze — its workers failed at the first connection and the load generator
+  waited for ever. The program is fixed in 0.8.10 (`let`); the comparison of 0.8.10 with 0.8.9 above runs both binaries
+  on that same fixed program, in Docker, and says nothing about the reference machine. Test and benchmark programs are
+  software too: two of them (this one and `tests/stress/scopes_diff.py`) had been broken by absolute `const` without
+  anything reporting it.
+- FNI beyond pointers (ABI and memory rules) and FDE are design or research, for 0.8.11: nothing of them is a
+  capability of 0.8.10.
+- A const that takes a value another object holds freezes that object (the rule; `FOGU_CONST_TRACE`
+  finds it). Programs written before 0.8.9 must be converted as `../libs` was.

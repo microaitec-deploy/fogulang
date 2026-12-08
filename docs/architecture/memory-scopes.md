@@ -49,11 +49,15 @@ same reason (stack instead of heap); here the answer decides *ownership* instead
 | Tier | What | Who decides | Cost |
 | --- | --- | --- | --- |
 | **0 — inline** | `nil bool int float duration`, strings up to 15 bytes, `list<u8>`…`list<f64>`, the number fields of a struct layout | the value's type (already today) | no allocation, no count |
-| **1 — scoped** (Goose) | a list, a map or a struct a function makes and that never leaves it (buffers and strings: later) | escape analysis (`runtime/escape.rs`) | reads borrow (no count); at scope end it is cleared, so a cycle inside it cannot survive |
+| **1 — scoped** (Goose) | a list, a map or a struct a function makes and that never leaves it (buffers and strings: later) | escape analysis (`runtime/escape.rs`) | at scope end it is cleared, so a cycle inside it cannot survive (implemented, phase 2); reads that borrow without a count are the goal of phases 3–4, not implemented |
 | **2 — shared** (Rust `Rc`) | everything else: returned, stored in something that outlives the scope, captured, sent, or not provable | the default | today's reference counting, with moves on the last use |
 
 A value is Tier 2 unless it is proven Tier 1. An analysis that knows nothing about a program
 leaves it exactly as it runs today: **the design can only remove work, never add it.**
+
+The table is the model the phases aim at, not what runs today. Today (phase 2) a Tier 1 container
+is counted like any other value; what it gains is to be emptied when its scope ends. Reads still
+clone their value (an increment and a decrement): removing that traffic is phases 3 and 4.
 
 ### Escape analysis (`runtime/escape.rs`, phase 1 — implemented)
 
@@ -111,17 +115,17 @@ the arguments it is given.
 | a constructor that may keep `this` | 30 |
 | everything else | 115 |
 
-Two readings. The share that is provably local *today* is small, so phases 2–3 alone would touch
+Two readings. The share that is provably local *today* is small, so the runtime phases alone would touch
 little of real code: the case for them rests on the leak they remove (the back-link shape below is
 scoped), not on speed. And most of what is missed is missed for lack of **per-function summaries**
 (structs of other modules, constructors, arguments of Fogu functions: 586 of 931): if this research
-goes on, summaries (phase 4) come before any runtime change. Cost of the analysis: not measurable
+goes on, summaries (phase 3) come before any runtime change. Cost of the analysis: not measurable
 on 322 files (0.07 s for `fogu check` with and without `--escape`); a program that is run pays
 nothing, the analysis is not called.
 
 ### Scope end (Goose's "freed when its scope ends")
 
-*(Phase 2 — research, not implemented.)* At the end of the scope that owns a Tier 1 value, the
+*(Phase 2 — implemented: see "Phase 2" below for what landed and how.)* At the end of the scope that owns a Tier 1 value, the
 runtime **clears** it (`Vec::clear`, `HashMap::clear`, the fields of a struct set to `nil`) before
 dropping its binding. A value *kept* by an outer scope is registered with that scope when it is
 made and cleared with it: clearing only the outer list would leave two kept rows that refer to
@@ -147,7 +151,7 @@ that someone else still reads — a wrong result, never a dangling pointer. Two 
 
 ### Moves on the last use (Rust's move)
 
-*(Phase 3 — research, not implemented.)* The resolver already knows every read of a local. It marks the **last use** of a local in a
+*(Phase 4 — research, not implemented; after the summaries.)* The resolver already knows every read of a local. It marks the **last use** of a local in a
 straight-line path (not inside a loop that reads it again, not in a branch with a later read). The
 interpreter and the VM then *take* the value out of its slot instead of cloning it: no increment,
 no decrement. `xs = xs.push(v)`-like updates, values passed on to a call and returned locals stop
@@ -155,7 +159,7 @@ touching counts. A JIT already keeps numbers unboxed and gains nothing here.
 
 ### Borrowed arguments
 
-*(Phase 4 — research, not implemented.)* A Tier 1 value, or any local, passed to a non-retaining native is passed as a borrow (`&Value`)
+*(Phase 3, with the summaries — research, not implemented.)* A Tier 1 value, or any local, passed to a non-retaining native is passed as a borrow (`&Value`)
 instead of a clone. Native functions already take `&[Value]`; the change is in how the
 interpreter builds the argument list for those calls.
 
@@ -166,7 +170,7 @@ interpreter builds the argument list for those calls.
   stable). Kept as a measured research step (phase 5), only if the profile after phases 1–4 shows
   allocation, not counting, dominates.
 - **Root-specialized functions.** Goose compiles one copy of a function per root combination.
-  Fogu starts in milliseconds and runs from source; summaries per parameter (phase 4) give the
+  Fogu starts in milliseconds and runs from source; summaries per parameter (phase 3) give the
   same information without copies.
 - **No aliasing rules.** Fogu already allows aliasing through `Rc`/`RefCell`; nothing changes
   for the programmer. No annotations, no new syntax, no new error the program can hit: a value
@@ -196,11 +200,11 @@ series, behind its own switch until the next release):
 2. **Scope-end emptying of Tier 1 containers that can be in a cycle — done** (interpreter; see
    "Phase 2" below). Measured with `bench/cycles.fg` (the FoguOne back-link pattern, 200,000
    requests): 349 MB kept → 12 MB, and no change on the others.
-3. *(on hold)* **Moves on the last use** in the interpreter and the VM. Measure: count updates per
-   run, `bench/records.fg`, `maps.fg`, `orders.fg`, `wordfreq.fg`.
-4. *(on hold; first, if the research goes on)* **Per-function summaries**: which parameters, and
+3. *(on hold; first, if the research goes on)* **Per-function summaries**: which parameters, and
    `this`, a function keeps. Analysis only, like phase 1: more values stay Tier 1 across calls,
    constructors and methods. Then borrowed arguments for non-retaining natives.
+4. *(on hold; after the summaries)* **Moves on the last use** in the interpreter and the VM. Measure: count updates per
+   run, `bench/records.fg`, `maps.fg`, `orders.fg`, `wordfreq.fg`.
 5. *(research)* A per-task region for the backing storage of Tier 1 containers, reset in one store
    at scope end (Goose's data stacks) — only if 2–4 leave allocation as the hot spot.
 
@@ -282,7 +286,7 @@ shape. What it does not catch, in the order it matters:
 
 1. **A callback over the container** (`rows.map((r) => …)`): the elements reach a function the
    analysis does not look into, so the whole structure is taken as shared. It needs the
-   per-function summaries of phase 4, at least for a function literal written at the call.
+   per-function summaries of phase 3, at least for a function literal written at the call.
 2. **A store through a loop variable or a value read out** (`for row in rows { row.page = page }`):
    rule 3 above takes `row` as possibly foreign. Knowing that a container only ever held values of
    the function would lift it.
@@ -295,6 +299,20 @@ ones the analysis can prove local.
 
 ## Open questions
 
+- The cost of emptying: `Vec::clear`, `HashMap::clear` and dropping what they held is synchronous
+  work proportional to the container, done when the scope ends. A request that builds a very large
+  linked structure pays it at its end. Measured in total time (`bench/cycles.fg`), not yet as the
+  p99 / p99.9 latency of a server whose handlers build such structures.
+- The first moments of a server: the analysis runs once the program has run 100 times its cost;
+  until then nothing is emptied. Correct by construction, but the transition is not yet measured in
+  a long-running application (memory before and after the analysis runs).
+- Very deep values: dropping a list nested about a million levels deep inside a task overflows the
+  task's stack (the drop of `Rc` is recursive), with or without this phase. Copying such a value is
+  iterative since 0.8.10 (`copies.md`); breaking cycles here is shallow and does not recurse; the
+  drop itself remains a known gap (`docs/analysis.md`).
+- The differential test (`tests/stress/scopes_diff.py`) shows equivalence on the programs it
+  generates, not for every aliasing pattern: it stays a permanent tool, and each shape it learns to
+  generate widens what is checked.
 - Where exactly a loop body's Tier 1 values are cleared: at every iteration (the `LoopScope`
   reuse of `environment.rs` must still reuse scopes) or at the end of the loop.
 - Values that hold each other have one fate, in both directions: a row that only *holds* a value

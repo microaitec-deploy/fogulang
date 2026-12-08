@@ -1,0 +1,135 @@
+// A function kept in its own scope next to a big list, map or struct of that scope.
+// Before 0.8.10 the big value alone ended the look for such functions and the whole
+// scope was kept on every call (a handler with a helper and 300 rows: 8 KB a request).
+// This file checks what must not change: whatever can still be reached stays alive.
+// (That memory stays flat is measured by tests/stress/closures_local.fg.)
+import time from "fogu:time"
+
+fn big(n) {
+    let xs = []
+    for i in 0..n { xs.push(i) }
+    return xs
+}
+
+// 1. the plain case: a helper and a big list, both local
+fn handler(n) {
+    let rows = big(n)
+    let fmt = (x) => `item ${x}`
+    return fmt(rows[n - 1])
+}
+print(handler(10), handler(300), handler(5000))
+
+// 2. the helper reads the big list
+fn total(n) {
+    let rows = big(n)
+    let sum = () => {
+        let s = 0
+        for r in rows { s += r }
+        return s
+    }
+    return sum()
+}
+print(total(1000))
+
+// 3. the helper is returned: the scope, with its big list, lives on
+fn keeper(n) {
+    let rows = big(n)
+    let at = (i) => rows[i]
+    return at
+}
+let at = keeper(2000)
+print(at(0), at(1999))
+
+// 4. a closure far inside a big local list that is returned
+fn deep(n) {
+    let base = 7
+    let rows = big(n)
+    rows.push((x) => x + base)
+    let helper = (x) => x * 2
+    helper(1)
+    return rows
+}
+let rows = deep(1000)
+print(rows.len(), rows[1000](1))
+
+// 5. the same list kept only by the scope, the closure never used again: nothing to see,
+//    the call still answers
+fn hidden(n) {
+    let base = 3
+    let rows = big(n)
+    rows.push((x) => x + base)
+    let helper = (x) => x + rows.len()
+    return helper(1)
+}
+print(hidden(1000), hidden(1000))
+
+// 6. a task started in the scope still uses it after the call returned
+let got = []
+fn spawn(n) {
+    let rows = big(n)
+    let last = () => rows[n - 1]
+    fg () => {
+        time.delay(20ms)
+        got.push(last())
+    }()
+    return rows.len()
+}
+print(spawn(3000))
+time.delay(100ms)
+print(got)
+
+// 7. a big map and a struct with many values
+struct Row {
+    a = 0
+    b = 0
+}
+fn tables(n) {
+    let m = {}
+    for i in 0..n { m["k" + str(i)] = new Row() }
+    let count = () => m.len()
+    let pick = (k) => m[k].a + 1
+    return count() + pick("k0")
+}
+print(tables(800))
+
+// 8. a loop body and a block, each with its own big list and helper
+let out = 0
+for round in 0..3 {
+    let rows = big(400 + round)
+    let f = (x) => x + round
+    out += f(rows.len())
+    if round >= 0 {
+        let more = big(500)
+        let g = () => more.len()
+        out += g()
+    }
+}
+print(out)
+
+// 9. around the look's budget of 256 values, with several helpers in the scope
+fn edge(n) {
+    let rows = big(n)
+    let a = (x) => x + 1
+    let b = (x) => x + rows.len()
+    let c = () => a(1) + b(1)
+    return c()
+}
+for n in [255, 256, 257, 300] { print(n, edge(n)) }
+
+// 10. a closure past the budget in a local list, handed out through the list: the look
+//     cannot see it, so the scope is kept and the closure still finds what it captured
+fn fromList(n) {
+    let base = 5
+    let rows = big(n)
+    rows.push(() => base + rows.len())
+    let helper = (x) => x
+    helper(0)
+    return rows[n]
+}
+let late = fromList(600)
+print(late(), late())
+
+// 11. many calls: the answers stay right while scopes are released
+let acc = 0
+for i in 0..2000 { acc += edge(260 + i % 5) }
+print(acc)

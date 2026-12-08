@@ -141,6 +141,7 @@ print(`template: ${1 + 1} items`)
                     ("l.map(fn) · l.filter(fn) · l.find(fn)", "list · list · value", "Functional helpers."),
                     ("l.any(fn) · l.all(fn) · l.each(fn)", "bool · bool · nil", ""),
                     ("l.reduce(fn, initial)", "value", "<code>fn(acc, item)</code> over the items."),
+                    ("l.clone() · l.deepClone()", "list", "Copies. <code>clone</code>: a new list of the same items (shared). <code>deepClone</code>: every list, map, struct, buffer and tuple inside copied too, nothing shared that can change; a value reached twice is copied once and cycles are kept. A copy is never frozen, even of a <code>const</code>."),
                     ("l.clear() · l.len()", "nil · int", ""),
                 ],
                 "example": r'''
@@ -162,7 +163,7 @@ print(nums.slice(1, 3), nums.first(), nums.last(), nums.join(" | "))
                     ("m.set(key, value) · m[key] = value", "map", "<code>set</code> returns the map itself (chainable)."),
                     ("m.remove(key)", "value", "Removes and returns the value."),
                     ("m.merge(other)", "map", "A new map; <code>other</code> wins on equal keys."),
-                    ("m.clone()", "map", "A new map with the same entries (a shallow copy: the values inside are shared)."),
+                    ("m.clone() · m.deepClone()", "map", "<code>clone</code>: a new map with the same entries (a shallow copy: the values inside are shared, and stay frozen when they belong to a <code>const</code>). <code>deepClone</code>: a copy that shares nothing that can change, as for lists. Functions and native objects (connections, files) are shared by both."),
                     ("m.len() · m.clear()", "int · nil", ""),
                 ],
                 "example": r'''
@@ -506,6 +507,7 @@ print(info.env("FOGU_DOES_NOT_EXIST"), system.time() > 0)
                     ("fs.readText(path)", "str · error", "Whole file as UTF-8 text."),
                     ("fs.readLines(path)", "list · error", "Lines without line endings."),
                     ("fs.writeText(path, text, { sync }?)", "nil · error", "Creates or replaces. <code>sync: true</code> (also on <code>writeBytes</code> and <code>append</code>): the data is on the disk (<code>fsync</code>) when the call returns. File calls never stop the other tasks: the caller waits, <code>fg</code> tasks and servers go on."),
+                    ("fs.writeAtomic(path, text | buffer, { sync }?)", "nil · error", "Replaces the file all or nothing: after a crash or a power cut it holds the old content or the new one, never a mix. The data goes to a temporary file in the same folder (so the rename never crosses file systems), is synced, renamed over the file and the folder synced. <code>sync: false</code> skips the two syncs: still all or nothing for other programs, not across a power cut. A crash before the rename can leave <code>.&lt;name&gt;.&lt;pid&gt;.&lt;n&gt;.tmp</code> in the folder. Replaces a symbolic link by the file; keeps the permissions of the file it replaces (Unix). Use it for files a program must never find half written (state, configuration, indexes)."),
                     ("fs.sync(path)", "nil · error", "<code>fsync</code> of a file, or of a folder (after a rename or a new file, so the entry survives a power cut)."),
                     ("fs.readBytes(path) · fs.writeBytes(path, data)", "buffer · nil · error", "Binary files (an <code>.ico</code>, an image…): the whole file as a <code>buffer</code>; <code>writeBytes</code> takes a buffer, a str or a list of byte ints and creates or replaces."),
                     ("fs.append(path, text)", "nil · error", "Adds to the end (creates the file)."),

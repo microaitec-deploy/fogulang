@@ -15,6 +15,7 @@ if [ -z "$FOGU_PG_URL" ]; then
 fi
 fail=0
 for t in tests/db/*.fg; do
+  case "$(basename "$t")" in _*) continue ;; esac   # helpers (restart.sh runs _restart_load.fg)
   want="${t%.fg}.out"
   for mode in "--no-jit" "" "--engine=vm"; do
     got=$(FOGU_JIT_CALLS=1 FOGU_JIT_LOOPS=1 "$FOGU" $mode "$t" 2>&1 | tr -d '\r')

@@ -38,14 +38,14 @@ export fn add(state, text) {
     if len(t) > 200 {
         return nil, error("keep it under 200 characters")
     }
-    const item = { id: state.next, text: t, done: false }
+    let item = { id: state.next, text: t, done: false }
     state.next += 1
     state.items.push(item)
     return item, nil
 }
 
 export fn toggle(state, id) {
-    const item = state.items.find((i) => i.id == id)
+    let item = state.items.find((i) => i.id == id)
     if item == nil {
         return nil, error(`no todo with id ${id}`)
     }

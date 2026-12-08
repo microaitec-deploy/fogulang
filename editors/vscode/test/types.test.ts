@@ -34,7 +34,7 @@ describe("gen-stdlib: the types of the standard library", () => {
     expect(data.types["Fogu"].members).toBe(data.fogu);
     expect(data.types["system.info"].members.map((m) => m.name)).toContain("os");
     expect(data.types["web.Context"].members.find((m) => m.name === "req")!.type).toBe("web.Context.req");
-    expect(data.types["web.Context.req"].members.map((m) => m.name)).toEqual(["json", "form", "bytes"]);
+    expect(data.types["web.Context.req"].members.map((m) => m.name)).toEqual(["json", "form", "bytes", "version"]);
     expect(data.types["topcoat.ui"].members.find((m) => m.name === "button")!.type).toBe("topcoat.Html");
     expect(data.types["test.test"].members.map((m) => m.name)).toContain("skip");
     expect(data.types["test.Expectation"].members.map((m) => m.name)).toContain("toEqual");

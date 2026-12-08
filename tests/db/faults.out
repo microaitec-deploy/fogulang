@@ -1,0 +1,8 @@
+busy: true true
+busy says: true
+after: 2
+terminated: true
+next statement: 3
+and then: 4
+new connection: true
+50 tasks on 3 connections: 2450

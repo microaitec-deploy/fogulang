@@ -41,7 +41,7 @@ const server = net.tcpListen("${host}:${port}", { reusePort: true })?
 // waiting for their tasks
 fn serve(seconds) {
     const end = time.monotonic() + seconds
-    const open = {}
+    let open = {}
     const wg = sync.WaitGroup()
     let accepted = 0
     while seconds == 0 || time.monotonic() < end {
@@ -93,7 +93,9 @@ if seconds == 0 {
     let total = 0
     let counts = []
     for k in 0..n {
-        const i, r, err = <-results
+        const msg = <-results
+        const r = msg[1]
+        const err = msg[2]
         if err == nil { counts.push(r.accepted); total = total + r.accepted } else { counts.push(-1) }
     }
     for w in workers { w.close() }

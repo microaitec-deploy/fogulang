@@ -92,6 +92,11 @@ pub fn build() -> ModuleValue {
     }
 }
 
+/// A pooled connection idle this long is pinged before a statement uses it (as
+/// pgx does): a busy pool pays nothing; after the server restarted, its dead
+/// connections are replaced instead of failing a statement each.
+const IDLE_PING: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// How many connections a pool opens when `pool` is not given: a database
 /// server serves concurrent statements, a SQLite file takes one writer.
 pub(crate) const SERVER_POOL: u32 = 10;
@@ -251,9 +256,13 @@ pub(crate) fn connect_within(url: &str, size: u32, timeout: std::time::Duration)
                 .acquire_timeout(timeout)
                 .idle_timeout(None)
                 .max_lifetime(None)
-                // no ping before each statement (a round trip each): a broken
-                // connection fails its statement and is dropped
+                // no ping before each statement (a round trip each), only before
+                // one that has been idle (`IDLE_PING`): one the server closed
+                // meanwhile (a restart, an admin) is replaced, not used
                 .test_before_acquire(false)
+                .before_acquire(|c, meta| Box::pin(async move {
+                    Ok(meta.idle_for < IDLE_PING || sqlx::Connection::ping(c).await.is_ok())
+                }))
                 .after_connect(move |c, _| {
                     let todo = replay.lock().map(|s| s.clone()).unwrap_or_default();
                     Box::pin(async move {
@@ -275,9 +284,13 @@ pub(crate) fn connect_within(url: &str, size: u32, timeout: std::time::Duration)
                 .acquire_timeout(timeout)
                 .idle_timeout(None)
                 .max_lifetime(None)
-                // no ping before each statement (a round trip each): a broken
-                // connection fails its statement and is dropped
+                // no ping before each statement (a round trip each), only before
+                // one that has been idle (`IDLE_PING`): one the server closed
+                // meanwhile (a restart, an admin) is replaced, not used
                 .test_before_acquire(false)
+                .before_acquire(|c, meta| Box::pin(async move {
+                    Ok(meta.idle_for < IDLE_PING || sqlx::Connection::ping(c).await.is_ok())
+                }))
                 .after_connect(move |c, _| {
                     let todo = replay.lock().map(|s| s.clone()).unwrap_or_default();
                     Box::pin(async move {

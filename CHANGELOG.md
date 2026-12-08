@@ -4,7 +4,91 @@ All notable changes to Fogu. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); before 1.0 there may
 be incompatible changes (spec §75).
 
-## [0.8.9] - 2026-12-06
+## [0.8.10] - unreleased
+
+A consolidation release: the capabilities of 0.8.9 with clearer contracts, tested under failures, and a
+record of what each one has proven (`docs/analysis.md`, "Maturity"). No new language feature beyond what
+those contracts need.
+
+### Added
+
+- **`deepClone()`** on lists, maps and sized lists, and **`clone()`** on lists (`docs/architecture/copies.md`).
+  `clone()` is one level: a new container of the same elements (an element of a `const` stays frozen).
+  `deepClone()` copies every list, sized list, map, struct instance, buffer and tuple inside, shares nothing
+  that can change, keeps shared references (a list reached twice is copied once) and cycles, and is never
+  frozen, even when it copies a `const`. Functions, errors, channels and native objects are shared. Test
+  `copies`.
+- **`fs.writeAtomic(path, text | buffer, { sync }?)`**: replaces a file all or nothing — a temporary file in
+  the same folder, synced, renamed over the file, the folder synced. Tested by killing the writer (`SIGKILL`,
+  `tests/durability/crash.py`: 40 kills, 0 torn files) and by power cuts simulated with LazyFS
+  (`tests/durability/lazyfs.sh`, Linux: 25 cuts, 0 torn; the same harness finds 25 torn files of 25 with
+  `writeText` without `sync`). Test `fs_atomic`.
+- **`FOGU_CONST_TRACE=1`**: the error of a write to a frozen value names the `const` that froze it
+  (`cannot change a value held by a const (frozen by the const at lib.fg:12)`). Off, it costs nothing.
+- `import x from "fogu:scylladb"` (or another near miss) suggests the module meant: `did you mean 'fogu:scylla'?`.
+
+### Changed
+
+- **`fogu check` (W0007) follows a `const` into other names**: `const t = xs[i]` and `for x in xs` over a
+  const, `let m = cfg.clone()` (a write below its first level), `let c = mine.tags`, and `cfg.tags.push(…)`
+  are reported before the program runs, with the copy to make instead. A name assigned again stops being
+  part of the const.
+- **`fogu:sql` pools ping a connection idle for more than a second before using it** (as pgx does), so a
+  connection the server closed meanwhile (a restart, `pg_terminate_backend`, a proxy) is replaced instead of
+  failing the next statement. A busy pool pays nothing. Measured (`tests/db/restart.sh`): across a real
+  PostgreSQL restart, 20 tasks see failures only while the server is down (340 ms), then every statement
+  succeeds; tests `tests/db/faults.fg` (a full pool waits `connectTimeout` and says so, a terminated
+  connection, 50 tasks on 3 connections).
+- **`fogu:scylla` no longer waits on the interpreter thread**: connecting, preparing a statement the first
+  time and `use(keyspace)` run on the runtime while other tasks go on (statements already did). One name:
+  `fogu:scylla`, the ScyllaDB client (CQL).
+- `types.clone` is `deepClone`: it no longer shares sized lists and tuples with the original.
+- `bench/compare.fg` keeps every run and the load before each round in `compare.json`, and reads the load on macOS;
+  `bench/compare_stats.py` gives the ratio of medians with a bootstrap interval. `bench/p1/` has the measurements
+  of this release (PostgreSQL for a long time, the idle-connection check, file I/O and RSA next to other tasks).
+  The results, with their conditions, are in `docs/analysis.md` ("Maturity").
+- `tests/stress/scopes_diff.py` declares its containers with `let`: since `const` became absolute (0.8.9) every
+  generated program stopped at its first write and the differential test compared almost nothing.
+- `bench/net/tcp_workers.fg` (the multi-core TCP server of `bench/run_net.fg`) kept its connections in a `const`
+  map: since 0.8.9 its workers failed at the first connection and the load generator waited for ever. It uses
+  `let`, and its timed mode reads the workers' results again.
+
+### Fixed
+
+- **A function with a local closure and a big local container leaked its whole scope on every call**
+  (present in 0.8.9 and before; `docs/architecture/closure-cycles.md`). The walk that decides whether a
+  scope's closures are garbage spent its budget of 256 values on everything it saw and gave up on the scope
+  when it ran out, so a handler with a helper function and a list, map or struct of about 255 values or more
+  was never freed: 132 MB after 5000 calls with a 1000-item list, 501 MB after 20 000. The budget now covers
+  only the values inside containers, and what the walk does not reach counts as nothing, which can only keep
+  a scope, never free one in use. The same handler stays at 9 MB; a 5-minute PostgreSQL load (20 tasks, 734 504
+  statements) levels at 20.6 MB instead of growing from 21 to 62 MB in 10 minutes. Still kept: a scope whose
+  own closure sits in a local container beyond the first 256 values walked — the runtime cannot prove nothing
+  else refers to it. Tests `closures_big_scope`, `tests/stress/closures_local.fg`.
+- **Libraries and tests written before absolute `const`**: a `const` that takes a value another object also
+  holds (`const chip = bus.attach(…)`, `const vals = this.vals`) freezes that object's state. The libraries
+  of `../libs` were converted with `FOGU_CONST_TRACE` (fpga 91, robotics 368, desktop 42 tests pass, as on
+  0.8.8), and four real bugs `fogu check` now sees were fixed there (`fpga` simulator, the RS-485 example,
+  `desktop`'s PE writer and update manifest). `tests/cli.rs` had one such program.
+- `fogu doc` shows a path relative to the current folder when one of the two is a symbolic link (macOS's
+  `/var` and `/private/var`).
+- **`deepClone()` / `types.clone` on deep values inside a task**: the copy walks the value with a work list
+  instead of recursion, so 100 000 nested levels are copied on a task's stack (the recursive copy overflowed
+  it). Test `copies_graph` (cycles through maps, tuples and structs, closures, depth in a task). Known gap,
+  older than this release: freeing a list nested about a million levels deep inside a task still overflows
+  the task's stack.
+- **`tls.selfSigned` / `security.selfSigned` certificates are accepted by macOS**: they now declare the
+  `serverAuth` and `clientAuth` key usages; without them the macOS verifier refused them ("The extended key
+  usage is not valid"), so `http.get` with `{ ca }` failed against a Fogu HTTPS server (0.8.8 too).
+  `tests/spec/tls.fg` waits at most 10 s for its client task instead of forever.
+- **An HTTP server's error answer is no longer lost to a reset** (plain servers on macOS and Windows; on Linux
+  those with static mounts or Socket.IO, or under `FOGU_HTTP=threads` — the servers built on hyper): a request refused before it was read (431 for headers
+  over `maxHeaderBytes`, 400) was answered and the socket closed with request bytes still unread, so the
+  kernel sent a reset and the client often saw `Connection reset by peer` instead of the answer (0 of 9 runs
+  of `http_serve.fg` got the 431 on 0.8.10 before the fix, 3 of 9 on 0.8.8). The server now closes such a
+  connection as nginx and Go do: a FIN after the answer, then what the client still sends is read and
+  dropped, for at most a second and a megabyte. A connection that ends normally pays nothing (9 of 9).
+
 
 ### Changed (incompatible)
 

@@ -15,6 +15,8 @@
 // * --installer: the app is staged into the Rust crate and compiled into it
 //   (`cargo tauri build`), which gives Tauri's installers (.msi, .deb, .dmg…).
 import fs from "fogu:fs"
+// all or nothing on a crash or a power cut (fs.writeAtomic, Fogu 0.8.10); writeText before it
+const writeFile = fs["writeAtomic"] ?? fs.writeText
 import http from "fogu:http"
 import json from "fogu:json"
 import path from "fogu:path"
@@ -273,7 +275,7 @@ fn cargoFeatures(features, privateApi = true) {
     if features == nil && privateApi {
         return "", nil
     }
-    const list = []
+    let list = []
     for f in features ?? ["network"] {
         if !AREAS.contains(f) {
             return nil, error(`unknown feature '${f}' (one of: ${AREAS.join(", ")})`)
@@ -320,7 +322,7 @@ export fn moduleArea(module: str) {
 // (network); "full" is all of them; an area brings the ones it is built with
 // (database → rpc, ai → media and network).
 export fn hostAreas(features) {
-    const out = []
+    let out = []
     for f in features ?? ["network"] {
         const add = match f {
             "full" => ALL_AREAS
@@ -341,11 +343,11 @@ export fn hostAreas(features) {
 // [{ module, area, file }] (file: relative to the app). `features`: the host's
 // feature list (nil = the default).
 export fn missingAreas(app: str, features, skip = []) {
-    const have = hostAreas(features)
-    const skipAbs = skip.map((p) => path.normalize(path.absolute(p)))
+    let have = hostAreas(features)
+    let skipAbs = skip.map((p) => path.normalize(path.absolute(p)))
     const appAbs = path.normalize(path.absolute(app))
-    const out = []
-    const seen = {}
+    let out = []
+    let seen = {}
     for f in Fogu.glob(path.join(app, "**", "*.fg")).sort() {
         const abs = path.normalize(path.absolute(f))
         const rel = abs.slice(len(appAbs) + 1).replace("\\", "/")
@@ -375,8 +377,8 @@ export fn missingAreasReport(missing, features) {
     if len(missing) == 0 {
         return []
     }
-    const lines = []
-    const wanted = (features ?? ["network"]).slice(0)
+    let lines = []
+    let wanted = (features ?? ["network"]).slice(0)
     for m in missing {
         lines.push(`${m.file} imports fogu:${m.module}, which is in the "${m.area}" area: the host does not have it (its areas: ${hostAreas(features).join(", ")})`)
         if !wanted.contains(m.area) {
@@ -418,7 +420,7 @@ export fn featureKey(features) {
     if features == nil {
         return "default"
     }
-    const list = []
+    let list = []
     for f in features {
         if !list.contains(f) {
             list.push(f)
@@ -435,7 +437,7 @@ export fn featureKey(features) {
 // builds, a team share, a CI cache), then hosts/ of the library (the hosts
 // that come with the package).
 export fn prebuiltRoots(lib: str) {
-    const roots = []
+    let roots = []
     const own = process.env("FOGU_DESKTOP_HOSTS") ?? ""
     if own.trim() != "" {
         roots.push(path.absolute(own.trim()))
@@ -448,7 +450,7 @@ export fn prebuiltRoots(lib: str) {
 // <root>/<platform>/ has the default areas (network);
 // <root>/<platform>-<area>+<area>/ those areas; <root>/<platform>-full/ all.
 export fn prebuiltHosts(root: str, platform: str, exeName: str) {
-    const out = []
+    let out = []
     if !fs.isDir(root) {
         return out
     }
@@ -547,7 +549,7 @@ export fn host(opts) {
     const cacheRoot = path.join(foguHome(), "desktop", "hosts", libManifest.version, target ?? "native")
     const cached = fn(prof) {
         // (older versions named the folder after the list as given)
-        const keys = [featKey]
+        let keys = [featKey]
         if opts.features != nil && !keys.contains(opts.features.join("+")) {
             keys.push(opts.features.join("+"))
         }
@@ -596,13 +598,13 @@ export fn host(opts) {
     }
     const hasTool = opts.has ?? has
     if !hasTool("cargo") {
-        const there = []
+        let there = []
         for root in prebuiltRoots(lib) {
             for h in prebuiltHosts(root, platform, exeName) {
                 there.push(`${h.name} (${h.areas.join(", ")})`)
             }
         }
-        const found = match len(there) {
+        let found = match len(there) {
             0 => `none for ${platform} in ${prebuiltRoots(lib).join(", ")}`
             _ => there.join("; ")
         }
@@ -705,7 +707,7 @@ export fn prepare(app) {
 // The worker modules of an app (relative paths): fogu.json "desktop.workers"
 // plus every desktop.worker("<file>.fg") with a literal path in its sources.
 export fn workerFiles(app, desk, skip = []) {
-    const found = []
+    let found = []
     for w in (desk ?? {}).workers ?? [] {
         found.push(str(w))
     }
@@ -794,7 +796,7 @@ export fn signUpdate(app, desk, exePath, triple, version) {
     const latest = path.join(path.dirname(exePath), "latest.json")
     let doc = { version: version, platforms: {} }
     if fs.isFile(latest) {
-        const [old, perr] = json.parse(fs.readText(latest)?)
+        let [old, perr] = json.parse(fs.readText(latest)?)
         if perr == nil && old.version == version {
             doc = old
         }
@@ -809,7 +811,7 @@ export fn signUpdate(app, desk, exePath, triple, version) {
     }
     const key2 = platformKey(triple)
     doc.platforms[key2] = { url: path.basename(exePath), sha256: sum, signature: sig, size: fs.stat(exePath)?.size }
-    fs.writeText(latest, json.stringify(doc) + "\n")?
+    writeFile(latest, json.stringify(doc) + "\n")?
     print(`update: signed for ${key2} → ${latest} (upload it with ${path.basename(exePath)} to ${u.endpoint ?? "the endpoint"})`)
     return latest, nil
 }
@@ -829,7 +831,7 @@ export fn inUse(file: str) {
 // running program does not fail, only replacing it does). false elsewhere.
 export fn imageRunning(image: str) {
     let tool = "tasklist"
-    const opts = {}
+    let opts = {}
     if Fogu.os != "windows" {
         tool = "tasklist.exe"
         if shell.which(tool) == nil || !fs.isDir("/mnt/c") {
@@ -958,7 +960,7 @@ export fn build(opts) {
     const id = packaging.identity(p)
 
     // what Tauri bakes into the executable (merged over runtime/tauri.conf.json)
-    const tauriConfig = { productName: desk.title ?? name, version: version, identifier: identifier }
+    let tauriConfig = { productName: desk.title ?? name, version: version, identifier: identifier }
     if devUrl != "" {
         // the window opens devUrl (the crate is built without Tauri's
         // custom-protocol feature, so devUrl applies), and the page there may
@@ -1000,7 +1002,7 @@ export fn build(opts) {
     }
     let built = nil
     let hostDir = nil
-    const files = []
+    let files = []
 
     if !installer {
         // ---------- the generic host + the app as an appended bundle ----------
@@ -1033,7 +1035,7 @@ export fn build(opts) {
             fs.removeAll(outTmp)?
         }
         const fogu = foguBin()?
-        const args = ["build", "--compile", entry, "--runtime", runtime, "-o", outTmp, "--embed", uiRel + "/**", "--embed", ".fogu-desktop.json"]
+        let args = ["build", "--compile", entry, "--runtime", runtime, "-o", outTmp, "--embed", uiRel + "/**", "--embed", ".fogu-desktop.json"]
         // icons/ (the app icon, tray icons: desktop.tray({ icon: "icons/tray.png" }))
         if fs.isDir(path.join(app, "icons")) && len(fs.list(path.join(app, "icons"))?) > 0 {
             args.push("--embed")

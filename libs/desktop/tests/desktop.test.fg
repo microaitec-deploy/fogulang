@@ -5,7 +5,7 @@
 import { test, expect } from "fogu:test"
 import desktop from "../main.fg"
 
-const sent = []
+let sent = []
 desktop.capture(fn(name, data) { sent.push({ name: name, data: data }) })
 
 fn reset() {

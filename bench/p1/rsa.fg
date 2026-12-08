@@ -1,0 +1,64 @@
+// P1.5 — RSA signatures and the other tasks: how long a signature takes alone and
+// with a task alive, and how late a 1 ms ticker runs while signatures are made.
+//   fogu bench/p1/rsa.fg [bits = 2048] [signatures = 300]
+import crypto from "fogu:crypto"
+import time from "fogu:time"
+
+fn arg(i, fallback) {
+    if Fogu.args.len() > i { return Fogu.args[i] }
+    return fallback
+}
+let bits = int(arg(0, "2048"))
+let count = int(arg(1, "300"))
+let pair = crypto.generateKeyPair("rsa", { bits: bits })
+let data = "x".repeat(256)
+
+fn pct(xs, p) {
+    let s = xs.sort((a, b) => a < b)
+    if s.len() == 0 { return 0.0 }
+    let rank = int(p * float(s.len()))
+    if rank >= s.len() { rank = s.len() - 1 }
+    return s[rank]
+}
+fn signs(n) {
+    let each = []
+    for i in 0..n {
+        let t = time.monotonic()
+        crypto.sign("RS256", pair.privateKey, data)?
+        each.push((time.monotonic() - t) * 1e6)
+    }
+    return each
+}
+fn ticker(late, stopped) {
+    fg () => {
+        while !stopped[0] {
+            let t = time.monotonic()
+            time.delay(1ms)
+            late.push((time.monotonic() - t - 0.001) * 1e6)
+        }
+    }()
+}
+let f = (x) => str(int(x))
+
+// the ticker with nothing else to do: what "late" means on this machine
+let idle = []
+let stop0 = [false]
+ticker(idle, stop0)
+time.delay(500ms)
+stop0[0] = true
+time.delay(5ms)
+
+let alone = signs(count)
+
+let late = []
+let stop1 = [false]
+ticker(late, stop1)
+let busy = signs(count)
+stop1[0] = true
+time.delay(5ms)
+
+print(`RSA-${bits} RS256, ${count} signatures`)
+print(`sign alone:        p50 ${f(pct(alone, 0.5))} µs, p99 ${f(pct(alone, 0.99))} µs`)
+print(`sign with a task:  p50 ${f(pct(busy, 0.5))} µs, p99 ${f(pct(busy, 0.99))} µs`)
+print(`ticker idle:       late p50 ${f(pct(idle, 0.5))} µs, p99 ${f(pct(idle, 0.99))} µs, max ${f(pct(idle, 1.0))} µs`)
+print(`ticker while signing: late p50 ${f(pct(late, 0.5))} µs, p99 ${f(pct(late, 0.99))} µs, max ${f(pct(late, 1.0))} µs (${late.len()} ticks)`)

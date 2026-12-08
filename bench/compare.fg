@@ -44,8 +44,13 @@ fn pad(s, n) {
 
 fn loadavg() {
     const text, err = fs.readText("/proc/loadavg")
-    if err != nil { return -1.0 }
-    return float(text.split(" ")[0])
+    if err == nil { return float(text.split(" ")[0]) }
+    // macOS has no /proc: "{ 3.81 9.45 15.56 }", with a comma in some locales
+    const r, rerr = process.run("sysctl", ["-n", "vm.loadavg"])
+    if rerr != nil || !r.ok { return -1.0 }
+    const parts = r.stdout.trim().split(" ")
+    if parts.len() < 2 { return -1.0 }
+    return float(parts[1].replace(",", "."))
 }
 
 fn usage() {
@@ -120,11 +125,13 @@ for name in programs {
     }
     const expected = warm[1]
     once(binB, flagsB, file, nil)
-    const times = { A: [], B: [] }
+    let times = { A: [], B: [] }
     let why = []
     let round = 0
+    let loads = []
     while times.A.len() < runs || times.B.len() < runs {
         // A B B A, then B A A B
+        loads.push(loadavg())      // the load before each round, outside the timed runs
         const order = pick(round % 2 == 0, ["A", "B", "B", "A"], ["B", "A", "A", "B"])
         for who in order {
             if times[who].len() >= runs { continue }
@@ -152,7 +159,8 @@ for name in programs {
     const ratio = b.median / a.median
     const f = (x) => str(int(x * 10.0) / 10.0)
     print(`${pad(name, 14)}${f(a.median)} ms  ${f(a.p95)}  ${f(a.spread)}x   ${f(b.median)} ms  ${f(b.p95)}  ${f(b.spread)}x   ${str(int(ratio * 1000.0) / 1000.0)}`)
-    results.push({ program: name, A: a, B: b, ratio: ratio, rejected: why })
+    // every run, in the order it was made: for percentiles, a bootstrap, drift over time
+    results.push({ program: name, A: a, B: b, ratio: ratio, rejected: why, times: times, loads: loads })
 }
 const load1 = loadavg()
 print("")

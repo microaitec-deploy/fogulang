@@ -1,0 +1,20 @@
+// Rewrites one file forever; each version is "<n> <sha256 of body>\n<body>".
+// Run by crash.py, which kills it at random and checks what is left.
+import fs from "fogu:fs"
+import crypto from "fogu:crypto"
+
+const path = Fogu.args[0]
+const mode = Fogu.args[1] ?? "atomic"       // atomic | plain
+const size = int(Fogu.args[2] ?? "200000")?
+let n = 0
+while true {
+    n += 1
+    const body = str(n).repeat(size / str(n).len() + 1).slice(0, size)
+    const text = `${n} ${crypto.hash("sha256", body)}\n${body}`
+    if mode == "atomic" {
+        fs.writeAtomic(path, text)?
+    } else {
+        fs.writeText(path, text, { sync: mode == "plain" })?
+    }
+    fs.writeAtomic(path + ".done", str(n))?  // the last version that returned (synced)
+}

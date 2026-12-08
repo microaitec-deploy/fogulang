@@ -1,0 +1,40 @@
+// Statements from 20 tasks for `secs` seconds while restart.sh restarts the server.
+// Prints how many failed and how long the database was unusable.
+import sql from "fogu:sql"
+import time from "fogu:time"
+
+const url = Fogu.env.FOGU_PG_URL ?? "postgres://fogu:fogu@127.0.0.1:55432/fogu"
+const secs = float(Fogu.args[0] ?? "20")?
+const db = sql.open(url, { connectTimeout: 2s })?
+let ok = 0
+let failed = 0
+let firstFail = -1.0
+let lastFail = -1.0
+let reasons = {}
+const t0 = time.monotonic()
+const done = chan(20)
+for w in 0..20 {
+    fg () => {
+        while time.monotonic() - t0 < secs {
+            const r, e = db.one("SELECT $1::int + 1 AS v", [w])
+            const now = time.monotonic() - t0
+            if e == nil && r.v == w + 1 {
+                ok += 1
+            } else {
+                failed += 1
+                if firstFail < 0 { firstFail = now }
+                lastFail = now
+                const why = str(e).replace("error: sql.one: ", "").slice(0, 90)
+                reasons[why] = (reasons[why] ?? 0) + 1
+            }
+            time.delay(20ms)
+        }
+        done <- true
+    }()
+}
+for w in 0..20 { <-done }
+print(`ok ${ok}, failed ${failed}`)
+if failed > 0 {
+    print(`failures from ${int(firstFail * 1000)}ms to ${int(lastFail * 1000)}ms`)
+    for k, v in reasons { print(`  ${v} x ${k}`) }
+}

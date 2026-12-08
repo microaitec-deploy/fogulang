@@ -349,7 +349,7 @@ fn startApp(exe) {
     }
     // WSLENV: WSL passes a variable to a Windows program only when it is listed
     // there (the user's own list is kept)
-    const wslenv = ["FOGU_DESKTOP_PROGRAM_DIR", "FOGU_DESKTOP_DEV_URL", "FOGU_DESKTOP_RELOAD", "FOGU_DESKTOP_UI_DIR"]
+    let wslenv = ["FOGU_DESKTOP_PROGRAM_DIR", "FOGU_DESKTOP_DEV_URL", "FOGU_DESKTOP_RELOAD", "FOGU_DESKTOP_UI_DIR"]
     if (process.env("WSLENV") ?? "") != "" {
         wslenv.push(process.env("WSLENV"))
     }
@@ -358,7 +358,7 @@ fn startApp(exe) {
         true => "1"
         _ => ""
     }
-    const env = { FOGU_DESKTOP_PROGRAM_DIR: dir, FOGU_DESKTOP_DEV_URL: url, FOGU_DESKTOP_RELOAD: reload, WSLENV: wslenv.join(":") }
+    let env = { FOGU_DESKTOP_PROGRAM_DIR: dir, FOGU_DESKTOP_DEV_URL: url, FOGU_DESKTOP_RELOAD: reload, WSLENV: wslenv.join(":") }
     if plainUi {
         // no dev server: the host serves the UI folder itself
         env.FOGU_DESKTOP_DEV_URL = ""
@@ -409,9 +409,9 @@ fn stopApp(exe) {
 
 // The Fogu side: every file of the app but the UI, dist and dependencies
 fn signature() {
-    const parts = []
+    let parts = []
     const skip = ["node_modules", "dist", ".git", ".desktop-data", "target", ".bundle", "fogu_modules"]
-    const dirs = [app]
+    let dirs = [app]
     while len(dirs) > 0 {
         const dir = dirs.pop()
         // (fs.list returns a list: destructuring it would take its items)

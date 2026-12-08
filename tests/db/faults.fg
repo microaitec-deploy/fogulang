@@ -1,0 +1,55 @@
+// The pool under pressure and after failures. Needs a server: sh tests/db/run.sh
+import sql from "fogu:sql"
+import time from "fogu:time"
+
+const url = Fogu.env.FOGU_PG_URL ?? "postgres://fogu:fogu@127.0.0.1:55432/fogu"
+
+// 1. every connection busy: a statement waits up to connectTimeout, then fails clearly
+const db = sql.open(url, { pool: 2, connectTimeout: 500ms })?
+const held = chan(2)
+for i in 0..2 {
+    fg () => {
+        db.begin()?                  // this task keeps a connection until commit
+        held <- true
+        db.exec("SELECT pg_sleep(1.2)")?
+        db.commit()?
+    }()
+}
+<-held
+<-held
+const t0 = time.monotonic()
+const _, busy = db.one("SELECT 1 AS one")
+const waited = time.monotonic() - t0
+print("busy:", busy != nil, waited >= 0.4 && waited < 1.0)
+print("busy says:", str(busy).contains("timed out") || str(busy).contains("timeout"))
+time.delay(1s)
+const after = db.one("SELECT 2 AS two")?
+print("after:", after.two)
+
+// 2. the server ends a connection (a restart, an admin, a proxy)
+const one = sql.open(url, { pool: 1 })?
+const pid = (one.one("SELECT pg_backend_pid() AS pid")?).pid
+const admin = sql.open(url, { pool: 1 })?
+const killed = admin.one("SELECT pg_terminate_backend($1) AS ok", [pid])?
+print("terminated:", killed.ok)
+time.delay(1100ms)
+// idle for more than a second: pinged first, so the dead connection is replaced
+const r1, e1 = one.one("SELECT 3 AS three")
+print("next statement:", if e1 == nil { str(r1.three) } else { str(e1) })
+const four = one.one("SELECT 4 AS four")?
+print("and then:", four.four)
+const pid2 = (one.one("SELECT pg_backend_pid() AS pid")?).pid
+print("new connection:", pid2 != pid)
+
+// 3. many tasks on a small pool: all served, none lost
+const small = sql.open(url, { pool: 3 })?
+const done = chan(50)
+for i in 0..50 {
+    fg () => {
+        const r = small.one("SELECT $1::int * 2 AS v, pg_sleep(0.01) AS s", [i])?
+        done <- r.v
+    }()
+}
+let total = 0
+for i in 0..50 { total += <-done }
+print("50 tasks on 3 connections:", total)

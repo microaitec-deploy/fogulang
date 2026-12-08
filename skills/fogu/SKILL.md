@@ -79,8 +79,8 @@ fn total(...xs) { return xs.reduce((a, b) => a + b, 0) }    // variadic
   that contain themselves print as `[...]`/`{...}` and compare without looping.
   Missing map keys read as `nil`; `a?.b?.c` stops at `nil`; `x ?? default` replaces `nil`.
 - Lists: `push pop shift unshift insert remove first last contains index_of join
-  reverse slice concat sort map filter each find any all reduce`, `xs[-1]`, `len(xs)`.
-  Maps: `keys values entries has get set remove merge clone`; add a key with `m.k = v`.
+  reverse slice concat sort map filter each find any all reduce clone deepClone`, `xs[-1]`, `len(xs)`.
+  Maps: `keys values entries has get set remove merge clone deepClone`; add a key with `m.k = v`.
   `m.has(k)` is always the method, even when the map has a key `"has"`: a key hides
   a method of the same name only when it holds a **function** (a map used as a
   namespace, `api.get(id)`). Read such a key with `m["has"]` or `m.has` (no call).
@@ -113,8 +113,15 @@ fn total(...xs) { return xs.reduce((a, b) => a + b, 0) }    // variadic
   with everything inside it: `xs.push(1)`, `m.k = 1`, a method that assigns `this.x`,
   or a function that changes the value it is given, all fail with
   `cannot change a value held by a const`. Use `let` for anything that changes
-  (an accumulator, a stateful struct instance, a `vm` sandbox); copy with
-  `xs.slice(0)` / `m.clone()` (shallow). Native objects and buffers are not frozen.
+  (an accumulator, a stateful struct instance, a `vm` sandbox) **and for a value
+  another object also holds** (`let chip = bus.attach(…)`, `let rows = this.rows`):
+  a `const` would freeze that object's state too. `clone()` copies one level (the
+  values inside stay the const's); `deepClone()` copies everything and is never
+  frozen. Native objects and buffers are not frozen. `FOGU_CONST_TRACE=1` makes the
+  error name the `const` that froze the value; `fogu check` (W0007) reports the
+  writes it can see, also through `const t = xs[i]`, `for x in xs` and `clone()`.
+- Files a program must never find half written (state, config, indexes):
+  `fs.writeAtomic(path, data)` (temporary file, sync, rename, folder sync), not `writeText`.
 
 ```fogu
 struct Point {

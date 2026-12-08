@@ -325,7 +325,8 @@ impl Environment {
             if !context && (e.stable || e.module.is_some()) {
                 return false;
             }
-            // a bounded look: a big structure is not worth it here
+            // a bounded look into containers: a big structure is not worth walking
+            // here, and does not hide the functions bound next to it
             let mut budget = 256usize;
             let mut n = 0usize;
             let found = if e.is_small {
@@ -614,38 +615,58 @@ impl Environment {
 
 /// How many references to the scope at `env` the value holds through function
 /// values that nothing else holds (the value itself, or inside lists, maps and
-/// structs that nothing else holds); `None` when `budget` values were not
-/// enough to tell (see [`Environment::break_cycles`]).
+/// structs that nothing else holds). The walk into containers stops after
+/// `budget` values: what it did not reach is counted as nothing, and the caller
+/// then finds a reference it cannot account for if one was there, and keeps the
+/// scope. A function value costs no budget — a helper next to a big list of the
+/// same scope is still seen (before 0.8.10 the big list alone ended the walk and
+/// the whole scope leaked on every call). `None`: a container is borrowed, so
+/// nothing can be told (see [`Environment::break_cycles`]).
 fn refs_to(v: &Value, env: *const RefCell<Environment>, budget: &mut usize) -> Option<usize> {
-    if *budget == 0 {
-        return None;
-    }
-    *budget -= 1;
     let mut n = 0;
     match v {
-        Value::Fn(f) if Rc::strong_count(f) == 1 && Rc::weak_count(f) == 0 => {
-            if f.closure.as_ref().is_some_and(|c| Rc::as_ptr(c) == env) {
+        Value::Fn(f) => {
+            if Rc::strong_count(f) == 1 && Rc::weak_count(f) == 0 && f.closure.as_ref().is_some_and(|c| Rc::as_ptr(c) == env) {
                 n = 1;
             }
         }
         Value::List(l) if Rc::strong_count(l) == 1 && Rc::weak_count(l) == 0 => {
             for x in l.try_borrow().ok()?.iter() {
+                if !spend(budget) {
+                    break;
+                }
                 n += refs_to(x, env, budget)?;
             }
         }
         Value::Map(m) if Rc::strong_count(m) == 1 && Rc::weak_count(m) == 0 => {
             for x in m.try_borrow().ok()?.values() {
+                if !spend(budget) {
+                    break;
+                }
                 n += refs_to(x, env, budget)?;
             }
         }
         Value::Struct(s) if Rc::strong_count(s) == 1 && Rc::weak_count(s) == 0 => {
             for x in s.try_borrow().ok()?.values.iter() {
+                if !spend(budget) {
+                    break;
+                }
                 n += refs_to(x, env, budget)?;
             }
         }
         _ => {}
     }
     Some(n)
+}
+
+/// One value of a container out of the walk's budget; false when none is left.
+#[inline]
+fn spend(budget: &mut usize) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    true
 }
 
 #[cfg(test)]

@@ -41,7 +41,7 @@ use ahash::AHashMap as HashMap;
 
 use crate::runtime::ops::Sized;
 use crate::runtime::value::Str;
-use crate::runtime::value::{ModuleValue, StructInstance, Value};
+use crate::runtime::value::{ModuleValue, Value};
 
 use crate::native::object::{FoguObject, NativeObjectRef};
 use crate::native::util::{list, map, max_args, nfn_var, str_arg};
@@ -103,7 +103,7 @@ pub fn build() -> ModuleValue {
     }));
     e.insert("clone".into(), nfn_var("clone", 1, |a| {
         max_args(a, 1, "types.clone")?;
-        Ok(deep_clone(&a[0]))
+        Ok(crate::native::collections::deep_clone(&a[0]))
     }));
     ModuleValue {
         name: "fogu:types".into(),
@@ -280,46 +280,6 @@ fn deep_equal_in(a: &Value, b: &Value, seen: &mut ahash::AHashSet<(usize, usize)
                 && x.fields().all(|(k, v)| y.field(k).is_some_and(|w| deep_equal_in(v, w, seen)))
         }
         _ => crate::runtime::interpreter::values_equal(a, b),
-    }
-}
-
-fn deep_clone(v: &Value) -> Value {
-    deep_clone_in(v, &mut ahash::AHashMap::default())
-}
-
-/// `done`: the copy of each container already copied, so a value that
-/// contains itself is copied once and its copy contains the copy.
-fn deep_clone_in(v: &Value, done: &mut ahash::AHashMap<usize, Value>) -> Value {
-    if let Some(addr) = v.container_addr() {
-        if let Some(copy) = done.get(&addr) {
-            return copy.clone();
-        }
-    }
-    match v {
-        Value::List(l) => {
-            let copy = Rc::new(RefCell::new(Vec::new()));
-            done.insert(Rc::as_ptr(l) as usize, Value::List(Rc::clone(&copy)));
-            let items: Vec<Value> = l.borrow().iter().map(|x| deep_clone_in(x, done)).collect();
-            *copy.borrow_mut() = items;
-            Value::List(copy)
-        }
-        Value::Map(m) => {
-            let copy = Rc::new(RefCell::new(Default::default()));
-            done.insert(Rc::as_ptr(m) as usize, Value::Map(Rc::clone(&copy)));
-            let entries: Vec<(Str, Value)> = m.borrow().iter().map(|(k, x)| (k.clone(), deep_clone_in(x, done))).collect();
-            copy.borrow_mut().extend(entries);
-            Value::Map(copy)
-        }
-        Value::Buffer(b) => Value::buffer(b.borrow().clone()),
-        Value::Struct(s) => {
-            let layout = Rc::clone(&s.borrow().layout);
-            let copy = Rc::new(RefCell::new(StructInstance { layout, values: Vec::new() }));
-            done.insert(Rc::as_ptr(s) as usize, Value::Struct(Rc::clone(&copy)));
-            let values: Vec<Value> = s.borrow().values.iter().map(|x| deep_clone_in(x, done)).collect();
-            copy.borrow_mut().values = values;
-            Value::Struct(copy)
-        }
-        other => other.clone(),
     }
 }
 

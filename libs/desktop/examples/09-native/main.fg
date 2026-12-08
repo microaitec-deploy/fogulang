@@ -71,7 +71,7 @@ app.command("notify", fn(text) {
 
 // bytes: a Uint8Array from the page is a buffer here, and back
 app.command("reverse", fn(data) {
-    const out = []
+    let out = []
     for i in 0..len(data) {
         out.push(data[len(data) - 1 - i])
     }

@@ -16,7 +16,7 @@ const app = desktop.app({ name: "background-task", title: "Jobs (background task
 app.createBrowser({ width: 520, height: 420 })
 
 let nextId = 1
-const cancelled = {}
+let cancelled = {}
 
 // One step of real work would go here (a download, a file, a query...).
 // Waiting calls (time.delay, http, sql, process.run) let other tasks run;

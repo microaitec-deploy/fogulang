@@ -1,5 +1,6 @@
-//! `fogu:scylla` module — ScyllaDB / Apache Cassandra client (CQL), built on
-//! the official `scylla` driver.
+//! `fogu:scylla` module — the ScyllaDB client (CQL; it also reaches Apache
+//! Cassandra and other CQL servers), built on the official `scylla` driver. A
+//! client only; the one name of the module.
 //!
 //! ```fogu
 //! import scylla from "fogu:scylla"
@@ -127,13 +128,13 @@ fn connect(a: &[Value]) -> Result<Value, String> {
     if let Some(k) = &keyspace {
         b = b.use_keyspace(k, false);
     }
-    let session = rt
-        .block_on(b.build())
+    // on the runtime: the other tasks go on while the cluster is reached (R2)
+    let session = crate::native::rt::block_on(async move { b.build().await })?
         .map_err(|e| io_err!("scylla.connect: {}: {}", hosts.join(", "), e))?;
     Ok(NativeObjectRef::new(ScyllaValue {
         rt: Some(rt),
         session: Some(Arc::new(session)),
-        prepared: HashMap::new(),
+        prepared: Default::default(),
         hosts,
     })
     .to_value())
@@ -157,7 +158,8 @@ pub struct ScyllaValue {
     /// the shared runtime (the session's background tasks live there)
     rt: Option<&'static Runtime>,
     session: Option<Arc<Session>>,
-    prepared: HashMap<String, PreparedStatement>,
+    /// shared with the pollers of `start_async`, which prepare off this thread
+    prepared: std::rc::Rc<std::cell::RefCell<HashMap<String, PreparedStatement>>>,
     hosts: Vec<String>,
 }
 
@@ -192,16 +194,23 @@ impl ScyllaValue {
                 s.query_unpaged(cql.as_str(), &[] as &[CqlValue]).await.map_err(|e| io_err!("scylla.{}: {}", w, e))
             }));
         }
-        if !self.prepared.contains_key(&cql) {
+        if !self.prepared.borrow().contains_key(&cql) {
             let (rt, s) = self.parts()?;
             let p = rt
                 .block_on(s.prepare(cql.as_str()))
                 .map_err(|e| io_err!("scylla.{}: {}", what, e))?;
-            self.prepared.insert(cql.clone(), p);
+            self.prepared.borrow_mut().insert(cql.clone(), p);
         }
         let (_, s) = self.parts()?;
-        let s = Arc::clone(s);
-        let p = self.prepared[&cql].clone();
+        let p = self.prepared.borrow()[&cql].clone();
+        Self::execute(Arc::clone(s), p, &params, what)
+    }
+
+    /// The round trip of a prepared statement, its values converted to the
+    /// CQL types of its columns (here: they are the interpreter's values).
+    #[allow(clippy::type_complexity)]
+    fn execute(s: Arc<Session>, p: PreparedStatement, params: &[Value], what: &str) -> Result<std::pin::Pin<Box<dyn std::future::Future<Output = Result<QueryResult, String>> + Send>>, String> {
+        let w = what.to_string();
         let specs = p.get_variable_col_specs();
         if specs.len() != params.len() {
             return Err(format!(
@@ -276,8 +285,58 @@ impl FoguObject for ScyllaValue {
 
     /// Statements run on the shared runtime while the other tasks go on.
     fn start_async(&mut self, method: &str, args: &[Value]) -> Option<Result<Poller, String>> {
-        if !matches!(method, "execute" | "query" | "one") || !crate::native::rt::concurrent() {
+        if !matches!(method, "execute" | "query" | "one" | "use") || !crate::native::rt::concurrent() {
             return None;
+        }
+        let (_, s) = match self.parts() {
+            Ok(p) => p,
+            Err(e) => return Some(Err(e)),
+        };
+        let s = Arc::clone(s);
+        if method == "use" {
+            let ks = match str_arg(args, 0, "use") {
+                Ok(k) => k.to_string(),
+                Err(e) => return Some(Err(e)),
+            };
+            let pending = crate::native::rt::spawn(async move {
+                s.use_keyspace(ks.clone(), false).await.map(|_| ()).map_err(|e| io_err!("scylla.use: {}: {}", ks, e))
+            });
+            return Some(Ok(Box::new(move || pending.try_take().map(|r| r.map(|_| Value::Nil)))));
+        }
+        // a statement with parameters seen for the first time: prepared on the
+        // runtime too, then run (R2: no round trip waits on this thread)
+        let cql = match args.first() {
+            // with parameters (an empty list is none: the statement is not prepared)
+            Some(Value::Str(c)) if args.len() == 2 && !matches!(&args[1], Value::Nil) && !matches!(&args[1], Value::List(l) if l.borrow().is_empty()) => c.to_string(),
+            _ => String::new(),
+        };
+        if !cql.is_empty() && !self.prepared.borrow().contains_key(&cql) {
+            let params: Vec<Value> = match &args[1] {
+                Value::List(l) => l.borrow().clone(),
+                other => return Some(Err(format!("{}: params must be a list, got '{}'", method, other.type_name()))),
+            };
+            let cache = std::rc::Rc::clone(&self.prepared);
+            let (s2, text, w) = (Arc::clone(&s), cql.clone(), method.to_string());
+            let preparing = crate::native::rt::spawn(async move {
+                s2.prepare(text.as_str()).await.map_err(|e| io_err!("scylla.{}: {}", w, e))
+            });
+            let method = method.to_string();
+            let mut running: Option<crate::native::rt::Pending<Result<QueryResult, String>>> = None;
+            return Some(Ok(Box::new(move || {
+                if running.is_none() {
+                    let p = match preparing.try_take()? {
+                        Ok(p) => p,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    cache.borrow_mut().insert(cql.clone(), p.clone());
+                    match Self::execute(Arc::clone(&s), p, &params, &method) {
+                        Ok(f) => running = Some(crate::native::rt::spawn(f)),
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                let r = running.as_ref()?.try_take()?;
+                Some(r.and_then(|res| Self::finish(&method, res)))
+            })));
         }
         let fut = match self.statement(method, args) {
             Ok(f) => f,
@@ -318,7 +377,7 @@ impl FoguObject for ScyllaValue {
 impl ScyllaValue {
     /// Drops the session inside the runtime (its drop may spawn tasks).
     fn shutdown(&mut self) {
-        self.prepared.clear();
+        self.prepared.borrow_mut().clear();
         if let Some(rt) = self.rt.take() {
             let _g = rt.enter();
             self.session = None;

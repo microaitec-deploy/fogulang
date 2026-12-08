@@ -200,6 +200,7 @@ template: 2 items
 - `l.map(fn) · l.filter(fn) · l.find(fn)` → list · list · value — Functional helpers.
 - `l.any(fn) · l.all(fn) · l.each(fn)` → bool · bool · nil
 - `l.reduce(fn, initial)` → value — `fn(acc, item)` over the items.
+- `l.clone() · l.deepClone()` → list — Copies. `clone`: a new list of the same items (shared). `deepClone`: every list, map, struct, buffer and tuple inside copied too, nothing shared that can change; a value reached twice is copied once and cycles are kept. A copy is never frozen, even of a `const`.
 - `l.clear() · l.len()` → nil · int
 
 ```fogu
@@ -228,7 +229,7 @@ output:
 - `m.set(key, value) · m[key] = value` → map — `set` returns the map itself (chainable).
 - `m.remove(key)` → value — Removes and returns the value.
 - `m.merge(other)` → map — A new map; `other` wins on equal keys.
-- `m.clone()` → map — A new map with the same entries (a shallow copy: the values inside are shared).
+- `m.clone() · m.deepClone()` → map — `clone`: a new map with the same entries (a shallow copy: the values inside are shared, and stay frozen when they belong to a `const`). `deepClone`: a copy that shares nothing that can change, as for lists. Functions and native objects (connections, files) are shared by both.
 - `m.len() · m.clear()` → int · nil
 
 ```fogu
@@ -614,6 +615,7 @@ Files and folders. Failures (missing file, permission) are error values.
 - `fs.readText(path)` → str · error — Whole file as UTF-8 text.
 - `fs.readLines(path)` → list · error — Lines without line endings.
 - `fs.writeText(path, text, { sync }?)` → nil · error — Creates or replaces. `sync: true` (also on `writeBytes` and `append`): the data is on the disk (`fsync`) when the call returns. File calls never stop the other tasks: the caller waits, `fg` tasks and servers go on.
+- `fs.writeAtomic(path, text | buffer, { sync }?)` → nil · error — Replaces the file all or nothing: after a crash or a power cut it holds the old content or the new one, never a mix. The data goes to a temporary file in the same folder (so the rename never crosses file systems), is synced, renamed over the file and the folder synced. `sync: false` skips the two syncs: still all or nothing for other programs, not across a power cut. A crash before the rename can leave `. . . .tmp` in the folder. Replaces a symbolic link by the file; keeps the permissions of the file it replaces (Unix). Use it for files a program must never find half written (state, configuration, indexes).
 - `fs.sync(path)` → nil · error — `fsync` of a file, or of a folder (after a rename or a new file, so the entry survives a power cut).
 - `fs.readBytes(path) · fs.writeBytes(path, data)` → buffer · nil · error — Binary files (an `.ico`, an image…): the whole file as a `buffer`; `writeBytes` takes a buffer, a str or a list of byte ints and creates or replaces.
 - `fs.append(path, text)` → nil · error — Adds to the end (creates the file).
@@ -1654,7 +1656,7 @@ true
 import scylla from "fogu:scylla"
 ```
 
-ScyllaDB and Apache Cassandra (CQL). Statements with parameters are prepared once and cached; parameters are converted to the column types (collections, UDTs, uuid, timestamp…).
+The ScyllaDB client: one module, `fogu:scylla`, that connects to a ScyllaDB cluster (and to anything that speaks CQL, such as Apache Cassandra) — a client only, not a database. Statements with parameters are prepared once and cached; parameters are converted to the column types (collections, UDTs, uuid, timestamp…). Connecting, preparing and every statement run off the interpreter thread: other tasks go on meanwhile.
 
 - `scylla.connect("host:port" | { hosts, keyspace, user, password, singleNode, addressMap })` → Scylla · error — `addressMap` translates addresses of nodes behind Docker/NAT.
 - `db.execute(cql, params?)` → nil · error

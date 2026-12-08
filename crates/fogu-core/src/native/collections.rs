@@ -153,6 +153,8 @@ fn array_method(
     let r = (|| -> Result<Value, String> {
         Ok(match name {
             "len" => Value::Int(a.borrow().len() as i64),
+            // the numbers themselves: both copies are the same
+            "clone" | "deepClone" => wrap(a.borrow().clone()),
             "push" => {
                 let mut b = wr(a)?;
                 for v in args {
@@ -254,6 +256,9 @@ fn list_method(
     let r = (|| -> Result<Value, String> {
         Ok(match name {
             "len" => Value::Int(l.borrow().len() as i64),
+            // clone(): a new list of the same elements (shared, as map.clone())
+            "clone" => list(l.borrow().clone()),
+            "deepClone" => deep_clone(recv),
             "push" => {
                 wr(l)?.extend(args.iter().cloned());
                 recv.clone()
@@ -498,6 +503,8 @@ fn map_method(
             "clear" => { wr(m)?.clear(); Value::Nil }
             // clone(): a new map with the same entries (the values themselves are shared)
             "clone" => Value::Map(Rc::new(RefCell::new(m.borrow().clone()))),
+            // deepClone(): nothing shared that can change (`deep_clone`)
+            "deepClone" => deep_clone(&Value::Map(Rc::clone(m))),
             "merge" => {
                 let mut out = m.borrow().clone();
                 for a in args {
@@ -513,6 +520,77 @@ fn map_method(
         })
     })())
     .and_then(|r| match r { Err(e) if e == "\u{0}nomethod" => None, o => Some(o) })
+}
+
+/// A copy that shares nothing changeable with `v` (`deepClone()`, `types.clone`;
+/// `docs/architecture/copies.md`): every list, sized list, map, struct instance,
+/// buffer and tuple is copied, and the copies are never frozen. A container met
+/// twice is copied once (two references to one list stay two references to one
+/// list in the copy), so a value that contains itself is copied as such. What
+/// cannot change or cannot be copied is shared: str, numbers, functions,
+/// errors, channels, native objects (a connection, a file), modules.
+pub fn deep_clone(v: &Value) -> Value {
+    // Iterative: a list nested a million deep is copied on a task's stack too. `shell` makes
+    // each container's empty copy and queues it; the loop fills the queued copies. Only
+    // tuples inside tuples recurse (a tuple cannot be built empty, nor contain itself).
+    let mut done: HashMap<usize, Value> = HashMap::default();
+    let mut jobs: Vec<(Value, Value)> = Vec::new();
+    let top = deep_shell(v, &mut done, &mut jobs);
+    while let Some((src, dst)) = jobs.pop() {
+        match (&src, &dst) {
+            (Value::List(s), Value::List(d)) => {
+                let items: Vec<Value> = s.borrow().iter().map(|x| deep_shell(x, &mut done, &mut jobs)).collect();
+                *d.borrow_mut() = items;
+            }
+            (Value::Map(s), Value::Map(d)) => {
+                let entries: Vec<(Str, Value)> =
+                    s.borrow().iter().map(|(k, x)| (k.clone(), deep_shell(x, &mut done, &mut jobs))).collect();
+                d.borrow_mut().extend(entries);
+            }
+            (Value::Struct(s), Value::Struct(d)) => {
+                let values: Vec<Value> = s.borrow().values.iter().map(|x| deep_shell(x, &mut done, &mut jobs)).collect();
+                d.borrow_mut().values = values;
+            }
+            _ => unreachable!(),
+        }
+    }
+    top
+}
+
+/// The copy of `v` for `deep_clone`: an empty container queued in `jobs` to be filled,
+/// the copy made before (`done`, by address), or `v` itself when it cannot change.
+fn deep_shell(v: &Value, done: &mut HashMap<usize, Value>, jobs: &mut Vec<(Value, Value)>) -> Value {
+    let addr = match v {
+        Value::List(l) => Rc::as_ptr(l) as usize,
+        Value::Map(m) => Rc::as_ptr(m) as usize,
+        Value::Struct(s) => Rc::as_ptr(s) as usize,
+        Value::Array(a) => Rc::as_ptr(a) as *const u8 as usize,
+        Value::Buffer(b) => Rc::as_ptr(b) as *const u8 as usize,
+        Value::Tuple(t) => {
+            let items: Vec<Value> = t.iter().map(|x| deep_shell(x, done, jobs)).collect();
+            return Value::Tuple(items.into());
+        }
+        other => return other.clone(),
+    };
+    if let Some(copy) = done.get(&addr) {
+        return copy.clone();
+    }
+    let copy = match v {
+        Value::List(_) => Value::List(Rc::new(RefCell::new(Vec::new()))),
+        Value::Map(_) => Value::Map(Rc::new(RefCell::new(HashMap::default()))),
+        Value::Struct(s) => {
+            let layout = Rc::clone(&s.borrow().layout);
+            Value::Struct(Rc::new(RefCell::new(crate::runtime::value::StructInstance { layout, values: Vec::new() })))
+        }
+        Value::Array(a) => Value::Array(Rc::new(RefCell::new(a.borrow().clone()))),
+        Value::Buffer(b) => Value::buffer(b.borrow().clone()),
+        _ => unreachable!(),
+    };
+    done.insert(addr, copy.clone());
+    if matches!(v, Value::List(_) | Value::Map(_) | Value::Struct(_)) {
+        jobs.push((v.clone(), copy.clone()));
+    }
+    copy
 }
 
 fn str_arg<'a>(args: &'a [Value], i: usize, name: &str) -> Result<&'a str, String> {

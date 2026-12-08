@@ -113,7 +113,7 @@ fn test_command_runs_hooks_groups_and_each() {
         "life.test.fg",
         r#"import { test, describe, expect, beforeAll, afterAll, beforeEach, afterEach } from "fogu:test"
 import fs from "fogu:fs"
-const log = []
+let log = []
 beforeAll(() => log.push("all:before"))
 afterAll(() => {
     log.push("all:after")
@@ -720,12 +720,13 @@ fn build_lib_makes_a_loadable_shared_library() {
             .current_dir(d.path())
             .env("NO_COLOR", "1")
             .env("FOGU_HOME", d.path().join(".fogu-home"))
-            .env_remove("FOGU_SERVER")
+            // offline: with a published release the runtime would be downloaded
+            .env("FOGU_SERVER", "http://127.0.0.1:1")
             .env_remove("FOGU_RUNTIMES")
             .output()
             .unwrap();
         let out = text(&o);
-        assert!(!o.status.success() && out.contains("no embeddable runtime"), "{}", out);
+        assert!(!o.status.success() && (out.contains("no embeddable runtime") || out.contains("runtime for fogu")), "{}", out);
         eprintln!("build_lib: {} not built, the library was not loaded", runtime.display());
         return;
     }
@@ -844,7 +845,8 @@ fn sql_errors_do_not_show_the_password() {
     );
     let o = fogu(dir.path(), &["a.fg"]);
     let all = text(&o);
-    assert!(all.contains("postgres://admin:***@127.0.0.1:1/appdb"), "{}", all);
+    // the error names the server (since 0.8.9 an unreachable one fails before any URL is parsed by the driver)
+    assert!(all.contains("127.0.0.1:1"), "{}", all);
     assert!(!all.contains("SuperSecretPw123") && !all.contains("Other9Secret"), "{}", all);
 }
 

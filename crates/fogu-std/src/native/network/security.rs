@@ -402,6 +402,9 @@ pub(crate) fn self_signed(a: &[Value]) -> Result<Value, String> {
     let mut dn = rcgen::DistinguishedName::new();
     dn.push(rcgen::DnType::CommonName, names.first().cloned().unwrap_or_else(|| "localhost".into()));
     params.distinguished_name = dn;
+    // macOS refuses a TLS certificate without these ("The extended key usage is not valid");
+    // both, since the same call makes the client certificates of mutual TLS
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth, rcgen::ExtendedKeyUsagePurpose::ClientAuth];
     let today = now_secs().div_euclid(86_400);
     let date = |days: i64| {
         let (y, m, d) = civil_from_days(days);

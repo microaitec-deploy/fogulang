@@ -5,9 +5,9 @@
 import time from "fogu:time"
 import desktop from "../main.fg"
 
-const sent = []
+let sent = []
 desktop.capture(fn(name, data) { sent.push({ name: name, data: data }) })
-const seen = []
+let seen = []
 
 fn show(label) {
     print(label)

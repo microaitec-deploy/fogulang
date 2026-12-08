@@ -1,0 +1,6 @@
+a b A2 B2
+1 2 tuple 1
+1 2 struct
+1 2 [a, b]
+mine [] [x]
+depth 100000

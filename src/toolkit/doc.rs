@@ -163,7 +163,16 @@ fn document(file: &Path) -> Result<Option<String>, String> {
         return Ok(None);
     }
     // as the reader would write it: relative to the current folder
-    let shown = std::env::current_dir().ok().and_then(|c| file.strip_prefix(&c).ok().map(Path::to_path_buf)).unwrap_or_else(|| file.to_path_buf());
+    // (both canonical too: macOS's /var is /private/var, so a path given one way and the folder the other still match)
+    let shown = std::env::current_dir()
+        .ok()
+        .and_then(|c| {
+            file.strip_prefix(&c).ok().map(Path::to_path_buf).or_else(|| {
+                let (f, c) = (std::fs::canonicalize(file).ok()?, std::fs::canonicalize(&c).ok()?);
+                f.strip_prefix(&c).ok().map(Path::to_path_buf)
+            })
+        })
+        .unwrap_or_else(|| file.to_path_buf());
     let mut out = format!("# {}\n", shown.display().to_string().replace('\\', "/"));
     // the comment at the top of the file, when it is not the one of its first declaration
     let head = comment_block(&lines, 0);

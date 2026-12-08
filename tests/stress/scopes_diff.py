@@ -12,7 +12,11 @@ runtime/escape.rs.
 Arguments: the fogu binary, the first seed, how many programs, then the
 engines to run each program on (default --no-jit). A program that differs is
 written to scopes_diff.out/bad<seed>.fg. Not part of `cargo test` (minutes);
-run it after any change to runtime/escape.rs."""
+run it after any change to runtime/escape.rs.
+
+Every container is declared with `let`: since 0.8.9 a `const` freezes its value, and a program that
+writes to one stops there (the generator made `const` containers until 0.8.10, so each program ended
+at its first such write and compared almost nothing)."""
 import random, subprocess, sys, os
 
 HEAD = '''struct N {
@@ -95,7 +99,7 @@ class Fn:
             init = {'map': r.choice(["{}", "{ a: %s }" % self.val(1), '{ a: 1, b: %s }' % self.val(1)]),
                     'list': r.choice(["[]", "[%s]" % self.val(1), "[1, %s]" % self.val(1)]),
                     'node': "new N()", 'eq': "new E()"}[k]
-            self.emit(f"{r.choice(['const', 'const', 'let'])} {n} = {init}")
+            self.emit(f"{r.choice(['let', 'let', 'let'])} {n} = {init}")
             self.scopes[-1][n] = k
         elif c < 0.50:
             n, k = r.choice(cs)
@@ -163,10 +167,10 @@ class Fn:
     def build(self):
         self.lines.append(f"fn f{self.idx}(p) {{")
         self.emit('let out = ""')
-        self.emit('const flag = p.flag')
-        self.emit('const key = p.key')
-        self.emit('const n = p.n')
-        self.emit('const items = p.items')
+        self.emit('let flag = p.flag')
+        self.emit('let key = p.key')
+        self.emit('let n = p.n')
+        self.emit('let items = p.items')
         self.scopes[0]['out_'] = 'any'; del self.scopes[0]['out_']
         for _ in range(self.r.randint(3, 12)): self.stmt(0)
         ret = self.r.random()
@@ -187,9 +191,9 @@ def program(seed, nfn=12):
             flag = "true" if (rep % 2 == 0) else "false"
             arg = '{ id: %d, flag: %s, key: "%s", n: %d, items: [], out: nil }' % (rep, flag, r.choice(["a", "b", "z"]), rep)
             if two:
-                calls.append(f"{{\n    const p = {arg}\n    const o, v = f{i}(p)\n    print({i}, o, look(v), look(p), look(K))\n    G.push(v)\n}}")
+                calls.append(f"{{\n    let p = {arg}\n    let o, v = f{i}(p)\n    print({i}, o, look(v), look(p), look(K))\n    G.push(v)\n}}")
             else:
-                calls.append(f"{{\n    const p = {arg}\n    const v = f{i}(p)\n    print({i}, look(v), look(p), look(K))\n    G.push(v)\n}}")
+                calls.append(f"{{\n    let p = {arg}\n    let v = f{i}(p)\n    print({i}, look(v), look(p), look(K))\n    G.push(v)\n}}")
     out += calls
     out.append("print(dump(G, 0))")
     return "\n".join(out) + "\n"

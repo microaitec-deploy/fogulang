@@ -92,6 +92,24 @@ impl NativeContext {
         self.modules.borrow().contains_key(name)
     }
 
+    /// The built-in module meant by a name that is not one (`scylladb`,
+    /// `htpp`): one it starts with, or one a typo or two away.
+    pub fn similar_module(&self, name: &str) -> Option<String> {
+        let mods = self.modules.borrow();
+        let mut names: Vec<&String> = mods.keys().collect();
+        names.sort();
+        if let Some(n) = names.iter().filter(|n| n.len() >= 3 && name.starts_with(n.as_str())).max_by_key(|n| n.len()) {
+            return Some(n.to_string());
+        }
+        let max = (name.chars().count() / 3).clamp(1, 2);
+        names
+            .into_iter()
+            .map(|n| (crate::runtime::resolver::distance(name, n), n))
+            .filter(|(d, _)| *d <= max)
+            .min()
+            .map(|(_, n)| n.clone())
+    }
+
     pub fn get_module(&self, name: &str) -> Option<Rc<ModuleValue>> {
         let build = match self.modules.borrow().get(name)? {
             Slot::Built(m) => return Some(Rc::clone(m)),

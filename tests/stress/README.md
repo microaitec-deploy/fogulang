@@ -14,7 +14,7 @@ bytecode VM):
 | `errors_storm` | half a million errors propagated with `?` through three calls |
 | `arithmetic_limits` | integer overflow in a function every engine has compiled |
 | `channel_waiters` | 20 000 tasks blocked on one channel at once (senders, receivers, `select`): wake-ups stay linear |
-| `closures_local` | 200 000 calls of a handler with local helpers and closures kept in its scope: memory stays flat |
+| `closures_local` | 200 000 calls of a handler with local helpers and closures kept in its scope, then 10 000 calls each with a local list and map of 250, 260, 300 and 1000 items next to a helper: memory stays flat (the big ones grew by hundreds of MB before 0.8.10) |
 
 `scopes_diff.py` is apart: a differential test of scope-end emptying (random programs, the same
 output with `FOGU_SCOPES=load` and `FOGU_SCOPES=0`), to run after any change to `runtime/escape.rs`:

@@ -1,13 +1,18 @@
 // A function stored in the scope it was created in (a local helper of a
 // handler, a nested fn, a closure kept in a struct or map of the scope) is freed
 // with that scope when nothing else holds it: memory stays flat over many calls.
-// (Measured with /proc/self/statm where there is one; elsewhere it only runs.)
+// (Measured with /proc/self/statm where there is one, else with ps; -1: it only runs.)
 import fs from "fogu:fs"
+import process from "fogu:process"
 
 fn rss_kb() {
-    if !fs.exists("/proc/self/statm") { return -1 }
-    const fields = fs.readText("/proc/self/statm")?.split(" ")
-    return int(fields[1]) * 4
+    if fs.exists("/proc/self/statm") {
+        const fields = fs.readText("/proc/self/statm")?.split(" ")
+        return int(fields[1]) * 4
+    }
+    const r, err = process.run("ps", ["-o", "rss=", "-p", str(process.pid)])
+    if err != nil || !r.ok { return -1 }
+    return int(r.stdout.trim())
 }
 
 struct Holder { f = nil }
@@ -34,6 +39,18 @@ fn handler(i) {
     return fmt(helper(2) + h.f(i) + m.get())
 }
 
+// The same with a big list and a big map in the scope. Until 0.8.10 the look for the
+// helper gave up after 256 values of any kind, so a big value next to it hid it: a
+// handler that built 300 rows kept about 8 KB on every call (180 MB in 20 000).
+fn bigHandler(n) {
+    let rows = []
+    for i in 0..n { rows.push(i) }
+    let byId = {}
+    for i in 0..n { byId[str(i)] = i }
+    const fmt = (x) => `rows ${x}`
+    return fmt(rows.len() + byId.len())
+}
+
 // a closure that escapes is kept, of course
 fn counter() {
     let n = 0
@@ -54,3 +71,13 @@ c()
 print(c())
 // 200 000 calls used to keep about 200 MB
 print("flat", before < 0 || after - before < 20000)
+
+// sizes on both sides of the look's budget of 256 values
+for n in [250, 260, 300, 1000] { for i in 0..2000 { bigHandler(n) } }
+const bigBefore = rss_kb()
+let bigLast = ""
+for n in [250, 260, 300, 1000] { for i in 0..10000 { bigLast = bigHandler(n) } }
+const bigAfter = rss_kb()
+print(bigLast)
+// 40 000 calls used to keep about 900 MB
+print("big flat", bigBefore < 0 || bigAfter - bigBefore < 20000)

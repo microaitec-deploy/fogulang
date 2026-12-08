@@ -693,6 +693,10 @@ impl Interpreter {
                     self.check_var(name, &value, t, &env)?;
                 }
                 if !*mutable {
+                    if super::value::tracing() {
+                        let (f, l) = self.error_location();
+                        super::value::note_const_site(&f, l);
+                    }
                     super::value::freeze(&value);
                 }
                 self.declare(&env, name, value.clone(), *mutable)?;
@@ -881,6 +885,10 @@ impl Interpreter {
             }
             let x = items.get(i).cloned().unwrap_or(Value::Nil);
             if !*mutable {
+                if super::value::tracing() {
+                    let (f, l) = self.error_location();
+                    super::value::note_const_site(&f, l);
+                }
                 super::value::freeze(&x);
             }
             self.declare(&env, n, x, *mutable)?;
@@ -906,6 +914,10 @@ impl Interpreter {
             }
         }
         if !*mutable {
+            if super::value::tracing() {
+                let (f, l) = self.error_location();
+                super::value::note_const_site(&f, l);
+            }
             super::value::freeze(&value);
         }
         self.declare(&env, name, value, *mutable)?;

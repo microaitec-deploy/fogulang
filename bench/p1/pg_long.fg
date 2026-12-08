@@ -1,0 +1,131 @@
+// P1.1 / P1.3 — PostgreSQL for a long time: 20 tasks on a pool of 5, mixed work.
+//   fogu bench/p1/pg_long.fg [seconds = 600] [window = 30]
+// Needs a server (sh tests/db/run.sh starts one). Per window: statements, failures,
+// latency p50 / p99 / max and this process's memory. Finishing is not passing: read
+// the windows — memory must level off, p99 must not grow, failures must be 0.
+import sql from "fogu:sql"
+import time from "fogu:time"
+import process from "fogu:process"
+
+let url = Fogu.env["FOGU_PG_URL"] ?? "postgres://fogu:fogu@127.0.0.1:55432/fogu"
+fn arg(i, fallback) {
+    if Fogu.args.len() > i { return Fogu.args[i] }
+    return fallback
+}
+let secs = float(arg(0, "600"))
+let window = float(arg(1, "30"))
+let db = sql.open(url, { pool: 5, connectTimeout: 5s })?
+db.exec("DROP TABLE IF EXISTS p1_long; CREATE TABLE p1_long (id serial PRIMARY KEY, task int, body text, at timestamptz DEFAULT now())")?
+
+fn rss() {
+    let r, err = process.run("ps", ["-o", "rss=", "-p", str(process.pid)])
+    if err != nil || !r.ok { return -1 }
+    return int(r.stdout.trim())
+}
+fn pct(sorted, p) {
+    let n = sorted.len()
+    if n == 0 { return 0.0 }
+    let rank = int(p * float(n))
+    if rank >= n { rank = n - 1 }
+    return sorted[rank]
+}
+
+// what was done, to read the memory against: transactions, rows read and deleted
+let txBegun = 0
+let txDone = 0
+let rowsRead = 0
+let rowsDeleted = 0
+// the server's view of this program's connections, asked once per window
+let admin = sql.open(url, { pool: 1 })?
+fn connections() {
+    let r, e = admin.one("SELECT count(*) FILTER (WHERE state = 'active') AS active, count(*) FILTER (WHERE state = 'idle') AS idle, count(*) FILTER (WHERE state = 'idle in transaction') AS intx FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()")
+    if e != nil { return "?" }
+    return `${r.active}/${r.idle}/${r.intx}`
+}
+let lat = []
+let ok = 0
+let failed = 0
+let reasons = {}
+let t0 = time.monotonic()
+let done = chan(20)
+
+fn timed(work) {
+    let t = time.monotonic()
+    let _, e = work()
+    lat.push((time.monotonic() - t) * 1000.0)
+    if e == nil {
+        ok += 1
+    } else {
+        failed += 1
+        let why = str(e).slice(0, 80)
+        reasons[why] = (reasons[why] ?? 0) + 1
+    }
+}
+
+for w in 0..20 {
+    fg () => {
+        let n = 0
+        while time.monotonic() - t0 < secs {
+            n += 1
+            if n % 50 == 0 {
+                // a transaction: two statements on the task's own connection
+                timed(() => {
+                    let _, e = db.begin()
+                    if e != nil { return nil, e }
+                    txBegun += 1
+                    let _, e1 = db.run("INSERT INTO p1_long (task, body) VALUES ($1, $2)", [w, "x".repeat(200)])
+                    if e1 != nil { db.rollback(); return nil, e1 }
+                    let gone, e2 = db.run("DELETE FROM p1_long WHERE task = $1 AND id < (SELECT max(id) - 100 FROM p1_long WHERE task = $1)", [w])
+                    if e2 != nil { db.rollback(); return nil, e2 }
+                    rowsDeleted += gone
+                    let _, e3 = db.commit()
+                    if e3 == nil { txDone += 1 }
+                    return nil, e3
+                })
+            } else if n % 7 == 0 {
+                timed(() => {
+                    let rows, e = db.query("SELECT id, body, at FROM p1_long WHERE task = $1 ORDER BY id DESC LIMIT 20", [w])
+                    if e == nil { rowsRead += rows.len() }
+                    return rows, e
+                })
+            } else {
+                timed(() => db.one("SELECT $1::int + 1 AS v", [w]))
+            }
+            // most tasks keep a steady pace; four of them go idle past the pool's
+            // one-second ping threshold, so reused connections are checked first
+            if w < 4 && n % 20 == 0 { time.delay(1500ms) } else { time.delay(5ms) }
+        }
+        done <- true
+    }()
+}
+
+print("    at   statements  failed    p50 ms   p99 ms   max ms    rss KB   tx begun/done   rows read/deleted   connections active/idle/in-tx")
+let first = -1
+let last = -1
+let total = 0
+let totalFailed = 0
+let worstP99 = 0.0
+while time.monotonic() - t0 < secs {
+    time.delay(int(window * 1000.0) * 1ms)
+    let s = lat.sort((a, b) => a < b)
+    lat = []
+    let wOk = ok
+    let wFailed = failed
+    ok = 0
+    failed = 0
+    total += wOk + wFailed
+    totalFailed += wFailed
+    let mem = rss()
+    if first < 0 { first = mem }
+    last = mem
+    let p99 = pct(s, 0.99)
+    if p99 > worstP99 { worstP99 = p99 }
+    let f = (x) => str(int(x * 100.0) / 100.0)
+    print(`${int(time.monotonic() - t0)}s  ${wOk + wFailed}  ${wFailed}  ${f(pct(s, 0.5))}  ${f(p99)}  ${f(pct(s, 1.0))}  ${mem}  ${txBegun}/${txDone}  ${rowsRead}/${rowsDeleted}  ${connections()}`)
+}
+for w in 0..20 { <-done }
+print(`total ${total} statements, ${totalFailed} failed; worst window p99 ${int(worstP99 * 100.0) / 100.0} ms; rss ${first} KB -> ${last} KB`)
+for k, v in reasons { print(`  ${v} x ${k}`) }
+db.exec("DROP TABLE p1_long")?
+admin.close()
+db.close()

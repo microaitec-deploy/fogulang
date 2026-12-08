@@ -1,0 +1,75 @@
+// deepClone on graphs: cycles through several containers, tuples and structs, closures,
+// a struct's own method, and depth inside a task (docs/architecture/copies.md)
+import time from "fogu:time"
+import types from "fogu:types"
+
+// two maps that point at each other: the copy points at itself, not at the original
+let a = { name: "a" }
+let b = { name: "b", other: a }
+a.other = b
+let a2 = a.deepClone()
+a2.other.other.name = "A2"
+a2.other.name = "B2"
+print(a.name, b.name, a2.name, a2.other.name)
+
+// a cycle through a tuple: a list holding a tuple that holds the list
+fn pair(x) { return x, 1 }
+let xs = []
+xs.push(pair(xs))
+let cx = xs.deepClone()
+cx[0][0].push("more")
+print(xs.len(), cx.len(), typeof(cx[0]), cx[0][1])
+
+// a struct that refers to itself (a struct has no deepClone of its own: types.clone copies any value)
+struct Node {
+    v = 0
+    next = nil
+    new(v) { this.v = v }
+}
+let n = new Node(1)
+n.next = n
+let n2 = types.clone(n)
+n2.next.v = 2
+print(n.v, n2.v, typeof(n2))
+
+// a closure keeps the variables it captured: the copy calls the same function
+let seen = []
+let box = { f: fn(x) { seen.push(x); return seen.len() } }
+let box2 = box.deepClone()
+print(box2.f("a"), box.f("b"), seen)
+
+// a struct's own deepClone wins when it is called; inside another value it is copied field by field
+struct Q {
+    tags = []
+    deepClone() { return "mine" }
+}
+let q = new Q()
+let holder = [q]
+let h2 = holder.deepClone()
+h2[0].tags.push("x")
+print(q.deepClone(), q.tags, h2[0].tags)
+
+// a hundred thousand levels, copied on a task's stack
+fn nest(depth) {
+    let root = []
+    let cur = root
+    for i in 0..depth {
+        let next = []
+        cur.push(next)
+        cur = next
+    }
+    return root
+}
+let out = []
+fg fn() {
+    let c = nest(100000).deepClone()
+    let d = 0
+    let p = c
+    while p.len() > 0 {
+        p = p[0]
+        d = d + 1
+    }
+    out.push(d)
+}()
+while out.len() == 0 { time.delay(1ms) }
+print("depth", out[0])

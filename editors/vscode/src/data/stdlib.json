@@ -34,8 +34,8 @@
    "name": "int",
    "signature": "int(x)",
    "kind": "function",
-   "returns": "int",
-   "doc": "From a float (truncates), a numeric str or a bool. Invalid text stops the program."
+   "returns": "int · error",
+   "doc": "From a float (truncates), a numeric str or a bool. A text that is not a number gives an error value: `const [n, err] = int(text)`, or `int(text)?`."
   },
   {
    "name": "float",
@@ -1011,10 +1011,24 @@
     },
     {
      "name": "writeText",
-     "signature": "fs.writeText(path, text)",
+     "signature": "fs.writeText(path, text, { sync }?)",
      "kind": "function",
      "returns": "nil · error",
-     "doc": "Creates or replaces."
+     "doc": "Creates or replaces. `sync: true` (also on `writeBytes` and `append`): the data is on the disk (`fsync`) when the call returns. File calls never stop the other tasks: the caller waits, `fg` tasks and servers go on."
+    },
+    {
+     "name": "writeAtomic",
+     "signature": "fs.writeAtomic(path, text | buffer, { sync }?)",
+     "kind": "function",
+     "returns": "nil · error",
+     "doc": "Replaces the file all or nothing: after a crash or a power cut it holds the old content or the new one, never a mix. The data goes to a temporary file in the same folder (so the rename never crosses file systems), is synced, renamed over the file and the folder synced. `sync: false` skips the two syncs: still all or nothing for other programs, not across a power cut. A crash before the rename can leave `. . . .tmp` in the folder. Replaces a symbolic link by the file; keeps the permissions of the file it replaces (Unix). Use it for files a program must never find half written (state, configuration, indexes)."
+    },
+    {
+     "name": "sync",
+     "signature": "fs.sync(path)",
+     "kind": "function",
+     "returns": "nil · error",
+     "doc": "`fsync` of a file, or of a folder (after a rename or a new file, so the entry survives a power cut)."
     },
     {
      "name": "readBytes",
@@ -1143,7 +1157,7 @@
      "signature": "fs.createWriteStream(path, { append })",
      "kind": "function",
      "returns": "WriteStream · error",
-     "doc": "`w.write(data) · w.writeLine(data)` → bytes · error (buffered, 64 KiB), `w.flush()`, `w.close()` / `w.end(data?)`, `w.bytesWritten`.",
+     "doc": "`w.write(data) · w.writeLine(data)` → bytes · error (buffered, 64 KiB), `w.flush()`, `w.sync()` (flush, then `fsync`), `w.close()` / `w.end(data?)`, `w.bytesWritten`.",
      "type": "fs.WriteStream"
     },
     {
@@ -2236,10 +2250,10 @@
    "members": [
     {
      "name": "open",
-     "signature": "sql.open(url, { pool = 1 })",
+     "signature": "sql.open(url, { pool, connectTimeout = 10s })",
      "kind": "function",
      "returns": "Database · error",
-     "doc": "`pool`: up to that many connections, so statements of different tasks run at the same time (an in-memory SQLite database is always one). A NULL parameter works on any PostgreSQL column type.",
+     "doc": "`pool`: up to that many connections, so statements of different tasks run at the same time — 10 for a PostgreSQL/MySQL server, 1 for SQLite (one writer; an in-memory database is always one). A `BEGIN` given to `run`/`exec` opens the task's transaction like `begin()` (the task keeps one connection until `COMMIT`/`ROLLBACK`), and a session `SET`/`RESET` outside a transaction reaches every connection. A server that cannot be reached is an error at once (`cannot reach the database server at host:port`); an unknown option stops the program.",
      "type": "sql.Database"
     }
    ]
@@ -2251,10 +2265,10 @@
    "members": [
     {
      "name": "create_client",
-     "signature": "create_client({ schema, migrate, log, pool = 1 })",
+     "signature": "create_client({ schema, migrate, log, pool })",
      "kind": "function",
      "returns": "Client · error",
-     "doc": "`schema: { provider, url, models }`; `log: true` prints every SQL statement; `pool`: connections, as in `sql.open`.",
+     "doc": "`schema: { provider, url, models }`; `log: true` prints every SQL statement; `pool`: connections, as in `sql.open` (10 for a server, 1 for SQLite).",
      "type": "orm.Client"
     },
     {
@@ -2385,7 +2399,7 @@
   {
    "name": "scylla",
    "alias": "scylla",
-   "summary": "ScyllaDB and Apache Cassandra (CQL). Statements with parameters are prepared once and cached; parameters are converted to the column types (collections, UDTs, uuid, timestamp…).",
+   "summary": "The ScyllaDB client: one module, `fogu:scylla`, that connects to a ScyllaDB cluster (and to anything that speaks CQL, such as Apache Cassandra) — a client only, not a database. Statements with parameters are prepared once and cached; parameters are converted to the column types (collections, UDTs, uuid, timestamp…). Connecting, preparing and every statement run off the interpreter thread: other tasks go on meanwhile.",
    "members": [
     {
      "name": "connect",
@@ -2530,8 +2544,9 @@
      "name": "serve",
      "signature": "http.serve(port | \"ip:port\", fn(req), { tls: { cert, key }, quiet, reusePort, maxBody, maxHeaderBytes, headerTimeout, readTimeout, handlerTimeout, bodyToDisk, maxDiskBody, bodyDir }?)",
      "kind": "function",
-     "returns": "nil",
-     "doc": "`bodyToDisk: \"1mb\"`: a request body bigger than that is written to a temporary file as it arrives (memory stays at that size; a 200 MB upload kept the server at 26 MB), up to `maxDiskBody` (2 GB by default, 413 beyond it), in `bodyDir` (the system's temporary folder). Read it with `req.stream()`, `req.save(path)` or `req.form({ toDisk })`; `req.body` still works but reads the file into memory. The file goes with the request unless saved. `tls` serves HTTPS (see [fogu:tls](#fogutls)). `reusePort: true` lets several servers share the port: one per `sync.Worker` serves on several cores (the kernel spreads the connections). On Linux a plain HTTP server runs on the interpreter's own thread, one `fg` task per connection. The handler returns a response (`http.text/json/html/bytes`), a str (text), a buffer (bytes, `application/octet-stream`), any other value (JSON), nil (404) or an `error` (logged; the client gets a 500). Limits (defaults): `maxBody` (10 MB, 413), `maxHeaderBytes` (64 KB for the request line and headers, 431), `headerTimeout` (30s to send the headers; also closes idle keep-alive connections), `readTimeout` (60s for the body, 408), `handlerTimeout` (60s for the program's answer, 504; `0` = none). The request path is made canonical once, before static files, middlewares and routes see it: decoded once (`+` stays `+`), repeated slashes collapsed, `.`/`..` resolved; an encoded `/` or `\\`, a raw `\\`, a control character or a `..` above the root is a 400. A Rust panic in a handler answers that request with a 500 and the server goes on. Several servers may run in one program. Requests are answered as soon as they arrive while the program is alive — waiting in `Fogu.signal.wait()`, `time.delay`, on a channel… — and each handler runs in its own task, so one that waits does not hold the others. The address is an int port (on 127.0.0.1) or `\"0.0.0.0:8080\"`, `\"[::1]:8080\"`, `\":8080\"`. `maxBody` (10 MB, 413 beyond it) and `maxHeaderBytes` are a number of bytes or a size written out: `\"512kb\"`, `\"10mb\"`, `\"1gb\"`."
+     "returns": "Server · error",
+     "doc": "Returns the `Server`: `server.close()` stops new connections (requests in progress are answered), frees the port, and lets the program end when nothing else keeps it running; fields `port address closed`. `bodyToDisk: \"1mb\"`: a request body bigger than that is written to a temporary file as it arrives (memory stays at that size; a 200 MB upload kept the server at 26 MB), up to `maxDiskBody` (2 GB by default, 413 beyond it), in `bodyDir` (the system's temporary folder). Read it with `req.stream()`, `req.save(path)` or `req.form({ toDisk })`; `req.body` still works but reads the file into memory. The file goes with the request unless saved. `tls` serves HTTPS (see [fogu:tls](#fogutls)). `reusePort: true` lets several servers share the port: one per `sync.Worker` serves on several cores (the kernel spreads the connections). On Linux a plain HTTP server runs on the interpreter's own thread, one `fg` task per connection. The handler returns a response (`http.text/json/html/bytes`), a str (text), a buffer (bytes, `application/octet-stream`), any other value (JSON), nil (404) or an `error` (logged; the client gets a 500). Limits (defaults): `maxBody` (10 MB, 413), `maxHeaderBytes` (64 KB for the request line and headers, 431), `headerTimeout` (30s to send the headers; also closes idle keep-alive connections), `readTimeout` (60s for the body, 408), `handlerTimeout` (60s for the program's answer, 504; `0` = none). The request path is made canonical once, before static files, middlewares and routes see it: decoded once (`+` stays `+`), repeated slashes collapsed, `.`/`..` resolved; an encoded `/` or `\\`, a raw `\\`, a control character or a `..` above the root is a 400. A Rust panic in a handler answers that request with a 500 and the server goes on. Several servers may run in one program. Requests are answered as soon as they arrive while the program is alive — waiting in `Fogu.signal.wait()`, `time.delay`, on a channel… — and each handler runs in its own task, so one that waits does not hold the others. The address is an int port (on 127.0.0.1) or `\"0.0.0.0:8080\"`, `\"[::1]:8080\"`, `\":8080\"`. `maxBody` (10 MB, 413 beyond it) and `maxHeaderBytes` are a number of bytes or a size written out: `\"512kb\"`, `\"10mb\"`, `\"1gb\"`.",
+     "type": "http.Server"
     },
     {
      "name": "cookie",
@@ -2587,6 +2602,14 @@
      "returns": "App",
      "doc": "Methods return the app, so calls can be chained.",
      "type": "web.App"
+    },
+    {
+     "name": "queryAll",
+     "signature": "web.queryAll(ctx | queryString)",
+     "kind": "function",
+     "returns": "map",
+     "doc": "Every value of every query parameter, in order: `{ client_id: [\"a\", \"b\"] }`. For a protocol that must refuse a parameter sent twice (OAuth 2.0, OIDC).",
+     "type": "map"
     },
     {
      "name": "setCookie",
@@ -2816,10 +2839,10 @@
    "members": [
     {
      "name": "sign",
-     "signature": "jwt.sign(payload, key, { algorithm, keyid, expiresIn, notBefore, issuer, audience, subject, jwtid, header, noTimestamp })",
+     "signature": "jwt.sign(payload, key, { algorithm, keyid, typ, expiresIn, notBefore, issuer, audience, subject, jwtid, header, noTimestamp })",
      "kind": "function",
      "returns": "str",
-     "doc": "`key`: a secret (HS256 by default) or a PEM private key (its own algorithm by default: RS256, ES256, ES384 or EdDSA). `keyid` goes in the header as `kid`. `iat` is added; durations or seconds for times.",
+     "doc": "`typ`: the header's type (`JWT` by default; `at+jwt` for an access token of RFC 9068). A `crit` header is refused by `sign` and by `verify`. `key`: a secret (HS256 by default) or a PEM private key (its own algorithm by default: RS256, ES256, ES384 or EdDSA). `keyid` goes in the header as `kid`. `iat` is added; durations or seconds for times.",
      "type": "str"
     },
     {
@@ -3090,7 +3113,7 @@
      "kind": "function",
      "returns": "Server · error",
      "doc": "`port 0` picks a free port; `server.accept(timeout?)` → WebSocket, fields `port url`. `tls` serves `wss://` (PEM text or files; `tls.selfSigned([\"localhost\"])` for development).",
-     "type": "websocket.Server"
+     "type": "http.Server"
     },
     {
      "name": "upgrade",
@@ -3748,6 +3771,44 @@
      "returns": "buffer",
      "doc": "A C string (`nil` for NULL), or a copy of `len` bytes.",
      "type": "buffer"
+    },
+    {
+     "name": "new",
+     "signature": "ffi.new(type, count = 1)",
+     "kind": "function",
+     "returns": "Pointer",
+     "doc": "Zeroed memory for `count` values of a type, as a `*type`. Every read and write through it (and through pointers made from it) is checked against its size; it is freed by `ffi.free` or when nothing holds it, and using it after `ffi.free` is an error.",
+     "type": "ffi.Pointer"
+    },
+    {
+     "name": "free",
+     "signature": "ffi.free(pointer)",
+     "kind": "function",
+     "returns": "nil",
+     "doc": "Zeroed memory for `count` values of a type, as a `*type`. Every read and write through it (and through pointers made from it) is checked against its size; it is freed by `ffi.free` or when nothing holds it, and using it after `ffi.free` is an error."
+    },
+    {
+     "name": "ptr",
+     "signature": "ffi.ptr(value, type = \"u8\")",
+     "kind": "function",
+     "returns": "Pointer",
+     "doc": "`ptr`: a typed pointer to a Buffer (checked against the buffer, which it keeps alive), or to an address C gave (an int, `nil`; not checked: Fogu does not know the size of memory it did not make). `addr`: the address of a Pointer, a Buffer or a Callback as an int.",
+     "type": "ffi.Pointer"
+    },
+    {
+     "name": "addr",
+     "signature": "ffi.addr(value)",
+     "kind": "function",
+     "returns": "int",
+     "doc": "`ptr`: a typed pointer to a Buffer (checked against the buffer, which it keeps alive), or to an address C gave (an int, `nil`; not checked: Fogu does not know the size of memory it did not make). `addr`: the address of a Pointer, a Buffer or a Callback as an int."
+    },
+    {
+     "name": "struct",
+     "signature": "ffi.struct([[name, type], …])",
+     "kind": "function",
+     "returns": "Struct",
+     "doc": "The layout a C compiler gives a struct. A field type is a number type, `*T`, `[type, n]` (an array) or another Struct. Fields `size align fields`; `offset(field)` · `new(count = 1)` (a Pointer to zeroed instances) · `read(p, index = 0)` → map · `write(p, map, index = 0)` · `get(p, field, index = 0)` · `set(p, field, value, index = 0)` · `ptr(p, field, index = 0)`. `p` is a Pointer or a Buffer.",
+     "type": "ffi.Struct"
     },
     {
      "name": "sizeof",
@@ -5189,6 +5250,22 @@
      "doc": "`fn(acc, item)` over the items."
     },
     {
+     "name": "clone",
+     "signature": "list.clone()",
+     "kind": "function",
+     "returns": "list",
+     "doc": "Copies. `clone`: a new list of the same items (shared). `deepClone`: every list, map, struct, buffer and tuple inside copied too, nothing shared that can change; a value reached twice is copied once and cycles are kept. A copy is never frozen, even of a `const`.",
+     "type": "list"
+    },
+    {
+     "name": "deepClone",
+     "signature": "list.deepClone()",
+     "kind": "function",
+     "returns": "list",
+     "doc": "Copies. `clone`: a new list of the same items (shared). `deepClone`: every list, map, struct, buffer and tuple inside copied too, nothing shared that can change; a value reached twice is copied once and cycles are kept. A copy is never frozen, even of a `const`.",
+     "type": "list"
+    },
+    {
      "name": "clear",
      "signature": "list.clear()",
      "kind": "function",
@@ -5272,7 +5349,15 @@
      "signature": "map.clone()",
      "kind": "function",
      "returns": "map",
-     "doc": "A new map with the same entries (a shallow copy: the values inside are shared).",
+     "doc": "`clone`: a new map with the same entries (a shallow copy: the values inside are shared, and stay frozen when they belong to a `const`). `deepClone`: a copy that shares nothing that can change, as for lists. Functions and native objects (connections, files) are shared by both.",
+     "type": "map"
+    },
+    {
+     "name": "deepClone",
+     "signature": "map.deepClone()",
+     "kind": "function",
+     "returns": "map",
+     "doc": "`clone`: a new map with the same entries (a shallow copy: the values inside are shared, and stay frozen when they belong to a `const`). `deepClone`: a copy that shares nothing that can change, as for lists. Functions and native objects (connections, files) are shared by both.",
      "type": "map"
     },
     {
@@ -6635,21 +6720,21 @@
      "signature": "Database.begin()",
      "kind": "function",
      "returns": "nil · error",
-     "doc": "Transactions. A transaction belongs to the task that began it, on a connection of its own: its statements run there, while the statements of other tasks use the rest of the pool (with `pool: 1` they wait for its commit or rollback). Each task may have one open."
+     "doc": "Transactions. A transaction belongs to the task that began it, on a connection of its own: its statements run there, while the statements of other tasks use the rest of the pool (with `pool: 1` they wait for its commit or rollback). Each task may have one open; `db.run(\"BEGIN\")` … `db.run(\"COMMIT\")` does the same."
     },
     {
      "name": "commit",
      "signature": "Database.commit()",
      "kind": "function",
      "returns": "nil · error",
-     "doc": "Transactions. A transaction belongs to the task that began it, on a connection of its own: its statements run there, while the statements of other tasks use the rest of the pool (with `pool: 1` they wait for its commit or rollback). Each task may have one open."
+     "doc": "Transactions. A transaction belongs to the task that began it, on a connection of its own: its statements run there, while the statements of other tasks use the rest of the pool (with `pool: 1` they wait for its commit or rollback). Each task may have one open; `db.run(\"BEGIN\")` … `db.run(\"COMMIT\")` does the same."
     },
     {
      "name": "rollback",
      "signature": "Database.rollback()",
      "kind": "function",
      "returns": "nil · error",
-     "doc": "Transactions. A transaction belongs to the task that began it, on a connection of its own: its statements run there, while the statements of other tasks use the rest of the pool (with `pool: 1` they wait for its commit or rollback). Each task may have one open."
+     "doc": "Transactions. A transaction belongs to the task that began it, on a connection of its own: its statements run there, while the statements of other tasks use the rest of the pool (with `pool: 1` they wait for its commit or rollback). Each task may have one open; `db.run(\"BEGIN\")` … `db.run(\"COMMIT\")` does the same."
     },
     {
      "name": "driver",
@@ -7645,31 +7730,37 @@
      "name": "status",
      "signature": "Response.status",
      "kind": "property",
-     "doc": "`headers`: the first value of each (lower case)."
+     "doc": "`headers`: the first value of each (lower case). `version`: `\"HTTP/2\"` when an HTTPS server agreed to it (offered by ALPN), else `\"HTTP/1.1\"`."
     },
     {
      "name": "ok",
      "signature": "Response.ok",
      "kind": "property",
-     "doc": "`headers`: the first value of each (lower case)."
+     "doc": "`headers`: the first value of each (lower case). `version`: `\"HTTP/2\"` when an HTTPS server agreed to it (offered by ALPN), else `\"HTTP/1.1\"`."
     },
     {
      "name": "url",
      "signature": "Response.url",
      "kind": "property",
-     "doc": "`headers`: the first value of each (lower case)."
+     "doc": "`headers`: the first value of each (lower case). `version`: `\"HTTP/2\"` when an HTTPS server agreed to it (offered by ALPN), else `\"HTTP/1.1\"`."
     },
     {
      "name": "headers",
      "signature": "Response.headers",
      "kind": "property",
-     "doc": "`headers`: the first value of each (lower case)."
+     "doc": "`headers`: the first value of each (lower case). `version`: `\"HTTP/2\"` when an HTTPS server agreed to it (offered by ALPN), else `\"HTTP/1.1\"`."
     },
     {
      "name": "body",
      "signature": "Response.body",
      "kind": "property",
-     "doc": "`headers`: the first value of each (lower case)."
+     "doc": "`headers`: the first value of each (lower case). `version`: `\"HTTP/2\"` when an HTTPS server agreed to it (offered by ALPN), else `\"HTTP/1.1\"`."
+    },
+    {
+     "name": "version",
+     "signature": "Response.version",
+     "kind": "property",
+     "doc": "`headers`: the first value of each (lower case). `version`: `\"HTTP/2\"` when an HTTPS server agreed to it (offered by ALPN), else `\"HTTP/1.1\"`."
     },
     {
      "name": "json",
@@ -7712,31 +7803,37 @@
      "name": "method",
      "signature": "Request.method",
      "kind": "property",
-     "doc": "`query` is the raw query string."
+     "doc": "`query` is the raw query string. `version`: `\"HTTP/2\"` or `\"HTTP/1.1\"`. With `tls` the server offers HTTP/2 then HTTP/1.1 by ALPN (`tls.alpn` changes it); plain HTTP is HTTP/1.1. Over HTTP/2, `headers.host` is the request's authority."
     },
     {
      "name": "path",
      "signature": "Request.path",
      "kind": "property",
-     "doc": "`query` is the raw query string."
+     "doc": "`query` is the raw query string. `version`: `\"HTTP/2\"` or `\"HTTP/1.1\"`. With `tls` the server offers HTTP/2 then HTTP/1.1 by ALPN (`tls.alpn` changes it); plain HTTP is HTTP/1.1. Over HTTP/2, `headers.host` is the request's authority."
     },
     {
      "name": "query",
      "signature": "Request.query",
      "kind": "property",
-     "doc": "`query` is the raw query string."
+     "doc": "`query` is the raw query string. `version`: `\"HTTP/2\"` or `\"HTTP/1.1\"`. With `tls` the server offers HTTP/2 then HTTP/1.1 by ALPN (`tls.alpn` changes it); plain HTTP is HTTP/1.1. Over HTTP/2, `headers.host` is the request's authority."
     },
     {
      "name": "headers",
      "signature": "Request.headers",
      "kind": "property",
-     "doc": "`query` is the raw query string."
+     "doc": "`query` is the raw query string. `version`: `\"HTTP/2\"` or `\"HTTP/1.1\"`. With `tls` the server offers HTTP/2 then HTTP/1.1 by ALPN (`tls.alpn` changes it); plain HTTP is HTTP/1.1. Over HTTP/2, `headers.host` is the request's authority."
     },
     {
      "name": "body",
      "signature": "Request.body",
      "kind": "property",
-     "doc": "`query` is the raw query string."
+     "doc": "`query` is the raw query string. `version`: `\"HTTP/2\"` or `\"HTTP/1.1\"`. With `tls` the server offers HTTP/2 then HTTP/1.1 by ALPN (`tls.alpn` changes it); plain HTTP is HTTP/1.1. Over HTTP/2, `headers.host` is the request's authority."
+    },
+    {
+     "name": "version",
+     "signature": "Request.version",
+     "kind": "property",
+     "doc": "`query` is the raw query string. `version`: `\"HTTP/2\"` or `\"HTTP/1.1\"`. With `tls` the server offers HTTP/2 then HTTP/1.1 by ALPN (`tls.alpn` changes it); plain HTTP is HTTP/1.1. Over HTTP/2, `headers.host` is the request's authority."
     },
     {
      "name": "cookies",
@@ -7836,7 +7933,7 @@
      "signature": "App.get(path, ...middlewares, handler)",
      "kind": "function",
      "returns": "App",
-     "doc": "`/users/:id` parameters, `*` wildcard.",
+     "doc": "`/users/:id` parameters, `*` wildcard. A path that has routes, but none for the request's method, answers 405 with `Allow`; 404 is for a path no route matches.",
      "type": "web.App"
     },
     {
@@ -7844,7 +7941,7 @@
      "signature": "App.post(path, ...middlewares, handler)",
      "kind": "function",
      "returns": "App",
-     "doc": "`/users/:id` parameters, `*` wildcard.",
+     "doc": "`/users/:id` parameters, `*` wildcard. A path that has routes, but none for the request's method, answers 405 with `Allow`; 404 is for a path no route matches.",
      "type": "web.App"
     },
     {
@@ -7852,7 +7949,7 @@
      "signature": "App.put(path, ...middlewares, handler)",
      "kind": "function",
      "returns": "App",
-     "doc": "`/users/:id` parameters, `*` wildcard.",
+     "doc": "`/users/:id` parameters, `*` wildcard. A path that has routes, but none for the request's method, answers 405 with `Allow`; 404 is for a path no route matches.",
      "type": "web.App"
     },
     {
@@ -7860,7 +7957,7 @@
      "signature": "App.patch(path, ...middlewares, handler)",
      "kind": "function",
      "returns": "App",
-     "doc": "`/users/:id` parameters, `*` wildcard.",
+     "doc": "`/users/:id` parameters, `*` wildcard. A path that has routes, but none for the request's method, answers 405 with `Allow`; 404 is for a path no route matches.",
      "type": "web.App"
     },
     {
@@ -7868,7 +7965,7 @@
      "signature": "App.delete(path, ...middlewares, handler)",
      "kind": "function",
      "returns": "App",
-     "doc": "`/users/:id` parameters, `*` wildcard.",
+     "doc": "`/users/:id` parameters, `*` wildcard. A path that has routes, but none for the request's method, answers 405 with `Allow`; 404 is for a path no route matches.",
      "type": "web.App"
     },
     {
@@ -7876,7 +7973,7 @@
      "signature": "App.head(path, ...middlewares, handler)",
      "kind": "function",
      "returns": "App",
-     "doc": "`/users/:id` parameters, `*` wildcard.",
+     "doc": "`/users/:id` parameters, `*` wildcard. A path that has routes, but none for the request's method, answers 405 with `Allow`; 404 is for a path no route matches.",
      "type": "web.App"
     },
     {
@@ -7884,7 +7981,7 @@
      "signature": "App.options(path, ...middlewares, handler)",
      "kind": "function",
      "returns": "App",
-     "doc": "`/users/:id` parameters, `*` wildcard.",
+     "doc": "`/users/:id` parameters, `*` wildcard. A path that has routes, but none for the request's method, answers 405 with `Allow`; 404 is for a path no route matches.",
      "type": "web.App"
     },
     {
@@ -7892,7 +7989,7 @@
      "signature": "App.all(path, ...middlewares, handler)",
      "kind": "function",
      "returns": "App",
-     "doc": "`/users/:id` parameters, `*` wildcard.",
+     "doc": "`/users/:id` parameters, `*` wildcard. A path that has routes, but none for the request's method, answers 405 with `Allow`; 404 is for a path no route matches.",
      "type": "web.App"
     },
     {
@@ -7955,8 +8052,9 @@
      "name": "listen",
      "signature": "App.listen(port | \"ip:port\", { host = \"127.0.0.1\", maxBody = \"10mb\", maxHeaderBytes, headerTimeout, readTimeout, handlerTimeout, quiet, reusePort, bodyToDisk, maxDiskBody, bodyDir, tls: { cert, key } })",
      "kind": "function",
-     "returns": "nil · error",
-     "doc": "Limits, `reusePort`, bodies on disk and the canonical path as in `http.serve`; an unknown option stops the program. `tls` serves HTTPS: PEM text or file paths (`tls.selfSigned([\"localhost\"])` for development; options as `tls.listen`). `app.listen(\"0.0.0.0:3000\")` (or `host: \"0.0.0.0\"`) accepts other machines; IPv6 as `\"[::1]:3000\"`. A host in the string wins over `host`."
+     "returns": "Server · error",
+     "doc": "Returns the `Server`: `server.close()` stops new connections (requests in progress are answered), frees the port, and lets the program end when nothing else keeps it running; fields `port address closed`. Limits, `reusePort`, bodies on disk and the canonical path as in `http.serve`; an unknown option stops the program. `tls` serves HTTPS: PEM text or file paths (`tls.selfSigned([\"localhost\"])` for development; options as `tls.listen`). `app.listen(\"0.0.0.0:3000\")` (or `host: \"0.0.0.0\"`) accepts other machines; IPv6 as `\"[::1]:3000\"`. A host in the string wins over `host`.",
+     "type": "http.Server"
     },
     {
      "name": "handler",
@@ -7999,37 +8097,37 @@
      "name": "method",
      "signature": "Context.method",
      "kind": "property",
-     "doc": "`query` is a map; header names are lower case."
+     "doc": "`query` is a map (a parameter sent twice keeps its last value: see `web.queryAll`); header names are lower case, and a header sent twice keeps every value, joined with `, ` (`cookie` with `; `), as RFC 9110 says."
     },
     {
      "name": "path",
      "signature": "Context.path",
      "kind": "property",
-     "doc": "`query` is a map; header names are lower case."
+     "doc": "`query` is a map (a parameter sent twice keeps its last value: see `web.queryAll`); header names are lower case, and a header sent twice keeps every value, joined with `, ` (`cookie` with `; `), as RFC 9110 says."
     },
     {
      "name": "params",
      "signature": "Context.params",
      "kind": "property",
-     "doc": "`query` is a map; header names are lower case."
+     "doc": "`query` is a map (a parameter sent twice keeps its last value: see `web.queryAll`); header names are lower case, and a header sent twice keeps every value, joined with `, ` (`cookie` with `; `), as RFC 9110 says."
     },
     {
      "name": "query",
      "signature": "Context.query",
      "kind": "property",
-     "doc": "`query` is a map; header names are lower case."
+     "doc": "`query` is a map (a parameter sent twice keeps its last value: see `web.queryAll`); header names are lower case, and a header sent twice keeps every value, joined with `, ` (`cookie` with `; `), as RFC 9110 says."
     },
     {
      "name": "headers",
      "signature": "Context.headers",
      "kind": "property",
-     "doc": "`query` is a map; header names are lower case."
+     "doc": "`query` is a map (a parameter sent twice keeps its last value: see `web.queryAll`); header names are lower case, and a header sent twice keeps every value, joined with `, ` (`cookie` with `; `), as RFC 9110 says."
     },
     {
      "name": "body",
      "signature": "Context.body",
      "kind": "property",
-     "doc": "`query` is a map; header names are lower case."
+     "doc": "`query` is a map (a parameter sent twice keeps its last value: see `web.queryAll`); header names are lower case, and a header sent twice keeps every value, joined with `, ` (`cookie` with `; `), as RFC 9110 says."
     },
     {
      "name": "req",
@@ -8062,19 +8160,25 @@
      "name": "json",
      "signature": "Context.req.json()",
      "kind": "function",
-     "doc": "`form()`: fields as str, files as `UploadedFile`."
+     "doc": "`form()`: fields as str (a field sent twice: a list), files as `UploadedFile`. An error value when the body is not `application/x-www-form-urlencoded` or `multipart/form-data`, has an invalid percent-encoding (`%zz`) or is not UTF-8 once decoded."
     },
     {
      "name": "form",
      "signature": "Context.req.form()",
      "kind": "function",
-     "doc": "`form()`: fields as str, files as `UploadedFile`."
+     "doc": "`form()`: fields as str (a field sent twice: a list), files as `UploadedFile`. An error value when the body is not `application/x-www-form-urlencoded` or `multipart/form-data`, has an invalid percent-encoding (`%zz`) or is not UTF-8 once decoded."
     },
     {
      "name": "bytes",
      "signature": "Context.req.bytes()",
      "kind": "function",
-     "doc": "`form()`: fields as str, files as `UploadedFile`."
+     "doc": "`form()`: fields as str (a field sent twice: a list), files as `UploadedFile`. An error value when the body is not `application/x-www-form-urlencoded` or `multipart/form-data`, has an invalid percent-encoding (`%zz`) or is not UTF-8 once decoded."
+    },
+    {
+     "name": "version",
+     "signature": "Context.req.version",
+     "kind": "property",
+     "doc": "`form()`: fields as str (a field sent twice: a list), files as `UploadedFile`. An error value when the body is not `application/x-www-form-urlencoded` or `multipart/form-data`, has an invalid percent-encoding (`%zz`) or is not UTF-8 once decoded."
     }
    ],
    "doc": "From `fogu:web`."
@@ -12531,6 +12635,11 @@
      "kind": "function"
     },
     {
+     "name": "sync",
+     "signature": "WriteStream.sync()",
+     "kind": "function"
+    },
+    {
      "name": "close",
      "signature": "WriteStream.close()",
      "kind": "function"
@@ -13023,6 +13132,43 @@
    ],
    "doc": "From `fogu:http`."
   },
+  "http.Server": {
+   "name": "Server",
+   "module": "http",
+   "members": [
+    {
+     "name": "stream",
+     "signature": "Server.stream()",
+     "kind": "function"
+    },
+    {
+     "name": "save",
+     "signature": "Server.save(path)",
+     "kind": "function"
+    },
+    {
+     "name": "form",
+     "signature": "Server.form({ toDisk })",
+     "kind": "function"
+    },
+    {
+     "name": "port",
+     "signature": "Server.port",
+     "kind": "property"
+    },
+    {
+     "name": "address",
+     "signature": "Server.address",
+     "kind": "property"
+    },
+    {
+     "name": "closed",
+     "signature": "Server.closed",
+     "kind": "property"
+    }
+   ],
+   "doc": "From `fogu:http`."
+  },
   "web.Response": {
    "name": "Response",
    "module": "web",
@@ -13161,23 +13307,6 @@
     }
    ],
    "doc": "From `fogu:security`."
-  },
-  "websocket.Server": {
-   "name": "Server",
-   "module": "websocket",
-   "members": [
-    {
-     "name": "port",
-     "signature": "Server.port",
-     "kind": "property"
-    },
-    {
-     "name": "url",
-     "signature": "Server.url",
-     "kind": "property"
-    }
-   ],
-   "doc": "From `fogu:websocket`."
   },
   "websocket.Message": {
    "name": "Message",
@@ -13434,6 +13563,69 @@
     {
      "name": "address",
      "signature": "Callback.address",
+     "kind": "property"
+    }
+   ],
+   "doc": "From `fogu:ffi`."
+  },
+  "ffi.Pointer": {
+   "name": "Pointer",
+   "module": "ffi",
+   "members": [],
+   "doc": "From `fogu:ffi`."
+  },
+  "ffi.Struct": {
+   "name": "Struct",
+   "module": "ffi",
+   "members": [
+    {
+     "name": "offset",
+     "signature": "Struct.offset(field)",
+     "kind": "function"
+    },
+    {
+     "name": "new",
+     "signature": "Struct.new(count = 1)",
+     "kind": "function"
+    },
+    {
+     "name": "read",
+     "signature": "Struct.read(p, index = 0)",
+     "kind": "function"
+    },
+    {
+     "name": "write",
+     "signature": "Struct.write(p, map, index = 0)",
+     "kind": "function"
+    },
+    {
+     "name": "get",
+     "signature": "Struct.get(p, field, index = 0)",
+     "kind": "function"
+    },
+    {
+     "name": "set",
+     "signature": "Struct.set(p, field, value, index = 0)",
+     "kind": "function"
+    },
+    {
+     "name": "ptr",
+     "signature": "Struct.ptr(p, field, index = 0)",
+     "kind": "function"
+    },
+    {
+     "name": "size",
+     "signature": "Struct.size",
+     "kind": "property"
+    },
+    {
+     "name": "align",
+     "signature": "Struct.align",
+     "kind": "property"
+    },
+    {
+     "name": "fields",
+     "signature": "Struct.fields",
      "kind": "property"
     }
    ],

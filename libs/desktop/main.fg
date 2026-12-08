@@ -24,6 +24,8 @@
 
 import vm from "fogu:vm"
 import fs from "fogu:fs"
+// all or nothing on a crash or a power cut (fs.writeAtomic, Fogu 0.8.10); writeText before it
+const writeFile = fs["writeAtomic"] ?? fs.writeText
 import crypto from "fogu:crypto"
 import json from "fogu:json"
 import process from "fogu:process"
@@ -35,8 +37,8 @@ export const version = "0.6.0"
 // true inside the desktop executable; false under plain `fogu main.fg`
 export const embedded = process.env("FOGU_DESKTOP") == "1" && Fogu.host.embedded
 
-const commands = {}
-const pending = {}
+let commands = {}
+let pending = {}
 let seq = 0
 // tests: receives the messages meant for the host (see capture)
 let sink = nil
@@ -64,7 +66,7 @@ const BYTES = "$bytes"
 export fn toWire(v) {
     const t = typeof(v)
     if t == "buffer" {
-        const o = {}
+        let o = {}
         o[BYTES] = crypto.base64(v)
         return o
     }
@@ -72,7 +74,7 @@ export fn toWire(v) {
         return v.map((x) => toWire(x))
     }
     if t == "map" {
-        const o = {}
+        let o = {}
         for k in v.keys() {
             o[k] = toWire(v[k])
         }
@@ -83,7 +85,7 @@ export fn toWire(v) {
 
 // A value from the page: { "$bytes": base64 } → a buffer.
 export fn fromWire(v) {
-    const t = typeof(v)
+    let t = typeof(v)
     if t == "list" {
         return v.map((x) => fromWire(x))
     }
@@ -92,7 +94,7 @@ export fn fromWire(v) {
         if b != nil && typeof(b) == "str" && len(v.keys()) == 1 {
             return bytes(crypto.fromBase64(b, { bytes: true }))
         }
-        const o = {}
+        let o = {}
         for k in v.keys() {
             o[k] = fromWire(v[k])
         }
@@ -247,13 +249,13 @@ export fn dataDir() {
 }
 
 // window events: label → { type → [fn(event)] } ("*" = every window / type)
-const winHandlers = {}
+let winHandlers = {}
 // windows being created by app.createBrowser: label → the changes made meanwhile
-const creating = {}
+let creating = {}
 // other names of the window events: win.on("close", fn)
 const EVENT_ALIASES = { close: "closeRequested", closed: "destroyed", resize: "resized", move: "moved" }
 // label → fn(event): decides whether the window closes
-const closeHandlers = {}
+let closeHandlers = {}
 
 fn listenWindow(label, name, f) {
     if typeof(f) != "fn" {
@@ -263,7 +265,7 @@ fn listenWindow(label, name, f) {
     if winHandlers[label] == nil {
         winHandlers[label] = {}
     }
-    const byType = winHandlers[label]
+    let byType = winHandlers[label]
     if byType[type] == nil {
         byType[type] = []
     }
@@ -347,11 +349,11 @@ fn winField(label, key) {
 
 fn winLimit(label, prefix, w, h) {
     if w == nil && h == nil {
-        const o = { window: label }
+        let o = { window: label }
         o[prefix + "Size"] = nil
         return window(o)
     }
-    const o = { window: label }
+    let o = { window: label }
     o[prefix + "Width"] = w ?? 0
     o[prefix + "Height"] = h ?? 0
     return window(o)
@@ -449,18 +451,18 @@ export fn onCloseRequested(f) {
 // ---------- tray icons ----------
 
 // id → { id, items: { itemId → fn }, checked: { itemId → bool }, handlers: { type → [fn] }, onClick… }
-const trays = {}
+let trays = {}
 let itemSeq = 0
 
 // The menu without its functions (JSON for the host); records onClick and checked.
 fn trayMenu(t, items) {
-    const out = []
+    let out = []
     for it in items {
         if typeof(it) == "str" {
             out.push(it)
             continue
         }
-        const c = {}
+        let c = {}
         for k in it.keys() {
             if k != "onClick" && k != "items" {
                 c[k] = it[k]
@@ -487,7 +489,7 @@ fn trayMenu(t, items) {
 const TRAY_FNS = ["onClick", "onDoubleClick", "onRightClick", "onMenu"]
 
 fn traySet(t, opts) {
-    const msg = { op: "set", id: t.id }
+    let msg = { op: "set", id: t.id }
     // Linux delivers no icon clicks: the host adds a menu item for them
     if opts.onClick != nil {
         msg.hasClick = true
@@ -504,7 +506,7 @@ fn traySet(t, opts) {
                 msg.menu = trayMenu(t, opts.menu)
             }
         } else if k == "closeToTray" || k == "minimizeToTray" {
-            const w = {}
+            let w = {}
             w[k] = opts[k]
             window(w)
         } else if k != "id" {
@@ -592,7 +594,7 @@ fn trayCall(f, ev, what) {
 
 // Delivers a tray event to the handlers (tests: Fogu.signal.emit it).
 Fogu.signal.on("desktop:tray-event", fn(ev) {
-    const t = trays[ev.tray]
+    let t = trays[ev.tray]
     if t == nil {
         return nil
     }
@@ -667,7 +669,7 @@ export const dialog = {
 // ---------- menus ----------
 
 // menu id → { items: { itemId → fn }, checked: { itemId → bool }, onMenu }
-const menus = {}
+let menus = {}
 
 // Sets the app menu (the macOS menu bar; on Windows and Linux the menu bar of
 // every window without its own), or a window's own menu with
@@ -697,7 +699,7 @@ export fn menuChecked(item: str, window = nil) {
 }
 
 Fogu.signal.on("desktop:menu-event", fn(ev) {
-    const m = menus[ev.menu]
+    let m = menus[ev.menu]
     if m == nil {
         return nil
     }
@@ -712,7 +714,7 @@ Fogu.signal.on("desktop:menu-event", fn(ev) {
 // ---------- global shortcuts ----------
 
 // accelerator → fn(event)
-const shortcuts = {}
+let shortcuts = {}
 
 // Runs fn(event) when the key combination is pressed anywhere, also while the
 // app is in the background: "CmdOrCtrl+Shift+K", "Alt+Space", "F12"…
@@ -768,7 +770,7 @@ export fn notify(title, body = nil) {
 //   // primes.fg
 //   fn count(limit) { ... return n }
 //
-//   const w = desktop.worker("primes.fg")             // { threads: 4 } → 4 runtimes, calls go round robin
+//   let w = desktop.worker("primes.fg")             // { threads: 4 } → 4 runtimes, calls go round robin
 //   desktop.command("primes", fn(limit) { return w.call("count", limit) })
 //
 // Arguments and results cross as JSON (like the page boundary). A worker can
@@ -778,7 +780,7 @@ export fn notify(title, body = nil) {
 // this program (vm), so the code can be tested.
 export fn worker(file: str, opts = nil) {
     const o = opts ?? {}
-    const w = { file: file, id: nil, threads: o.threads ?? 1 }
+    let w = { file: file, id: nil, threads: o.threads ?? 1 }
     const start = fn() {
         if w.id == nil {
             // relative: the host resolves it against the program's folder
@@ -808,7 +810,7 @@ export fn worker(file: str, opts = nil) {
 }
 
 // Without the host: the module runs in this program through fogu:vm.
-const localWorkers = {}
+let localWorkers = {}
 fn localWorkerCall(file, name, args) {
     let ctx = localWorkers[file]
     if ctx == nil {
@@ -832,8 +834,8 @@ fn localWorkerCall(file, name, args) {
     }
     // the arguments as JSON values, like the host's workers get them
     const plain = json.parse(json.stringify(args))?
-    const sandbox = { __worker_fn: f }
-    const names = []
+    let sandbox = { __worker_fn: f }
+    let names = []
     for i in 0..len(plain) {
         sandbox["__a" + str(i)] = plain[i]
         names.push("__a" + str(i))
@@ -859,7 +861,7 @@ fn localWorkerCall(file, name, args) {
 //
 // Values cross as JSON. Kept state lasts until the app quits (a new run
 // starts empty); in a built app keep/kept work the same, there are just no reloads.
-const keptMemory = {}
+let keptMemory = {}
 
 fn keptFile() {
     return process.env("FOGU_DESKTOP_KEPT")
@@ -882,11 +884,11 @@ fn keptAll() {
 }
 
 export fn keep(key: str, value) {
-    const all = keptAll()
+    let all = keptAll()
     all[key] = json.parse(json.stringify(value))?
     const f = keptFile()
     if f != nil {
-        fs.writeText(f, json.stringify(all))?
+        writeFile(f, json.stringify(all))?
     } else {
         keptMemory[key] = all[key]
     }
@@ -980,8 +982,8 @@ fn runningIdentifier() {
 export fn app(opts = nil) {
     const o = opts ?? {}
     const info = { name: o.name, title: o.title ?? o.name, identifier: o.identifier, version: o.version, icon: o.icon }
-    const state = { count: 0, main: false, mainVisible: nil }
-    const flags = {}
+    let state = { count: 0, main: false, mainVisible: nil }
+    let flags = {}
     for k in ["closeToTray", "minimizeToTray"] {
         if o[k] != nil {
             flags[k] = o[k]
@@ -992,7 +994,7 @@ export fn app(opts = nil) {
     }
 
     const createBrowser = fn(wopts = nil) {
-        const w = (wopts ?? {}).merge({})
+        let w = (wopts ?? {}).merge({})
         let label = w.label
         if label == nil {
             label = match state.count {
@@ -1007,7 +1009,7 @@ export fn app(opts = nil) {
         }
         if label == "main" {
             // the host opened it before the program ran: apply what can change
-            const set = { window: "main" }
+            let set = { window: "main" }
             for k in w.keys() {
                 if !CREATE_ONLY.contains(k) {
                     set[k] = w[k]
@@ -1024,12 +1026,12 @@ export fn app(opts = nil) {
             if len(set.keys()) > 1 {
                 window(set)
             }
-            const h = getWindow("main")
+            let h = getWindow("main")
             h.ready = fn() { return true, nil }
             return h
         }
-        const h = getWindow(label)
-        const st = { done: false, err: nil }
+        let h = getWindow(label)
+        let st = { done: false, err: nil }
         h.ready = fn() {
             while !st.done {
                 time.delay(5ms)
@@ -1071,7 +1073,7 @@ export fn app(opts = nil) {
         getWindow: getWindow,
         windows: windows,
         tray: fn(topts = nil) {
-            const t = (topts ?? {}).merge({})
+            let t = (topts ?? {}).merge({})
             if t.icon == nil && info.icon != nil {
                 t.icon = info.icon
             }

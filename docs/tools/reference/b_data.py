@@ -473,8 +473,11 @@ print(store.presign("notes/hello.txt", { expires: 15m }).contains("X-Amz-Signatu
         "group": S,
         "title": "fogu:scylla",
         "import": 'import scylla from "fogu:scylla"',
-        "intro": "ScyllaDB and Apache Cassandra (CQL). Statements with parameters are prepared once and cached; "
-        "parameters are converted to the column types (collections, UDTs, uuid, timestamp…).",
+        "intro": "The ScyllaDB client: one module, <code>fogu:scylla</code>, that connects to a ScyllaDB cluster "
+        "(and to anything that speaks CQL, such as Apache Cassandra) — a client only, not a database. "
+        "Statements with parameters are prepared once and cached; parameters are converted to the column types "
+        "(collections, UDTs, uuid, timestamp…). Connecting, preparing and every statement run off the interpreter "
+        "thread: other tasks go on meanwhile.",
         "blocks": [
             {
                 "api": [

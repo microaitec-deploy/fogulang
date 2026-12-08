@@ -4,9 +4,9 @@
 import time from "fogu:time"
 import desktop from "../main.fg"
 
-const sent = []
+let sent = []
 desktop.capture(fn(name, data) { sent.push({ name: name, data: data }) })
-const seen = []
+let seen = []
 
 // window events: per window, every window ("*"), and the close decision
 desktop.mainWindow.on("resized", fn(e) { seen.push(`main resized ${e.width}x${e.height}`) })
@@ -52,7 +52,7 @@ print(sent.filter((m) => m.name == "desktop:window").map((m) => m.data))
 print(sent.filter((m) => m.name == "desktop:tray").map((m) => m.data.hasClick))
 
 // menus: the app menu and a window's; items' onClick, onMenu, check state
-const seen2 = []
+let seen2 = []
 desktop.menu([
     { text: "File", items: [
         { text: "New", accelerator: "CmdOrCtrl+N", onClick: fn(e) { seen2.push("new " + e.menu) } },
@@ -72,7 +72,7 @@ print("dark checked:", desktop.menuChecked("dark"))
 print(sent.filter((m) => m.name == "desktop:menu").map((m) => m.data))
 
 // global shortcuts and notifications
-const seen3 = []
+let seen3 = []
 desktop.shortcut("CmdOrCtrl+Shift+K", fn(e) { seen3.push(e.shortcut + " " + e.state) })
 desktop.shortcut("F12", fn(e) { seen3.push("F12 " + e.state) }, { released: true })
 Fogu.signal.emit("desktop:shortcut-event", { shortcut: "CmdOrCtrl+Shift+K", state: "pressed" })

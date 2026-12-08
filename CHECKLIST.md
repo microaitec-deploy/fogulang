@@ -143,6 +143,9 @@ Fundamental API (§44):
 - [x] `Fogu.watch()` (`Fogu.watch(paths).next()` events)
 - [x] `Fogu.sql()` (same as `sql.open`)
 - [x] PostgreSQL types in `fogu:sql` (uuid, dates, numeric, json/jsonb, arrays, inet, enums) and a pool of 10 by default for servers (0.8.9; `tests/db/postgres.fg`)
+- [x] Pooled connections idle for a second are pinged before use: a server restart costs only the statements made while it is down (0.8.10; `tests/db/faults.fg`, `tests/db/restart.sh`)
+- [x] `clone()` / `deepClone()` on lists and maps, with a written contract (0.8.10; `docs/architecture/copies.md`, test `copies`)
+- [x] `fs.writeAtomic` (0.8.10; test `fs_atomic`, `tests/durability/` — process kills and LazyFS power cuts)
 - [x] `Fogu.run()` — external processes (§52)
 
 `fogu:*` modules (§46–53, §50):
@@ -178,7 +181,7 @@ Fundamental API (§44):
 - [~] Pipeline Lexer → Parser → AST → Resolver → tree-walking interpreter + Cranelift JIT. The spec asks for Bytecode → VM
 - [x] Resolver (static name, type-name, `?` and `match` checks) — `src/runtime/resolver.rs`, runs before execution
 - [~] Bytecode and VM (§55): opt-in `--engine=vm`, per function (closures, `match`, `fg`, `?.` run on the interpreter); the conformance suite runs on the three engines (0.8.1, `docs/bytecode.md`)
-- [~] Memory management with `Rc`: a scope and the closures stored in it are freed together (0.8.1, `docs/architecture/closure-cycles.md`); data cycles among containers a function keeps to itself are emptied at scope end (0.8.7, `docs/architecture/memory-scopes.md` phase 2); other data cycles are not freed (§56)
+- [~] Memory management with `Rc`: a scope and the closures stored in it are freed together (0.8.1, `docs/architecture/closure-cycles.md`; since 0.8.10 also when the scope holds a big list, map or struct — a closure stored past the 256th value walked still keeps its scope); data cycles among containers a function keeps to itself are emptied at scope end (0.8.7, `docs/architecture/memory-scopes.md` phase 2); other data cycles are not freed (§56)
 - [x] Diagnostics (§58): `error[E0201]: …`, `--> file:line:column`, excerpt with `^^^`, `= help:` — `src/toolkit/diag.rs`, `error_diagnostic.fg`
 - [x] Errors inside functions of another module point to that module's file — `error_other_module.fg`
 

@@ -1,0 +1,51 @@
+// clone(): one level; deepClone(): every level, nothing frozen (docs/architecture/copies.md)
+const cfg = { port: 8080, tags: ["web"], db: { host: "a" }, raw: bytes([1, 2]) }
+
+let shallow = cfg.clone()
+shallow.port = 9090                       // the copy's own first level
+print(shallow.port, cfg.port)
+
+let deep = cfg.deepClone()
+deep.tags.push("api")
+deep.db.host = "b"
+deep.raw[0] = 9
+print(cfg.tags, cfg.db.host, cfg.raw[0])
+print(deep.tags, deep.db.host, deep.raw[0])
+
+// shared references and cycles are kept inside the copy
+let one = [1]
+let graph = { a: one, b: one }
+graph.self = graph
+let g = graph.deepClone()
+g.a.push(2)
+g.self.b.push(3)
+print(graph.a, g.b, g.self.self.a)
+
+// lists: clone and deepClone
+const rows = [[1], [2]]
+let more = rows.clone()
+more.push([3])
+let mine = rows.deepClone()
+mine[0].push(9)
+print(rows, more.len(), mine)
+
+// sized lists and tuples
+let small: list<u8> = [1, 2, 3]
+let copy = small.deepClone()
+copy[0] = 7
+print(small, copy, typeof(copy))
+
+// structs are copied; functions and native values are shared
+struct P {
+    name = ""
+    tags = []
+    new(name, tags) {
+        this.name = name
+        this.tags = tags
+    }
+}
+const p = new P("ana", ["a"])
+const box = { p: p, f: fn(x) { return x * 2 } }
+let b2 = box.deepClone()
+b2.p.tags.push("b")
+print(p.tags, b2.p.tags, b2.f(21), b2.f == box.f)

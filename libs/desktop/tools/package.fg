@@ -67,7 +67,7 @@ export fn icoFromPng(png: str) {
     const image = imageModule()?
     const src = image.open(png)?
     const sizes = [16, 24, 32, 48, 64, 256]
-    const blobs = []
+    let blobs = []
     for s in sizes {
         blobs.push(src.resize(s, s).encode("png"))
     }
@@ -76,7 +76,7 @@ export fn icoFromPng(png: str) {
     out.writeU16(4, len(sizes))
     let offset = 6 + 16 * len(sizes)
     for i in 0..len(sizes) {
-        const e = bytes(16)
+        let e = bytes(16)
         e[0] = sizes[i] % 256 // 256 is written as 0
         e[1] = sizes[i] % 256
         e.writeU16(4, 1)
@@ -111,7 +111,7 @@ export fn icnsFromPng(png: str) {
     const src = image.open(png)?
     const kinds = [["icp4", 16], ["icp5", 32], ["icp6", 64], ["ic07", 128], ["ic08", 256], ["ic09", 512], ["ic10", 1024], ["ic11", 32], ["ic12", 64], ["ic13", 256], ["ic14", 512]]
     const body = bytes(0)
-    const cache = {}
+    let cache = {}
     for k in kinds {
         const key = str(k[1])
         if cache[key] == nil {
@@ -133,7 +133,7 @@ fn xml(s) {
 
 // Info.plist of a macOS app bundle.
 export fn infoPlist(id) {
-    const pairs = [
+    let pairs = [
         ["CFBundleName", id.title],
         ["CFBundleDisplayName", id.title],
         ["CFBundleIdentifier", id.identifier],
@@ -223,7 +223,7 @@ export fn desktopEntry(id, exec = nil) {
 // (copy it over /usr/share or ~/.local/share next to the executable in a bin/).
 // Returns the files written.
 export fn linuxShare(dist: str, id, app: str) {
-    const written = []
+    let written = []
     const entry = path.join(dist, "share", "applications", id.name + ".desktop")
     fs.mkdir(path.dirname(entry))?
     fs.writeText(entry, desktopEntry(id))?

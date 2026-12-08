@@ -219,6 +219,11 @@ export const REFERENCE: Record<string, RefData> = {
       "<code>fn(acc, item)</code> over the items."
      ],
      [
+      "l.clone() · l.deepClone()",
+      "list",
+      "Copies. <code>clone</code>: a new list of the same items (shared). <code>deepClone</code>: every list, map, struct, buffer and tuple inside copied too, nothing shared that can change; a value reached twice is copied once and cycles are kept. A copy is never frozen, even of a <code>const</code>."
+     ],
+     [
       "l.clear() · l.len()",
       "nil · int",
       ""
@@ -262,9 +267,9 @@ export const REFERENCE: Record<string, RefData> = {
       "A new map; <code>other</code> wins on equal keys."
      ],
      [
-      "m.clone()",
+      "m.clone() · m.deepClone()",
       "map",
-      "A new map with the same entries (a shallow copy: the values inside are shared)."
+      "<code>clone</code>: a new map with the same entries (a shallow copy: the values inside are shared, and stay frozen when they belong to a <code>const</code>). <code>deepClone</code>: a copy that shares nothing that can change, as for lists. Functions and native objects (connections, files) are shared by both."
      ],
      [
       "m.len() · m.clear()",
@@ -924,6 +929,11 @@ export const REFERENCE: Record<string, RefData> = {
       "fs.writeText(path, text, { sync }?)",
       "nil · error",
       "Creates or replaces. <code>sync: true</code> (also on <code>writeBytes</code> and <code>append</code>): the data is on the disk (<code>fsync</code>) when the call returns. File calls never stop the other tasks: the caller waits, <code>fg</code> tasks and servers go on."
+     ],
+     [
+      "fs.writeAtomic(path, text | buffer, { sync }?)",
+      "nil · error",
+      "Replaces the file all or nothing: after a crash or a power cut it holds the old content or the new one, never a mix. The data goes to a temporary file in the same folder (so the rename never crosses file systems), is synced, renamed over the file and the folder synced. <code>sync: false</code> skips the two syncs: still all or nothing for other programs, not across a power cut. A crash before the rename can leave <code>.&lt;name&gt;.&lt;pid&gt;.&lt;n&gt;.tmp</code> in the folder. Replaces a symbolic link by the file; keeps the permissions of the file it replaces (Unix). Use it for files a program must never find half written (state, configuration, indexes)."
      ],
      [
       "fs.sync(path)",
@@ -2273,7 +2283,7 @@ export const REFERENCE: Record<string, RefData> = {
   "group": "Storage",
   "title": "fogu:scylla",
   "import": "import scylla from \"fogu:scylla\"",
-  "intro": "ScyllaDB and Apache Cassandra (CQL). Statements with parameters are prepared once and cached; parameters are converted to the column types (collections, UDTs, uuid, timestamp…).",
+  "intro": "The ScyllaDB client: one module, <code>fogu:scylla</code>, that connects to a ScyllaDB cluster (and to anything that speaks CQL, such as Apache Cassandra) — a client only, not a database. Statements with parameters are prepared once and cached; parameters are converted to the column types (collections, UDTs, uuid, timestamp…). Connecting, preparing and every statement run off the interpreter thread: other tasks go on meanwhile.",
   "blocks": [
    {
     "api": [

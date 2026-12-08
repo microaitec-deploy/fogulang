@@ -1,0 +1,66 @@
+// P1.4 — what a file call costs alone (it runs inline) and with another task alive
+// (it goes to the blocking pool), and how late a 1 ms ticker runs meanwhile.
+//   fogu bench/p1/io.fg
+import fs from "fogu:fs"
+import time from "fogu:time"
+
+let small = "io.tmp.small"
+let big = "io.tmp.big"
+fs.writeText(small, "x".repeat(1000))?
+fs.writeText(big, "x".repeat(1000000))?
+
+fn pct(xs, p) {
+    let s = xs.sort((a, b) => a < b)
+    if s.len() == 0 { return 0.0 }
+    let rank = int(p * float(s.len()))
+    if rank >= s.len() { rank = s.len() - 1 }
+    return s[rank]
+}
+fn each(n, work) {
+    let t = time.monotonic()
+    for i in 0..n { work() }
+    return (time.monotonic() - t) * 1e6 / float(n)
+}
+let cases = [
+    ["readText 1 KB", 20000, () => { fs.readText(small)? }],
+    ["writeText 1 KB", 5000, () => { fs.writeText("io.tmp.out", "y".repeat(1000))? }],
+    ["readText 1 MB", 500, () => { fs.readText(big)? }],
+    ["exists", 20000, () => { fs.exists(small) }],
+]
+let f = (x) => str(int(x * 10.0) / 10.0)
+
+// the ticker with nothing else to do: what "late" means on this machine, so the
+// operating system's share is not blamed on the file calls
+let idle = []
+let idleStop = false
+fg () => {
+    while !idleStop {
+        let t = time.monotonic()
+        time.delay(1ms)
+        idle.push((time.monotonic() - t - 0.001) * 1e6)
+    }
+}()
+time.delay(1s)
+idleStop = true
+time.delay(5ms)
+print(`ticker idle: late p50 ${f(pct(idle, 0.5))} / p99 ${f(pct(idle, 0.99))} / max ${f(pct(idle, 1.0))} µs`)
+print("call              alone µs   with a task µs   ticker late p50 / p99 / max µs")
+for c in cases {
+    let alone = each(c[1], c[2])
+    let stop = false
+    let late = []
+    fg () => {
+        while !stop {
+            let t = time.monotonic()
+            time.delay(1ms)
+            late.push((time.monotonic() - t - 0.001) * 1e6)
+        }
+    }()
+    let busy = each(c[1], c[2])
+    stop = true
+    time.delay(5ms)
+    print(`${c[0]}   ${f(alone)}   ${f(busy)}   ${f(pct(late, 0.5))} / ${f(pct(late, 0.99))} / ${f(pct(late, 1.0))}`)
+}
+fs.remove(small)
+fs.remove(big)
+fs.remove("io.tmp.out")

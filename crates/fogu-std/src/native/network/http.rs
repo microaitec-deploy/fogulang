@@ -1003,10 +1003,10 @@ fn start_server(port: u16, handler: Value, opts: ServerOptions) -> Result<Value,
                             let conn = builder.serve_connection($io, service).with_upgrades();
                             tokio::pin!(conn);
                             tokio::select! {
-                                _ = conn.as_mut() => {}
+                                r = conn.as_mut() => r,
                                 _ = closer.closed() => {
                                     conn.as_mut().graceful_shutdown();
-                                    let _ = conn.await;
+                                    conn.await
                                 }
                             }
                         }};
@@ -1034,9 +1034,19 @@ fn start_server(port: u16, handler: Value, opts: ServerOptions) -> Result<Value,
                                 }
                                 return;
                             }
-                            serve!(TokioIo::new(s))
+                            let _ = serve!(TokioIo::new(s));
                         }
-                        None => serve!(TokioIo::new(stream)),
+                        // plain: the socket comes back when hyper is done with it, so a connection
+                        // hyper ended on an error (431, 400, a timeout) is closed without a reset
+                        None => {
+                            let back = std::sync::Arc::new(std::sync::Mutex::new(None));
+                            let kept = Kept { s: Some(stream), back: std::sync::Arc::clone(&back) };
+                            let failed = serve!(TokioIo::new(kept)).is_err();
+                            let stream = back.lock().ok().and_then(|mut b| b.take());
+                            if let (true, Some(s)) = (failed, stream) {
+                                linger(s).await;
+                            }
+                        }
                     }
                 });
             }
@@ -1046,6 +1056,72 @@ fn start_server(port: u16, handler: Value, opts: ServerOptions) -> Result<Value,
         });
     }
     Ok(handle)
+}
+
+/// A connection's socket as hyper holds it: dropped, it goes back to `back` instead of closing,
+/// so the server can close it properly (`linger`). An upgraded connection (a WebSocket) drops it
+/// later, when nobody holds `back` any more, and the socket closes then. Costs a move.
+struct Kept {
+    s: Option<tokio::net::TcpStream>,
+    back: std::sync::Arc<std::sync::Mutex<Option<tokio::net::TcpStream>>>,
+}
+
+impl Kept {
+    fn io(&mut self) -> std::pin::Pin<&mut tokio::net::TcpStream> {
+        std::pin::Pin::new(self.s.as_mut().expect("Kept: socket in use"))
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if let (Some(s), Ok(mut back)) = (self.s.take(), self.back.lock()) {
+            *back = Some(s);
+        }
+    }
+}
+
+impl tokio::io::AsyncRead for Kept {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        self.io().poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for Kept {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        self.io().poll_write(cx, buf)
+    }
+    fn poll_write_vectored(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, bufs: &[std::io::IoSlice<'_>]) -> std::task::Poll<std::io::Result<usize>> {
+        self.io().poll_write_vectored(cx, bufs)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.s.as_ref().is_some_and(|s| s.is_write_vectored())
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        self.io().poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        self.io().poll_shutdown(cx)
+    }
+}
+
+/// Closes a connection that may still hold unread request bytes (a 431 for headers that are too
+/// large, a 400) the way nginx and Go do: the answer is followed by a FIN, then what the client
+/// still sends is read and dropped, for at most a second and a megabyte. Closing at once would
+/// make the kernel answer the unread bytes with a reset, and the client could lose the answer.
+async fn linger(mut s: tokio::net::TcpStream) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _ = s.shutdown().await;
+    let mut buf = [0u8; 8192];
+    let mut left: usize = 1 << 20;
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        while left > 0 {
+            match s.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => left = left.saturating_sub(n),
+            }
+        }
+    })
+    .await;
 }
 
 fn full(b: impl Into<Bytes>) -> Body {

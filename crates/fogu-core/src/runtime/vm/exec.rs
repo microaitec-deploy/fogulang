@@ -679,7 +679,13 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                     r!(b as usize + i) = v;
                 }
             }
-            Op::Freeze(a) => crate::runtime::value::freeze(&r!(a)),
+            Op::Freeze(a) => {
+                if crate::runtime::value::tracing() {
+                    let (f, l) = it.error_location();
+                    crate::runtime::value::note_const_site(&f, l);
+                }
+                crate::runtime::value::freeze(&r!(a))
+            }
             Op::CheckParam(a, t) => {
                 let (name, ty) = &cur.proto.types[t as usize];
                 if !it.type_matches(&r!(a), ty, env!())? {

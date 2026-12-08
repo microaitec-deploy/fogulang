@@ -31,7 +31,7 @@ export fn probe() {
         os: Fogu.os,
         env: process.env(),
         which: fn(tool) {
-            const found = shell.which(tool)
+            let found = shell.which(tool)
             if project.usableTool(found, Fogu.os) {
                 return found
             }
@@ -100,9 +100,9 @@ fn rustTargets(m) {
 // "ios"; targets: names of ANDROID_TARGETS / IOS_TARGETS. Returns
 // { ok, found: [text], missing: [{ what, fix }], env: { JAVA_HOME, ANDROID_HOME, NDK_HOME } }.
 export fn check(platform: str, targets, m) {
-    const found = []
-    const missing = []
-    const env = {}
+    let found = []
+    let missing = []
+    let env = {}
     const need = fn(what, fix) { missing.push({ what: what, fix: fix }) }
 
     if m.which("cargo") == nil {
@@ -283,7 +283,7 @@ export fn build(opts) {
     const work = workCrate(lib, p.identifier, features, platform)?
     print("work crate: " + work)
 
-    const tauriConfig = { productName: p.desk.title ?? p.name, version: p.version, identifier: p.identifier }
+    let tauriConfig = { productName: p.desk.title ?? p.name, version: p.version, identifier: p.identifier }
     if platform == "ios" {
         const team = p.desk.ios?.developmentTeam ?? process.env("APPLE_DEVELOPMENT_TEAM")
         if team != nil {
@@ -345,7 +345,7 @@ export fn build(opts) {
     }
     const dist = opts.distDir ?? path.join(app, "dist")
     fs.mkdir(dist)?
-    const copied = []
+    let copied = []
     for f in outputs(work, platform) {
         const dest = path.join(dist, path.basename(f))
         fs.copy(f, dest)?

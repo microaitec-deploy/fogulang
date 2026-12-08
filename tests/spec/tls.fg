@@ -108,4 +108,9 @@ fg fn() {
     h.close()
     done = true
 }()
-while !done { time.delay(10ms) }
+// bounded: if the task above fails, the test fails instead of waiting forever
+let waited = 0
+while !done && waited < 1000 {
+    time.delay(10ms)
+    waited = waited + 1
+}

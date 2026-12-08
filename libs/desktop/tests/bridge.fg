@@ -4,7 +4,7 @@
 import time from "fogu:time"
 import desktop from "../main.fg"
 
-const sent = []
+let sent = []
 desktop.capture(fn(name, data) { sent.push({ name: name, data: data }) })
 
 fn waitFor(name, count) {
@@ -34,7 +34,7 @@ for m in waitFor("desktop:result", 4) {
 }
 
 // page events
-const seen = []
+let seen = []
 desktop.on("clicked", fn(d) { seen.push(d) })
 desktop.on("ping", fn() { seen.push("ping") })
 Fogu.signal.emit("desktop:ui:clicked", { x: 1 })
@@ -73,7 +73,7 @@ print(waitFor("desktop:result", 5)[4].data)
 
 // bytes: { "$bytes": base64 } from the page is a buffer; a buffer goes back the same way
 desktop.command("invert", fn(p) {
-    const out = []
+    let out = []
     for x in p.data {
         out.push(255 - x)
     }

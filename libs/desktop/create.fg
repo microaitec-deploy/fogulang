@@ -133,7 +133,7 @@ const windowExtra = match tpl {
 fs.writeText(path.join(app, "main.fg"), fill(fs.readText(path.join(templates, "main.fg"))?).replace("{{identifier}}", id).replace("{{window}}", windowExtra))?
 
 // the desktop dependency: the one of the project create.fg was run from, if any
-const deps = {}
+let deps = {}
 const [here, _herr] = project.manifest(fs.cwd())
 if here != nil && here.dependencies != nil && here.dependencies.desktop != nil {
     deps.desktop = here.dependencies.desktop

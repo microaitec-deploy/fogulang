@@ -65,6 +65,54 @@ fn write_file(path: &str, data: &[u8], append: bool, sync: bool) -> std::io::Res
     Ok(())
 }
 
+/// Replaces the file at `path` with `data` so that a crash or a power cut leaves
+/// either the old file or the new one, never a mix (`fs.writeAtomic`):
+/// the data goes to a new file next to it, is synced, then renamed over the old
+/// one, and the folder is synced so the rename itself is durable. A file that
+/// was there keeps its permissions (Unix). Without `sync` the replacement is
+/// still all-or-nothing for other programs, but not durable across a power cut.
+fn write_atomic(path: &str, data: &[u8], sync: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let p = Path::new(path);
+    let name = p
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a file name"))?;
+    let dir = match p.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    let tmp = dir.join(format!(
+        ".{}.{}.{}.tmp",
+        name.to_string_lossy(),
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let done = (|| {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        if cfg!(unix) {
+            if let Ok(m) = std::fs::metadata(p) {
+                f.set_permissions(m.permissions())?;
+            }
+        }
+        f.write_all(data)?;
+        if sync {
+            f.sync_all()?;
+        }
+        drop(f);
+        std::fs::rename(&tmp, p)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return done;
+    }
+    if sync && !cfg!(windows) {
+        std::fs::File::open(&dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
 /// `fsync` of a file, or of a directory (which makes the names in it durable:
 /// a new file, a rename). Windows has no directory sync and needs none.
 fn sync_path(path: &str) -> std::io::Result<()> {
@@ -117,6 +165,22 @@ pub fn build() -> ModuleValue {
         offload(move || write_file(&path, text.as_bytes(), false, sync))?
             .map(|_| Value::Nil)
             .map_err(|err| io_err!("fs.writeText: {}: {}", p, err))
+    }));
+    // writeAtomic(path, data, { sync: true }): all or nothing, even across a power cut (`write_atomic`)
+    e.insert("writeAtomic".into(), nfn_var("writeAtomic", 2, |a| {
+        max_args(a, 3, "fs.writeAtomic")?;
+        let p = str_arg(a, 0, "fs.writeAtomic")?;
+        let data = crate::native::util::bytes_of(a.get(1).unwrap_or(&Value::Nil), "fs.writeAtomic")?.to_vec();
+        // synced unless `{ sync: false }` says otherwise
+        let given = sync_opt(a.get(2), "fs.writeAtomic")?;
+        let sync = match a.get(2) {
+            Some(Value::Map(m)) if matches!(m.borrow().get("sync"), Some(Value::Bool(_))) => given,
+            _ => true,
+        };
+        let path = p.clone();
+        offload(move || write_atomic(&path, &data, sync))?
+            .map(|_| Value::Nil)
+            .map_err(|err| io_err!("fs.writeAtomic: {}: {}", p, err))
     }));
     // binary files: a buffer in, a buffer out (writeBytes also takes a str or a list of bytes)
     e.insert("readBytes".into(), nfn("readBytes", 1, |a| {

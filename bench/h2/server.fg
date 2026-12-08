@@ -1,0 +1,14 @@
+// The HTTP/2 server of bench/h2: TLS with a self-signed certificate on :8443.
+// run.sh reads its memory (ps) while the clients run.
+import tls from "fogu:tls"
+import web from "fogu:web"
+
+const port = int(Fogu.args[0] ?? "8443")?
+const pair = tls.selfSigned(["localhost", "127.0.0.1", "host.docker.internal"])?
+const app = web.app()
+app.get("/", (ctx) => "hello")
+app.get("/json", (ctx) => web.json({ ok: true, n: 42 }))
+app.post("/echo", (ctx) => ctx.req.body)
+const server = app.listen(port, { tls: pair, quiet: true })?
+print("listening", port)
+Fogu.signal.wait()

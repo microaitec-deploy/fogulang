@@ -204,7 +204,10 @@ impl ModuleCache {
                 .natives
                 .get_module(name)
                 .map(Imported::Module)
-                .ok_or_else(|| format!("unknown built-in module: 'fogu:{}'", name));
+                .ok_or_else(|| match self.natives.similar_module(name) {
+                    Some(m) => format!("unknown built-in module: 'fogu:{}'\n  help: did you mean 'fogu:{}'?", name, m),
+                    None => format!("unknown built-in module: 'fogu:{}'", name),
+                });
         }
 
         let bare = !(spec.starts_with('.') || spec.starts_with('/') || spec.contains(":\\"));
