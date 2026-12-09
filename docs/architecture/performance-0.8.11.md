@@ -124,7 +124,9 @@ of the baseline do not show this because their loops are at the top level, which
 functions over `bench/`, `examples/`, `../libs` and `../server/src` (closures 161, `match` 70). **Done (2026-12-09):** functions
 that make closures run on the VM (`vm-closures.md` §8): 94 of 3 252 refused now (`match` 79); no speed-up on a
 program built on callbacks (0.993 [0.886, 1.004]) and no difference detected elsewhere — coverage, not speed;
-macOS only. Still to do in
+macOS only. **Done (2026-12-09):** `match` and conditional expressions run on the VM (`vm-match.md` §7): 16 of
+3 252 refused now; a program built on `match` takes 0.433 [0.411, 0.438] of the time on `--engine=vm` (1 122 →
+485 ms; the default engine: 1 111 ms); no regression detected elsewhere; macOS only. Still to do in
 the inventory: start-up and memory with the VM on for every program; the network benchmarks.
 
 Order proposed: P1's inventory first (it is the only candidate whose gain is already measured), then the

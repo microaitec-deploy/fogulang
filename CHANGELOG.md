@@ -36,6 +36,12 @@ note comes before any architectural change; nothing below is a capability until 
   [0.886, 1.004]; no difference detected on the programs of `bench/` (a difference below about 3% is not
   excluded). macOS x86-64 only; the site's server on the VM is not measured yet.
   `docs/architecture/vm-closures.md`, `tests/spec/vm_closures.fg`.
+- `--engine=vm`: `match` and conditional expressions (`c ? a : b`, which the parser writes as a `match`) are
+  compiled; a function that had one ran whole on the tree-walker. The VM now refuses 16 of 3 252 functions over
+  `bench/`, `examples/`, the libraries and the site (94 before). A program built on `match`
+  (`bench/dispatch.fg`): 1 121.9 → 485.3 ms on `--engine=vm`, ratio 0.433 [0.411, 0.438] — the default engine
+  takes 1 111 ms on it; no regression detected on the other programs. macOS x86-64 only. The VM is still
+  opt-in. `docs/architecture/vm-match.md`, `tests/spec/vm_match.fg`.
 - `bench/compare.fg` measures copies of the two binaries made at the same moment, and must be run by a third
   binary: on macOS a file just written started about 3 ms slower than an older one with the same bytes, and the
   binary running the script about 4 ms faster — enough to make two identical binaries differ by 24% on `startup`.

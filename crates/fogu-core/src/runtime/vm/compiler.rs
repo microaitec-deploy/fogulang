@@ -217,8 +217,17 @@ fn has_assign(e: &Expr) -> bool {
         Expr::Call { callee, args } => has_assign(callee) || args.iter().any(has_assign),
         Expr::New { args, .. } => args.iter().any(has_assign),
         Expr::Try { expr } => has_assign(expr),
+        Expr::Match { subject, arms } => has_assign(subject) || arms.iter().any(|arm| pattern_assigns(&arm.pattern) || has_assign(&arm.body)),
         // not compiled anyway
         _ => true,
+    }
+}
+
+fn pattern_assigns(p: &Pattern) -> bool {
+    match p {
+        Pattern::Wildcard | Pattern::Ident(_) | Pattern::IdentBind { guard: None, .. } => false,
+        Pattern::Literal(e) | Pattern::IdentBind { guard: Some(e), .. } => has_assign(e),
+        Pattern::Or(pats) => pats.iter().any(pattern_assigns),
     }
 }
 
@@ -566,7 +575,11 @@ impl Compiler {
             Stmt::Struct(_) => return bail("struct declared in a function"),
             Stmt::Import { .. } | Stmt::Export(_) => return bail("import/export in a function"),
             Stmt::Select { .. } => return bail("select"),
-            Stmt::MatchStmt { .. } => return bail("match"),
+            Stmt::MatchStmt { subject, arms } => {
+                let mark = self.next;
+                self.match_expr(subject, arms, None)?;
+                self.next = mark;
+            }
             Stmt::SendStmt { .. } => return bail("channel send"),
             Stmt::Defer(_) | Stmt::Deferring(_) => return bail("defer"),
         }
@@ -632,6 +645,142 @@ impl Compiler {
         }
         self.close_scope(base);
         Ok(())
+    }
+
+    // ---------- match (docs/architecture/vm-match.md) ----------
+
+    /// The value of the arm that matches, in `dst`: a chain of tests and jumps, in the
+    /// order of the arms.
+    fn match_expr(&mut self, subject: &Expr, arms: &[MatchArm], dst: Option<Reg>) -> CResult<Reg> {
+        let a = self.dst(dst)?;
+        let mark = self.next;
+        // `c ? x : y`, as the parser writes it: `match !!(c) { true => x, _ => y }`
+        if let (Expr::Unary { op: UnaryOp::Not, right }, [yes, no]) = (subject, arms) {
+            if let (Expr::Unary { op: UnaryOp::Not, right: cond }, Pattern::Literal(Expr::Bool(true)), Pattern::Wildcard) = (&**right, &yes.pattern, &no.pattern) {
+                let c = self.expr(cond, None)?;
+                let to_else = self.emit(Op::JmpF(c, 0));
+                self.next = mark;
+                self.into(&yes.body, a)?;
+                let end = self.emit(Op::Jmp(0));
+                self.patch(to_else);
+                self.into(&no.body, a)?;
+                self.patch(end);
+                return Ok(a);
+            }
+        }
+        // the subject is matched as it was: a copy, unless it is a local no arm can assign
+        let direct = matches!(subject, Expr::Ident(n) if self.lookup(n.sym).is_some())
+            && !arms.iter().any(|arm| pattern_assigns(&arm.pattern) || has_assign(&arm.body));
+        let s = if direct { self.expr(subject, None)? } else { self.fresh(subject)? };
+        let mut ends: Vec<usize> = Vec::new();
+        let mut exhaustive = false;
+        for arm in arms {
+            let base = self.next;
+            self.open_scope();
+            // jumps to the next arm; whether the arm has a scope, and a binding to undo
+            // when its guard fails
+            let mut fails: Vec<usize> = Vec::new();
+            let mut scoped = false;
+            let mut guarded = false;
+            match &arm.pattern {
+                Pattern::Wildcard => {}
+                Pattern::Literal(e) => {
+                    let t = self.same(e, s)?;
+                    fails.push(self.emit(Op::JmpF(t, 0)));
+                    self.next = base;
+                }
+                Pattern::Ident(name) | Pattern::IdentBind { name, guard: None } => scoped = self.bind_subject(name, s)?,
+                Pattern::IdentBind { name, guard: Some(g) } => {
+                    scoped = self.bind_subject(name, s)?;
+                    guarded = true;
+                    let m = self.next;
+                    let c = self.expr(g, None)?;
+                    fails.push(self.emit(Op::JmpF(c, 0)));
+                    self.next = m;
+                }
+                Pattern::Or(pats) => {
+                    let mut hits: Vec<usize> = Vec::new();
+                    let mut always = false;
+                    for p in pats {
+                        match p {
+                            Pattern::Wildcard => {
+                                always = true;
+                                break;
+                            }
+                            Pattern::Literal(e) => {
+                                let t = self.same(e, s)?;
+                                hits.push(self.emit(Op::JmpT(t, 0)));
+                                self.next = base;
+                            }
+                            // the alternatives could bind different names
+                            _ => return bail("match: a name inside '|'"),
+                        }
+                    }
+                    if !always {
+                        fails.push(self.emit(Op::Jmp(0)));
+                    }
+                    for h in hits {
+                        self.patch(h);
+                    }
+                }
+            }
+            self.into(&arm.body, a)?;
+            if scoped {
+                self.emit(Op::ScopePop);
+                self.depth -= 1;
+            }
+            let bound = self.next > base;
+            self.close_scope(base);
+            if fails.is_empty() {
+                // it always matches: the arms after it are never tried
+                exhaustive = true;
+                break;
+            }
+            ends.push(self.emit(Op::Jmp(0)));
+            for f in fails {
+                self.patch(f);
+            }
+            if guarded {
+                // the guard failed: the binding ends here too
+                if scoped {
+                    self.emit(Op::ScopePop);
+                } else if bound {
+                    self.emit(Op::Clear(base, base + 1));
+                }
+            }
+        }
+        if !exhaustive {
+            self.emit(Op::NoMatch);
+        }
+        for e in ends {
+            self.patch(e);
+        }
+        self.next = mark;
+        Ok(a)
+    }
+
+    /// Does the value of the pattern expression `e` match the subject? In a new temporary.
+    fn same(&mut self, e: &Expr, s: Reg) -> CResult<Reg> {
+        let k = self.expr(e, None)?;
+        let t = self.alloc()?;
+        self.emit(Op::Same(t, k, s));
+        Ok(t)
+    }
+
+    /// The arm's name, bound to the subject: a register, or — a name a function literal
+    /// uses — a binding in a scope of the arm's own (then `true`).
+    fn bind_subject(&mut self, name: &str, s: Reg) -> CResult<bool> {
+        let scoped = self.is_captured(symbol::intern(name));
+        if scoped {
+            self.emit(Op::ScopePush);
+            self.depth += 1;
+        }
+        let r = self.alloc()?;
+        self.emit(Op::Move(r, s));
+        if !self.local(name, r, false, true)? {
+            self.next = r;
+        }
+        Ok(scoped)
     }
 
     // ---------- expressions ----------
@@ -889,7 +1038,7 @@ impl Compiler {
             }
             Expr::Fg { .. } => bail("fg"),
             Expr::Chan { .. } | Expr::Recv { .. } => bail("channel"),
-            Expr::Match { .. } => bail("match"),
+            Expr::Match { subject, arms } => self.match_expr(subject, arms, dst),
             Expr::Block { .. } => bail("block expression"),
         }
     }

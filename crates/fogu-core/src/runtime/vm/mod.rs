@@ -148,6 +148,13 @@ pub enum Op {
     Declare(u16, Reg, u8),
     /// `R[A]` = the function literal `lits[B]`, closed over the current scope.
     MakeFn(Reg, u16),
+
+    // `match` (docs/architecture/vm-match.md)
+    /// `R[A]` = is `R[C]` what the pattern value `R[B]` matches? The interpreter's
+    /// `values_equal`: unlike `Eq`, a struct's `equals` method is not asked.
+    Same(Reg, Reg, Reg),
+    /// No arm matched.
+    NoMatch,
 }
 
 /// What an instruction learned the last time it ran, so the next run skips

@@ -1,0 +1,198 @@
+// `match` and conditional expressions inside functions (docs/architecture/vm-match.md):
+// every function here runs on the bytecode VM with --engine=vm.
+fn kind(x) {
+    return match x {
+        0 => "zero"
+        1 | 2 | 3 => "small"
+        "a" => "letter a"
+        true => "yes"
+        nil => "nothing"
+        [1, 2] => "pair"
+        _ => "other"
+    }
+}
+print(kind(0), kind(2), kind(3), kind("a"), kind(true), kind(nil), kind([1, 2]), kind([2, 1]), kind(false), kind("b"))
+
+// names and guards: a guard that fails goes on to the next arm
+fn sign(x) {
+    return match x {
+        n if n < 0 => "neg " + str(n)
+        n if n == 0 => "zero"
+        p => "pos " + str(p)
+    }
+}
+print(sign(-4), sign(0), sign(9))
+
+// the subject is evaluated once
+let calls = 0
+fn next() {
+    calls += 1
+    return calls
+}
+fn once() {
+    return match next() {
+        2 => "second"
+        1 => "first"
+        _ => "later"
+    }
+}
+print(once(), once(), once(), calls)
+
+// a pattern is an expression, evaluated when its arm is tried
+const codes = { ok: 200, missing: 404 }
+fn status(code) {
+    return match code {
+        codes.ok => "ok"
+        codes.missing => "missing"
+        c if c >= 500 => "server " + str(c)
+        _ => "?"
+    }
+}
+print(status(200), status(404), status(503), status(302))
+
+// a statement, in a loop
+fn tally(xs) {
+    let evens = 0
+    let odds = 0
+    for x in xs {
+        match x % 2 {
+            0 => evens += 1
+            _ => odds += 1
+        }
+    }
+    return [evens, odds]
+}
+print(tally([1, 2, 3, 4, 5, 7, 10]))
+
+// nested
+fn both(a, b) {
+    return match a {
+        1 => match b {
+            1 => "1-1"
+            _ => "1-x"
+        }
+        _ => match b {
+            1 => "x-1"
+            _ => "x-x"
+        }
+    }
+}
+print(both(1, 1), both(1, 2), both(2, 1), both(2, 2))
+
+// conditional expressions: truthy is anything but false and nil
+fn abs(x) { return x < 0 ? -x : x }
+fn clamp(x, lo, hi) { return x < lo ? lo : (x > hi ? hi : x) }
+fn orDefault(v) { return v ? v : "default" }
+print(abs(-3), abs(3), clamp(5, 1, 3), clamp(-5, 1, 3), clamp(2, 1, 3))
+print(orDefault(nil), orDefault(false), orDefault(0), orDefault(""), orDefault("x"))
+
+// an arm that assigns the variable the subject came from
+fn bump(x) {
+    x = match x {
+        1 => x + 10
+        n => n * 2
+    }
+    return x
+}
+fn swap(x) {
+    return match x {
+        n if (x = 100) > 0 => [n, x]
+        _ => []
+    }
+}
+print(bump(1), bump(4), swap(7))
+
+// a binding shadows a parameter only inside its arm
+fn shadow(n) {
+    const r = match n + 1 {
+        n => n * 10
+    }
+    return [n, r]
+}
+print(shadow(2))
+
+// a binding with the name of a local a closure uses does not touch that local
+fn capShadow() {
+    let n = 1
+    const get = fn() { return n }
+    const r = match 5 {
+        n => n + 1
+    }
+    n += 1
+    return [r, get(), n]
+}
+print(capShadow())
+
+// closures made in arms, in a loop: each sees the binding of its own turn
+fn adders(xs) {
+    let out = []
+    for x in xs {
+        out.push(match x {
+            n if n > 1 => fn(y) { return y + n }
+            m => fn(y) { return y - m }
+        })
+    }
+    return out
+}
+const fs = adders([1, 5, 8])
+print(fs[0](10), fs[1](10), fs[2](10))
+
+// `?` inside an arm
+fn half(x) {
+    if x % 2 != 0 { return nil, error("odd") }
+    return x / 2, nil
+}
+fn halfPlusOne(x) {
+    const v = match x {
+        0 => 0
+        n => half(n)?
+    }
+    return v + 1, nil
+}
+const h1, e1 = halfPlusOne(8)
+const h2, e2 = halfPlusOne(3)
+const h3, e3 = halfPlusOne(0)
+print(h1, e1, h2, e2 != nil, h3, e3)
+
+// a pattern compares as `match` does: a struct's equals method is not asked
+struct Point {
+    x = 0
+    new(x) { this.x = x }
+    equals(other) { return this.x == other.x }
+}
+const origin = new Point(0)
+fn where(p) {
+    return match p {
+        origin => "the origin itself"
+    }
+}
+fn isOrigin(p) {
+    const o = origin
+    return match p {
+        o.x => "a number"
+        _ => p == o ? "equal" : "different"
+    }
+}
+const known = { origin: origin }
+fn sameAs(p) {
+    return match p {
+        known.origin => "identical"
+        _ => "not identical"
+    }
+}
+print(where(origin), isOrigin(new Point(0)), isOrigin(new Point(3)), isOrigin(0))
+print(sameAs(origin), sameAs(new Point(0)), origin == new Point(0))
+
+// a long loop with a match (the VM lends it to the loop JIT when it can)
+fn weights(n) {
+    let sum = 0
+    for i in 0..n {
+        match i % 3 {
+            0 => sum += 1
+            1 => sum += 2
+            _ => sum += 3
+        }
+    }
+    return sum
+}
+print(weights(1000), weights(3))

@@ -1002,6 +1002,13 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   during the default-engine run a few short test programs were run on the machine by mistake. The conclusion of
   0.8.10 — no regression — stands; "faster on short programs" does not. The interpreter runs and the long
   programs (seconds) were not repeated: 3 ms is below what they can show.
+- **Found in 0.8.11, present in 0.8.9 and 0.8.10 as released:** on the default engine, a function with a
+  `match` in which one arm binds a name and another does not (`n if n > 0 => …`, then `_ => …`) stops the
+  program with a panic in `crates/fogu-fir` when the JIT compiles it (its third call). `--no-jit` avoids it.
+  Fixed in 0.8.11 (`tests/spec/fir_match_bind.fg`); the spec suite had no such function called often enough.
+- **Found in 0.8.11 about `bench/compare.fg`:** on 30 ms programs the binary given second comes out up to
+  about 2% behind an identical one, often with an interval that excludes 1 (`docs/architecture/vm-match.md`
+  §7). Cause unknown. A difference of that size on a short program counts only if it survives swapping the two.
 - FNI beyond pointers (ABI and memory rules) and FDE are design or research, for 0.8.11: nothing of them is a
   capability of 0.8.10.
 - A const that takes a value another object holds freezes that object (the rule; `FOGU_CONST_TRACE`

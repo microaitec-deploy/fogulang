@@ -1,0 +1,58 @@
+// Code built on `match` and conditional expressions inside functions
+// (docs/architecture/vm-match.md): a classifier of words, a state machine and a small
+// instruction list run by a `match` on the kind of each instruction.
+fn classify(word) {
+    return match word {
+        "get" | "head" => 1
+        "post" | "put" | "patch" => 2
+        "delete" => 3
+        w if len(w) > 6 => 4
+        _ => 0
+    }
+}
+
+fn step(state, ch) {
+    return match state {
+        "start" => ch == "a" ? "middle" : "start"
+        "middle" => ch == "b" ? "end" : (ch == "a" ? "middle" : "start")
+        "end" => "start"
+        _ => state
+    }
+}
+
+fn run(ops, x) {
+    let acc = x
+    for op in ops {
+        acc = match op.kind {
+            "add" => acc + op.arg
+            "mul" => (acc * op.arg) % 1000003
+            "neg" => -acc
+            k if k == "clamp" => acc > op.arg ? op.arg : acc
+            _ => acc
+        }
+    }
+    return acc
+}
+
+fn main() {
+    const words = ["get", "post", "delete", "options", "put", "head", "connection", "x"]
+    let a = 0
+    for i in 0..600000 { a += classify(words[i % 8]) }
+
+    const chars = "aabxbaabab".chars()
+    let state = "start"
+    let ends = 0
+    for i in 0..600000 {
+        state = step(state, chars[i % 10])
+        ends += state == "end" ? 1 : 0
+    }
+
+    let ops = [
+        { kind: "add", arg: 7 }, { kind: "mul", arg: 3 }, { kind: "neg", arg: 0 },
+        { kind: "clamp", arg: 50 }, { kind: "nop", arg: 0 }, { kind: "add", arg: 11 },
+    ]
+    let c = 0
+    for i in 0..100000 { c = (c + run(ops, i)) % 1000003 }
+    print(a, ends, c)
+}
+main()

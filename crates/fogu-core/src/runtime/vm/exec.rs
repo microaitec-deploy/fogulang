@@ -996,6 +996,11 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                     r!(i) = Value::Nil;
                 }
             }
+            Op::Same(a, b, c) => {
+                let eq = values_equal(&r!(b), &r!(c));
+                r!(a) = Value::Bool(eq);
+            }
+            Op::NoMatch => return Err(ops::ERR_MATCH.into()),
             Op::ScopePush => cur.scope.push(),
             Op::ScopePop => cur.scope.pop(),
             Op::Declare(g, b, flags) => {

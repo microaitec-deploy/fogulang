@@ -243,8 +243,16 @@ by `ScopePush` / `ScopePop`, declared by `Declare`, and the closure is made by
 stay in registers. A function with a container the escape analysis empties at
 the end of its scope is left to the tree-walker.
 
-**Not compiled yet** (the function runs on the tree-walker): `match`, `fg`, channel operators and
-`select`, `?.`, `import()`, declarations of functions, structs and interfaces
+**`match`** (0.8.11) is a chain of tests and jumps: a pattern's value is compared
+with the subject by `Same` (the interpreter's `values_equal`, which does not ask
+a struct's `equals` as `Eq` does), a name is a register of the arm — or a binding
+in a scope of the arm's own when a function literal reads it —, and `NoMatch`
+raises the error when no arm matched. `c ? a : b`, which the parser writes as a
+`match`, is one `JmpF` ([architecture/vm-match.md](architecture/vm-match.md)).
+
+**Not compiled yet** (the function runs on the tree-walker): `fg`, channel operators and
+`select`, `?.`, `import()`, block expressions, a `|` pattern with a name among its
+alternatives, declarations of functions, structs and interfaces
 inside a function. A function that assigns a constant or declares a name twice
 is also left to the tree-walker, which reports the error.
 
@@ -274,9 +282,9 @@ is also left to the tree-walker, which reports the error.
   tree-walker + loop JIT. Since 0.8.11 the VM lends such a loop to the loop
   JIT (`LoopBack`, `IterJit`, `exec::lend`:
   [architecture/vm-loop-jit.md](architecture/vm-loop-jit.md)). The VM is still
-  not the default: functions that use `match` run on the tree-walker (79 of the
-  94 functions it refuses, of 3 252, over `bench/`, `examples/`, `../libs` and
-  `../server/src`).
+  not the default. It refuses 16 of 3 252 functions over `bench/`, `examples/`,
+  `../libs` and `../server/src` (`fg` 6, channel operators 4, `?.` 3); what is
+  missing is the measurement of the VM against the default engine everywhere.
 
 **Measured** (`fogu bench/run.fg programs`, see `bench/RESULTS_PROGRAMS.md`):
 the VM is about 2× to 3× faster than the tree-walker on the three programs —
