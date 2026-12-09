@@ -180,7 +180,7 @@ Fundamental API (§44):
 
 - [~] Pipeline Lexer → Parser → AST → Resolver → tree-walking interpreter + Cranelift JIT. The spec asks for Bytecode → VM
 - [x] Resolver (static name, type-name, `?` and `match` checks) — `src/runtime/resolver.rs`, runs before execution
-- [~] Bytecode and VM (§55): opt-in `--engine=vm`, per function (closures, `match`, `fg`, `?.` run on the interpreter); the conformance suite runs on the three engines (0.8.1, `docs/bytecode.md`)
+- [~] Bytecode and VM (§55): opt-in `--engine=vm`, per function (`match`, `fg`, `?.` run on the interpreter; functions that make closures are compiled since 0.8.11); the conformance suite runs on the three engines (0.8.1, `docs/bytecode.md`)
 - [~] Memory management with `Rc`: a scope and the closures stored in it are freed together (0.8.1, `docs/architecture/closure-cycles.md`; since 0.8.10 also when the scope holds a big list, map or struct — a closure stored past the 256th value walked still keeps its scope); data cycles among containers a function keeps to itself are emptied at scope end (0.8.7, `docs/architecture/memory-scopes.md` phase 2); other data cycles are not freed (§56)
 - [x] Diagnostics (§58): `error[E0201]: …`, `--> file:line:column`, excerpt with `^^^`, `= help:` — `src/toolkit/diag.rs`, `error_diagnostic.fg`
 - [x] Errors inside functions of another module point to that module's file — `error_other_module.fg`
@@ -281,7 +281,7 @@ to what already exists.
 
 ### Phase I — Bytecode VM and memory (very high)
 
-- [~] AST → bytecode compiler, VM (0.8.1, opt-in); closures in bytecode: not yet
+- [~] AST → bytecode compiler, VM (0.8.1, opt-in); functions that make closures: 0.8.11 (`docs/architecture/vm-closures.md`)
 - [ ] Integrate the JIT with the VM
 - [~] Fuzzing of the lexer and the parser (`tests/fuzz.rs`, see §15); the bytecode compiler and the VM: not yet
 

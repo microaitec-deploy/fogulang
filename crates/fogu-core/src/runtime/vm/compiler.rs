@@ -34,6 +34,8 @@ struct Loop {
     base: Reg,
     /// A `while`: its counter register, for the back edge.
     back: Option<Reg>,
+    /// Scopes open where the loop starts: `break` and `continue` end the ones above.
+    depth: u16,
 }
 
 struct Compiler {
@@ -57,6 +59,15 @@ struct Compiler {
     /// A variable's register being assigned by the expression in compilation:
     /// its operands are still read from it, so nothing may be built in it.
     var_dst: Option<Reg>,
+    /// Names that live in scopes, not registers: a function literal may name them.
+    captured: Vec<Sym>,
+    /// Every name given a register in this attempt, and what the literals name (`None`: a
+    /// literal that could not be read — then any name may be).
+    declared: Vec<Sym>,
+    free: Option<Vec<Sym>>,
+    lits: Vec<(Vec<String>, Vec<Sym>, Block)>,
+    /// Scopes open at this point, above the call's own.
+    depth: u16,
 }
 
 fn bail<T>(why: impl Into<String>) -> CResult<T> {
@@ -68,7 +79,36 @@ fn idx(n: usize, what: &str) -> CResult<u16> {
 }
 
 /// Compiles the body of a function (`method`: it has `this`).
+///
+/// A local that a function literal of the body may name cannot be a register: the closure
+/// and the function must see one variable (docs/architecture/vm-closures.md). Which ones is
+/// found by compiling: an attempt notes every name it gave a register and every name its
+/// literals read from outside themselves; if the two meet, the body is compiled again with
+/// those names kept in scopes, until nothing new is found. A literal is only ever made by
+/// this compiler reaching it, so none can be missed.
 pub fn compile(name: &str, params: &[String], body: &Block, method: bool) -> CResult<Proto> {
+    let mut captured: Vec<Sym> = Vec::new();
+    loop {
+        let (proto, more) = compile_with(name, params, body, method, &captured)?;
+        if more.is_empty() {
+            return Ok(proto);
+        }
+        captured.extend(more);
+    }
+}
+
+/// The names the function literal reads from outside itself — its own literals' included —
+/// or `None` when that cannot be told (the VM does not compile it).
+fn free_names(params: &[String], body: &Block) -> Option<Vec<Sym>> {
+    let p = compile("<anonymous>", params, body, false).ok()?;
+    let mut out: Vec<Sym> = p.globals.iter().map(|(s, _)| *s).collect();
+    for (ps, _, b) in &p.lits {
+        out.extend(free_names(ps, b)?);
+    }
+    Some(out)
+}
+
+fn compile_with(name: &str, params: &[String], body: &Block, method: bool, captured: &[Sym]) -> CResult<(Proto, Vec<Sym>)> {
     let mut c = Compiler {
         code: Vec::new(),
         consts: Vec::new(),
@@ -87,17 +127,27 @@ pub fn compile(name: &str, params: &[String], body: &Block, method: bool) -> CRe
         iters: 0,
         max_iters: 0,
         var_dst: None,
+        captured: captured.to_vec(),
+        declared: Vec::new(),
+        free: Some(Vec::new()),
+        lits: Vec::new(),
+        depth: 0,
     };
+    // the arguments arrive in the first registers; a captured one moves to the call's scope
+    let mut arrived: Vec<(&str, Reg, bool)> = Vec::new();
     if method {
-        c.declare("this", false)?;
+        arrived.push(("this", c.alloc()?, false));
     }
     let rest = rest_param(params);
     let fixed = if rest.is_some() { params.len() - 1 } else { params.len() };
     for p in &params[..fixed] {
-        c.declare(p, true)?;
+        arrived.push((p, c.alloc()?, true));
     }
     if let Some(r) = rest {
-        c.declare(r, true)?;
+        arrived.push((r, c.alloc()?, true));
+    }
+    for (p, reg, mutable) in arrived {
+        c.local(p, reg, mutable, true)?;
     }
     let mut ret_type = None;
     for (i, s) in body.iter().enumerate() {
@@ -112,7 +162,18 @@ pub fn compile(name: &str, params: &[String], body: &Block, method: bool) -> CRe
     }
     let propagates = c.code.iter().any(|op| matches!(op, Op::Try(_) | Op::New(..)));
     let cache = c.code.iter().map(|_| std::cell::RefCell::new(super::Cache::Empty)).collect();
-    Ok(Proto {
+    // registers a literal may name: the next attempt keeps them in scopes
+    let mut more: Vec<Sym> = Vec::new();
+    for sym in &c.declared {
+        if c.free.as_ref().is_none_or(|f| f.contains(sym)) && !more.contains(sym) {
+            more.push(*sym);
+        }
+    }
+    if c.lits.is_empty() {
+        more.clear();
+    }
+    let scoped = !c.captured.is_empty();
+    let proto = Proto {
         name: name.to_string(),
         body: Rc::clone(body),
         nparams: fixed as u16,
@@ -129,12 +190,15 @@ pub fn compile(name: &str, params: &[String], body: &Block, method: bool) -> CRe
         types: c.types,
         pairs: c.pairs,
         loops: c.loop_sites,
+        lits: c.lits,
+        scoped,
         ret_type,
         propagates,
         cache,
         mode: std::cell::Cell::new(0),
         calls: std::cell::Cell::new(0),
-    })
+    };
+    Ok((proto, more))
 }
 
 /// May evaluating `e` assign a variable? Then operands evaluated before it
@@ -187,13 +251,6 @@ impl Compiler {
         Ok(r)
     }
 
-    /// Declares a local in the innermost scope, in the next register.
-    fn declare(&mut self, name: &str, mutable: bool) -> CResult<Reg> {
-        let reg = self.alloc()?;
-        self.bind(name, reg, mutable)?;
-        Ok(reg)
-    }
-
     /// Names `reg` (already allocated) as a local of the innermost scope.
     fn bind(&mut self, name: &str, reg: Reg, mutable: bool) -> CResult<()> {
         let sym = symbol::intern(name);
@@ -204,6 +261,44 @@ impl Compiler {
         }
         self.locals.push(Local { sym, reg, mutable });
         Ok(())
+    }
+
+    fn is_captured(&self, sym: Sym) -> bool {
+        self.captured.contains(&sym)
+    }
+
+    /// `name` is declared with the value in `reg`: as a register of the innermost scope, or —
+    /// a name a function literal may use — in the current scope of the call (`internal`: a
+    /// parameter or a loop variable, which the runtime binds without the check for a second
+    /// declaration). Returns whether the register is still the variable.
+    fn local(&mut self, name: &str, reg: Reg, mutable: bool, internal: bool) -> CResult<bool> {
+        let sym = symbol::intern(name);
+        if self.is_captured(sym) {
+            let g = self.global(&Name { text: name.to_string(), sym })?;
+            self.emit(Op::Declare(g, reg, mutable as u8 | if internal { 2 } else { 0 }));
+            return Ok(false);
+        }
+        if !self.declared.contains(&sym) {
+            self.declared.push(sym);
+        }
+        self.bind(name, reg, mutable)?;
+        Ok(true)
+    }
+
+    /// Does the statement declare, in the scope it is in, a name kept in scopes?
+    fn declares_captured(&self, s: &Stmt) -> bool {
+        match s {
+            Stmt::Let { name, .. } => self.is_captured(symbol::intern(name)),
+            Stmt::LetList { names, .. } => names.iter().any(|n| self.is_captured(symbol::intern(n))),
+            _ => false,
+        }
+    }
+
+    /// Ends the scopes opened since `depth` (a jump out of them follows).
+    fn pop_to(&mut self, depth: u16) {
+        for _ in depth..self.depth {
+            self.emit(Op::ScopePop);
+        }
     }
 
     fn lookup(&self, sym: Sym) -> Option<&Local> {
@@ -291,7 +386,9 @@ impl Compiler {
                 if !*mutable && !matches!(init, Expr::Int(..) | Expr::Float(..) | Expr::Str(..) | Expr::Bool(..) | Expr::Nil | Expr::Unary { .. }) {
                     self.emit(Op::Freeze(r));
                 }
-                self.bind(name, r, *mutable)?;
+                if !self.local(name, r, *mutable, false)? {
+                    self.next = r;
+                }
             }
             Stmt::LetList { names, mutable, init } => {
                 let base = self.next;
@@ -307,16 +404,29 @@ impl Compiler {
                         if !*mutable {
                             self.emit(Op::Freeze(base + i as Reg));
                         }
-                        self.bind(n, base + i as Reg, *mutable)?;
+                        self.local(n, base + i as Reg, *mutable, false)?;
                     }
                 }
             }
             Stmt::CheckType { name, ty } => {
-                let Some(reg) = self.lookup(symbol::intern(name)).map(|l| l.reg) else {
-                    return bail("annotation of a name that is not a local");
-                };
-                let t = self.ty(name, ty)?;
-                self.emit(Op::CheckParam(reg, t));
+                let sym = symbol::intern(name);
+                match self.lookup(sym).map(|l| l.reg) {
+                    Some(reg) => {
+                        let t = self.ty(name, ty)?;
+                        self.emit(Op::CheckParam(reg, t));
+                    }
+                    // a parameter kept in the call's scope: checked in a register, put back
+                    None if self.is_captured(sym) => {
+                        let t = self.ty(name, ty)?;
+                        let g = self.global(&Name { text: name.clone(), sym })?;
+                        let r = self.alloc()?;
+                        self.emit(Op::GetGlobal(r, g));
+                        self.emit(Op::CheckParam(r, t));
+                        self.emit(Op::SetGlobal(g, r));
+                        self.next = r;
+                    }
+                    None => return bail("annotation of a name that is not a local"),
+                }
             }
             // only the first statement of a body means something (handled by `compile`)
             Stmt::ReturnType(_) => {}
@@ -352,7 +462,7 @@ impl Compiler {
                 let c = self.expr(cond, None)?;
                 let exit = self.emit(Op::JmpF(c, 0));
                 self.next = mark;
-                self.loops.push(Loop { breaks: vec![exit], top, base: mark, back: Some(count) });
+                self.loops.push(Loop { breaks: vec![exit], top, base: mark, back: Some(count), depth: self.depth });
                 self.stmt(body)?;
                 self.back_edge(top, Some(count));
                 self.end_loop();
@@ -386,17 +496,31 @@ impl Compiler {
 
                 // the loop variables: a scope of their own, constant bindings
                 self.open_scope();
-                let v = self.declare(var, false)?;
-                if let Some(v2) = var2 {
-                    self.declare(v2, false)?;
+                let v = self.alloc()?;
+                if var2.is_some() {
+                    self.alloc()?;
                 }
                 let top = self.here();
                 let next = match var2 {
                     None => self.emit(Op::IterNext(slot, v, 0)),
                     Some(_) => self.emit(Op::IterNext2(slot, v, 0)),
                 };
-                self.loops.push(Loop { breaks: vec![next], top, base: self.next, back: None });
+                self.loops.push(Loop { breaks: vec![next], top, base: self.next, back: None, depth: self.depth });
+                // a variable a function literal may name: each iteration its own scope
+                let own = self.is_captured(symbol::intern(var)) || var2.as_ref().is_some_and(|v2| self.is_captured(symbol::intern(v2)));
+                if own {
+                    self.emit(Op::ScopePush);
+                    self.depth += 1;
+                }
+                self.local(var, v, false, true)?;
+                if let Some(v2) = var2 {
+                    self.local(v2, v + 1, false, true)?;
+                }
                 self.stmt(body)?;
+                if own {
+                    self.emit(Op::ScopePop);
+                    self.depth -= 1;
+                }
                 self.emit(Op::Jmp(top));
                 self.end_loop();
                 self.emit(Op::IterEnd(slot));
@@ -407,7 +531,8 @@ impl Compiler {
                 let Some(l) = self.loops.last() else {
                     return bail("'break' outside a loop");
                 };
-                let base = l.base;
+                let (base, depth) = (l.base, l.depth);
+                self.pop_to(depth);
                 if self.next > base {
                     self.emit(Op::Clear(base, self.next));
                 }
@@ -418,7 +543,8 @@ impl Compiler {
                 let Some(l) = self.loops.last() else {
                     return bail("'continue' outside a loop");
                 };
-                let (base, top, back) = (l.base, l.top, l.back);
+                let (base, top, back, depth) = (l.base, l.top, l.back, l.depth);
+                self.pop_to(depth);
                 if self.next > base {
                     self.emit(Op::Clear(base, self.next));
                 }
@@ -491,8 +617,18 @@ impl Compiler {
     fn block(&mut self, stmts: &[Stmt]) -> CResult<()> {
         let base = self.next;
         self.open_scope();
+        // a block that declares a name kept in scopes has a scope while it runs
+        let own = stmts.iter().any(|s| self.declares_captured(s));
+        if own {
+            self.emit(Op::ScopePush);
+            self.depth += 1;
+        }
         for s in stmts {
             self.stmt(s)?;
+        }
+        if own {
+            self.emit(Op::ScopePop);
+            self.depth -= 1;
         }
         self.close_scope(base);
         Ok(())
@@ -739,7 +875,18 @@ impl Compiler {
             }
             Expr::OptAccess { .. } | Expr::OptChain(_) => bail("'?.'"),
             Expr::DynImport(_) => bail("import()"),
-            Expr::Fn { .. } => bail("closure"),
+            Expr::Fn { params, body } => {
+                // what it reads from outside itself; a literal that cannot be read may name anything
+                match (free_names(params, body), &mut self.free) {
+                    (Some(names), Some(free)) => free.extend(names),
+                    _ => self.free = None,
+                }
+                self.lits.push((params.clone(), super::super::super::value::param_syms(params), Rc::clone(body)));
+                let i = idx(self.lits.len() - 1, "function literals")?;
+                let a = self.dst(dst)?;
+                self.emit(Op::MakeFn(a, i));
+                Ok(a)
+            }
             Expr::Fg { .. } => bail("fg"),
             Expr::Chan { .. } | Expr::Recv { .. } => bail("channel"),
             Expr::Match { .. } => bail("match"),

@@ -46,7 +46,7 @@ for name in names.sort() {
             continue
         }
         // the last line of stderr is the one /usr/bin/time wrote
-        const lines = r.stderr.trim().split("\n")
+        let lines = r.stderr.trim().split("\n")
         const stats = lines.pop().split(" ")
         const stderr = lines.join("\n")
         let why = ""

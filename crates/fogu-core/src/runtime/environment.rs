@@ -176,6 +176,11 @@ impl Environment {
         }))
     }
 
+    /// Whether this is the scope of a function call (not of a block inside one).
+    pub fn is_call(&self) -> bool {
+        self.call
+    }
+
     /// The scope of a function call: a recycled one when there is one (see
     /// [`release`](Self::release)), else a new one.
     pub fn call_scope(parent: Rc<RefCell<Environment>>) -> Rc<RefCell<Self>> {
@@ -359,6 +364,11 @@ impl Environment {
     /// Module where the code of this environment runs (the one of the nearest
     /// top-level environment). It does not depend on global state, so it is
     /// exact even with interleaved `fg` tasks.
+    /// The scope this one is inside of.
+    pub fn parent(&self) -> Option<Rc<RefCell<Environment>>> {
+        self.parent.clone()
+    }
+
     pub fn module_name(&self) -> Option<Rc<str>> {
         match (&self.module, &self.parent) {
             (Some(m), _) => Some(Rc::clone(m)),

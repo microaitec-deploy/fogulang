@@ -121,7 +121,10 @@ of the baseline do not show this because their loops are at the top level, which
 
 **Done (2026-12-09):** the VM lends a hot loop to the loop JIT — the case above went from 1.35 s to 0.17 s on
 `--engine=vm`, with no difference detected on the other programs (`vm-loop-jit.md` §7; macOS only). The design is `vm-loop-jit.md`, which also has the count of what the VM does not compile: 245 of 3 251 named
-functions over `bench/`, `examples/`, `../libs` and `../server/src` (closures 161, `match` 70). Still to do in
+functions over `bench/`, `examples/`, `../libs` and `../server/src` (closures 161, `match` 70). **Done (2026-12-09):** functions
+that make closures run on the VM (`vm-closures.md` §8): 94 of 3 252 refused now (`match` 79); no speed-up on a
+program built on callbacks (0.993 [0.886, 1.004]) and no difference detected elsewhere — coverage, not speed;
+macOS only. Still to do in
 the inventory: start-up and memory with the VM on for every program; the network benchmarks.
 
 Order proposed: P1's inventory first (it is the only candidate whose gain is already measured), then the

@@ -28,12 +28,21 @@ note comes before any architectural change; nothing below is a capability until 
   JIT refuses: 1 349 ms → 165 ms on the VM (macOS x86-64); no difference detected on the programs of `bench/`.
   The VM is still opt-in. `docs/architecture/vm-loop-jit.md`, `tests/spec/vm_loop_jit*.fg`, `bench/vm_hot.fg`,
   `bench/vm_short.fg`.
+- `--engine=vm`: a function that contains a function literal is compiled (it ran whole on the tree-walker).
+  The locals a literal reads live in the interpreter's own scopes, ended by the same functions, so a closure
+  is the same value on every engine; the other locals stay in registers. Over `bench/`, `examples/`, the
+  libraries and the site the VM now refuses 94 of 3 252 functions instead of 245 (`match` is 79 of them).
+  **Coverage, not speed:** on a program built on callbacks (`bench/callbacks.fg`) 330.9 → 328.7 ms, ratio 0.993
+  [0.886, 1.004]; no difference detected on the programs of `bench/` (a difference below about 3% is not
+  excluded). macOS x86-64 only; the site's server on the VM is not measured yet.
+  `docs/architecture/vm-closures.md`, `tests/spec/vm_closures.fg`.
 - `bench/compare.fg` measures copies of the two binaries made at the same moment, and must be run by a third
   binary: on macOS a file just written started about 3 ms slower than an older one with the same bytes, and the
   binary running the script about 4 ms faster — enough to make two identical binaries differ by 24% on `startup`.
 
 ### Fixed
 
+- `tests/stress/run.fg` stopped at its first program since 0.8.10 (it changed a list held by a `const`).
 - The FIR step verifier (`pass.effects`, run with `FOGU_FIR_CHECK=1` and by the spec suite) ordered the ops of
   merged blocks by the number of merges and the op id, which is not the order they run in when a block absorbs
   several in a row: a `for` over a range with a constant-condition `if` in its body was refused ("two ops whose

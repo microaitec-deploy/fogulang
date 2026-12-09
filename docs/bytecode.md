@@ -234,8 +234,16 @@ indexing and fields (read, write, compound), `return a, b`, `?`,
 `const a, b = …`, default and variadic parameters, parameter / variable /
 return annotations, struct methods and constructors.
 
-**Not compiled yet** (the function runs on the tree-walker): closures and
-function literals inside the function, `match`, `fg`, channel operators and
+**Function literals** (0.8.11): a function that contains one is compiled. The
+locals a literal reads live in the interpreter's own scopes — the call's, and
+one per block or loop iteration that declares such a local — opened and ended
+by `ScopePush` / `ScopePop`, declared by `Declare`, and the closure is made by
+`MakeFn` with the current scope as its environment
+([architecture/vm-closures.md](architecture/vm-closures.md)). The other locals
+stay in registers. A function with a container the escape analysis empties at
+the end of its scope is left to the tree-walker.
+
+**Not compiled yet** (the function runs on the tree-walker): `match`, `fg`, channel operators and
 `select`, `?.`, `import()`, declarations of functions, structs and interfaces
 inside a function. A function that assigns a constant or declares a name twice
 is also left to the tree-walker, which reports the error.
@@ -246,9 +254,10 @@ is also left to the tree-walker, which reports the error.
   jump targets), not a packed 32-bit word.
 - The line is an instruction (`Line`), not a side table.
 - A name that is not a local of the function is a *global* read in the
-  function's defining environment: there are no upvalues yet, because a function
-  that creates a closure is not compiled. A closure itself may be compiled (its
-  captured variables are read from its environment).
+  function's defining environment — or, in a function that makes closures, in
+  the frame's current scope, which holds the captured locals and falls through
+  to the defining environment. There are no upvalue cells: a closure is the
+  interpreter's `FnValue` over a scope, on every engine.
 - A call from compiled code to a compiled function pushes a frame in the same
   loop (no Rust recursion; `MAX_FRAMES` = 200 000 frames per run). A function
   the JIT compiled keeps running as native code: the VM lets the JIT see the
@@ -265,8 +274,9 @@ is also left to the tree-walker, which reports the error.
   tree-walker + loop JIT. Since 0.8.11 the VM lends such a loop to the loop
   JIT (`LoopBack`, `IterJit`, `exec::lend`:
   [architecture/vm-loop-jit.md](architecture/vm-loop-jit.md)). The VM is still
-  not the default: functions that create closures or use `match` run on the
-  tree-walker.
+  not the default: functions that use `match` run on the tree-walker (79 of the
+  94 functions it refuses, of 3 252, over `bench/`, `examples/`, `../libs` and
+  `../server/src`).
 
 **Measured** (`fogu bench/run.fg programs`, see `bench/RESULTS_PROGRAMS.md`):
 the VM is about 2× to 3× faster than the tree-walker on the three programs —

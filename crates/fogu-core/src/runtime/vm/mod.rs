@@ -135,6 +135,19 @@ pub enum Op {
     IterJit(u8, Reg, u16),
     /// `R[A] .. R[B]` = nil: a scope ended, its values are released.
     Clear(Reg, Reg),
+
+    // A function that makes closures (docs/architecture/vm-closures.md): the locals a
+    // function literal may name live in scopes, as the interpreter's do, and are read and
+    // written by the instructions for names that are not registers.
+    /// A scope for a block or a loop iteration that declares such a local.
+    ScopePush,
+    /// It ends, as the interpreter ends its own (`Environment::break_cycles`).
+    ScopePop,
+    /// Declares `globals[A]` in the current scope with `R[B]`; `C`: 1 mutable, 2 a binding
+    /// of the runtime (a parameter, a loop variable), which never clashes.
+    Declare(u16, Reg, u8),
+    /// `R[A]` = the function literal `lits[B]`, closed over the current scope.
+    MakeFn(Reg, u16),
 }
 
 /// What an instruction learned the last time it ran, so the next run skips
@@ -190,6 +203,10 @@ pub struct Proto {
     pub types: Vec<(String, TypeExpr)>,
     pub pairs: Vec<(String, String)>,
     pub loops: Vec<LoopSite>,
+    /// The function literals of the body: parameters, their symbols, body.
+    pub lits: Vec<(Vec<String>, Vec<Sym>, Block)>,
+    /// Its calls have a scope of their own: some local is named by a function literal.
+    pub scoped: bool,
     pub ret_type: Option<TypeExpr>,
     /// May a `?` end this function (`Try`, or a `new` whose constructor has one)?
     pub propagates: bool,

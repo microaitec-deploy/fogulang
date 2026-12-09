@@ -63,13 +63,75 @@ struct Frame {
     /// Where it continues after the call it made.
     pc: usize,
     /// Its first register / iterator slot.
-    base: usize,
-    iter_base: usize,
+    base: u32,
+    iter_base: u32,
     /// The caller's register that receives the result.
     ret: Reg,
     /// The caller's file, when this function is from another module.
     saved_file: Option<Rc<str>>,
     saved_line: u32,
+    scope: Scopes,
+}
+
+/// The scopes of a call that makes closures (docs/architecture/vm-closures.md): the call's own
+/// and, inside it, one per open block or loop iteration that declares a name a function
+/// literal may use. They are the interpreter's scopes, made and ended by its functions — a
+/// closure made here is the same value, and what `Environment::break_cycles` decides about a
+/// scope a closure holds is decided in one place. A call that makes no closure has none.
+#[derive(Default)]
+struct Scopes {
+    /// The innermost open one. The call's own is the one `Environment::is_call` says, so the
+    /// frame carries no count of the ones above it.
+    cur: Option<Rc<RefCell<Environment>>>,
+}
+
+impl Scopes {
+    fn of(it: &Interpreter, p: &Proto, f: &FnValue) -> Scopes {
+        if !p.scoped {
+            return Scopes::default();
+        }
+        Scopes { cur: Some(Environment::call_scope(Rc::clone(env_of(it, f)))) }
+    }
+
+    fn push(&mut self) {
+        if let Some(parent) = self.cur.take() {
+            self.cur = Some(Environment::with_parent(parent));
+        }
+    }
+
+    /// Ends the innermost scope, as the interpreter ends a block's (`ScopeEnd`).
+    fn pop(&mut self) {
+        if let Some(scope) = self.cur.take() {
+            let parent = scope.borrow().parent();
+            if Rc::strong_count(&scope) > 1 {
+                Environment::break_cycles(&scope, 1);
+            }
+            drop(scope);
+            self.cur = parent;
+        }
+    }
+}
+
+impl Drop for Scopes {
+    /// However the call ends — a return, a `?`, an error — its scopes end innermost first,
+    /// and the call's own goes back as the interpreter gives back a call's (`release`).
+    fn drop(&mut self) {
+        while self.cur.as_ref().is_some_and(|s| s.try_borrow().is_ok_and(|e| !e.is_call())) {
+            self.pop();
+        }
+        if let Some(call) = self.cur.take() {
+            Environment::release(call);
+        }
+    }
+}
+
+/// The frames below the running one; an error drops them from the innermost out.
+struct Frames(Vec<Frame>);
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        while self.0.pop().is_some() {}
+    }
 }
 
 thread_local! {
@@ -157,12 +219,13 @@ const REFUSED_MAX: u8 = 3;
 /// Offers a loop of compiled code to the loop JIT, as the interpreter does with a loop of its
 /// own (docs/architecture/vm-loop-jit.md). The JIT reads and writes variables by name in an
 /// environment and a frame has none, so the registers the loop names are *moved* into a scope
-/// made for the call — whose parent is where the function was defined, so every other name
-/// resolves as it does in bytecode — and moved back when native code returns. Moved, not
-/// copied: no value gains a holder while the loop runs. (No closure can see a register: a
-/// function that creates one is not compiled.)
-fn lend(it: &Interpreter, f: &FnValue, site: &LoopSite, regs: &mut [Value], base: usize, kind: LoopKind, deadline: Option<u64>) -> LoopOutcome {
-    let scope = Environment::with_parent(Rc::clone(env_of(it, f)));
+/// made for the call — whose parent is where bytecode itself looks names up (`env`: the
+/// call's current scope, or where the function was defined), so every other name resolves
+/// as it does there — and moved back when native code returns. Moved, not copied: no value
+/// gains a holder while the loop runs. (No closure can see a register: a local a function
+/// literal may name is never one.)
+fn lend(it: &Interpreter, env: &Rc<RefCell<Environment>>, site: &LoopSite, regs: &mut [Value], base: usize, kind: LoopKind, deadline: Option<u64>) -> LoopOutcome {
+    let scope = Environment::with_parent(Rc::clone(env));
     {
         let mut e = scope.borrow_mut();
         for (sym, reg, mutable) in &site.vars {
@@ -201,7 +264,7 @@ pub fn run(it: &Interpreter, p: &Rc<Proto>, f: &Rc<FnValue>, this: Option<Value>
     if p.rest {
         regs[at + fixed] = Value::List(Rc::new(RefCell::new(extra)));
     }
-    let frame = Frame { f: Rc::clone(f), proto: Rc::clone(p), pc: 0, base: 0, iter_base: 0, ret: 0, saved_file: None, saved_line: it.cur_line.get() };
+    let frame = Frame { f: Rc::clone(f), proto: Rc::clone(p), pc: 0, base: 0, iter_base: 0, ret: 0, saved_file: None, saved_line: it.cur_line.get(), scope: Scopes::of(it, p, f) };
     let out = exec(it, frame, &mut regs);
     give_regs(regs);
     out
@@ -220,7 +283,8 @@ fn propagated(it: &Interpreter, p: &Proto) -> Value {
 
 fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, String> {
     let host = crate::host::get();
-    let mut stack: Vec<Frame> = Vec::new();
+    let mut frames = Frames(Vec::new());
+    let stack = &mut frames.0;
     let mut iters: Vec<Iter> = Vec::new();
     if first.proto.niters > 0 {
         iters.resize_with(first.proto.niters as usize, || Iter::Done);
@@ -235,9 +299,14 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
             regs[base + $i as usize]
         };
     }
+    // where a name that is not a register is looked up: the call's current scope when it has
+    // scopes, else where the function was defined
     macro_rules! env {
         () => {
-            env_of(it, &cur.f)
+            match &cur.scope.cur {
+                Some(s) => s,
+                None => env_of(it, &cur.f),
+            }
         };
     }
     // `R[a] = R[b] op R[c]` with the int and float cases inline
@@ -295,12 +364,12 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                     if let Some(file) = cur.saved_file.take() {
                         *it.cur_file.borrow_mut() = file;
                     }
-                    regs.truncate(cur.base);
-                    iters.truncate(cur.iter_base);
+                    regs.truncate(cur.base as usize);
+                    iters.truncate(cur.iter_base as usize);
                     let ret = cur.ret;
                     cur = caller;
                     pc = cur.pc;
-                    base = cur.base;
+                    base = cur.base as usize;
                     r!(ret) = v;
                 }
             }
@@ -351,7 +420,8 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                 (None, _) => None,
             };
             cur.pc = pc;
-            let callee = Frame { f, proto, pc: 0, base: nb, iter_base, ret: $ret, saved_file, saved_line };
+            let scope = Scopes::of(it, &proto, &f);
+            let callee = Frame { f, proto, pc: 0, base: nb as u32, iter_base: iter_base as u32, ret: $ret, saved_file, saved_line, scope };
             stack.push(std::mem::replace(&mut cur, callee));
             pc = 0;
             base = nb;
@@ -460,7 +530,7 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                             if let Some(deadline) = it.jit_gate().filter(|_| site.refused.get() < REFUSED_MAX) {
                                 // SAFETY: both point into `cur.proto.body`, which the proto holds
                                 let kind = unsafe { LoopKind::While { cond: &*site.cond, body: &*site.body } };
-                                match lend(it, &cur.f, site, regs, base, kind, deadline) {
+                                match lend(it, env!(), site, regs, base, kind, deadline) {
                                     LoopOutcome::Done => pc = site.exit as usize,
                                     LoopOutcome::Err(e) => {
                                         it.sync_jit_line();
@@ -776,7 +846,7 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
             }
 
             Op::IterInit(slot, b) => {
-                iters[cur.iter_base + slot as usize] = match r!(b).clone() {
+                iters[cur.iter_base as usize + slot as usize] = match r!(b).clone() {
                     Value::Range(lo, hi) => Iter::Range(lo, hi),
                     // a snapshot: the body may modify the list
                     Value::List(l) => Iter::Items(l.borrow().clone().into_iter()),
@@ -818,10 +888,10 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                         return Err(format!("'for {}, {} in' expects a map, list or str, got '{}'", v1, v2, other.type_name()));
                     }
                 };
-                iters[cur.iter_base + slot as usize] = Iter::Pairs(pairs.into_iter());
+                iters[cur.iter_base as usize + slot as usize] = Iter::Pairs(pairs.into_iter());
             }
             Op::IterNext(slot, b, t) => {
-                let next = match &mut iters[cur.iter_base + slot as usize] {
+                let next = match &mut iters[cur.iter_base as usize + slot as usize] {
                     Iter::Range(i, end) => {
                         if *i < *end {
                             *i += 1;
@@ -858,7 +928,7 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                 }
             }
             Op::IterNext2(slot, b, t) => {
-                let next = match &mut iters[cur.iter_base + slot as usize] {
+                let next = match &mut iters[cur.iter_base as usize + slot as usize] {
                     Iter::Pairs(pairs) => pairs.next(),
                     _ => None,
                 };
@@ -875,7 +945,7 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
             }
             Op::IterJit(slot, b, s) => {
                 let site = &cur.proto.loops[s as usize];
-                let at = cur.iter_base + slot as usize;
+                let at = cur.iter_base as usize + slot as usize;
                 let min = it.jit_loop_threshold as usize;
                 // what the interpreter hands over: a range, a list or a sized list, long enough
                 let long = match (&iters[at], &r!(b)) {
@@ -894,7 +964,7 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                             Iter::Array(arr, _) => LoopKind::ForArray { var: &site.var, body, items: arr },
                             _ => unreachable!(),
                         };
-                        let out = lend(it, &cur.f, site, regs, base, kind, deadline);
+                        let out = lend(it, env!(), site, regs, base, kind, deadline);
                         // the iterations native code ran are no longer the iterator's
                         let done = match out {
                             LoopOutcome::Done => None,
@@ -920,11 +990,37 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                     }
                 }
             }
-            Op::IterEnd(slot) => iters[cur.iter_base + slot as usize] = Iter::Done,
+            Op::IterEnd(slot) => iters[cur.iter_base as usize + slot as usize] = Iter::Done,
             Op::Clear(a, b) => {
                 for i in a..b {
                     r!(i) = Value::Nil;
                 }
+            }
+            Op::ScopePush => cur.scope.push(),
+            Op::ScopePop => cur.scope.pop(),
+            Op::Declare(g, b, flags) => {
+                let sym = cur.proto.globals[g as usize].0;
+                let v = take(&mut r!(b));
+                let mutable = flags & 1 != 0;
+                let mut scope = env!().borrow_mut();
+                if flags & 2 != 0 || it.redeclare_ok.get() {
+                    scope.define_sym(sym, v, mutable);
+                } else {
+                    scope.declare_sym(sym, v, mutable)?;
+                }
+            }
+            Op::MakeFn(a, i) => {
+                let (params, syms, body) = &cur.proto.lits[i as usize];
+                let env = env!();
+                let f = FnValue {
+                    name: "<anonymous>".into(),
+                    params: params.clone(),
+                    param_syms: syms.clone(),
+                    body: Rc::clone(body),
+                    closure: Some(Rc::clone(env)),
+                    module: env.borrow().module_name(),
+                };
+                r!(a) = Value::Fn(Rc::new(f));
             }
         }
     }

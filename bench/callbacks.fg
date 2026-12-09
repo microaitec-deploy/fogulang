@@ -1,0 +1,67 @@
+// Code built on function literals: what a function that makes closures costs
+// (docs/architecture/vm-closures.md). Three shapes: literals handed to natives, a factory
+// of counters, and a table of handlers called by name.
+fn pipeline(xs, bias) {
+    let passes = 0
+    const kept = xs.filter(fn(x) {
+        passes += 1
+        return (x + bias) % 3 != 0
+    })
+    const scaled = kept.map(fn(x) { return x * 2 + bias })
+    let total = 0
+    for v in scaled { total += v }
+    return total + passes
+}
+
+fn counter(step) {
+    let n = 0
+    return fn() {
+        n += step
+        return n
+    }
+}
+
+fn routes() {
+    let hits = 0
+    let table = {}
+    table["get"] = fn(req) {
+        hits += 1
+        return req.id * 2
+    }
+    table["post"] = fn(req) {
+        hits += 1
+        return req.id + 7
+    }
+    table["hits"] = fn(req) { return hits }
+    return table
+}
+
+fn serve(table, n) {
+    let sum = 0
+    let req = { id: 0, method: "get" }
+    for i in 0..n {
+        req.id = i
+        const name = req.method
+        const handler = table[name]
+        sum = (sum + handler(req)) % 1000003
+        if i % 2 == 0 { req.method = "post" } else { req.method = "get" }
+    }
+    return sum + table["hits"](req)
+}
+
+fn main() {
+    let xs = []
+    for i in 0..2000 { xs.push(i) }
+    let a = 0
+    for round in 0..150 {
+        a = (a + pipeline(xs, round)) % 1000003
+    }
+    let b = 0
+    for k in 0..40000 {
+        const next = counter(k % 5 + 1)
+        b = (b + next() + next() + next()) % 1000003
+    }
+    const c = serve(routes(), 400000)
+    print(a, b, c)
+}
+main()

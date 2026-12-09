@@ -4,7 +4,7 @@
 | --- | --- |
 | **Purpose** | Let the bytecode VM run a function that contains a function literal. Today such a function runs whole on the tree-walker |
 | **Kind of change** | Architectural: where a function's variables live and how its scopes end — the part of the runtime the 0.8.10 scope leak was in (`closure-cycles.md`). Design note, measurements, the full suite |
-| **Status** | **Design. Not implemented.** |
+| **Status** | **Built, tested and measured on macOS x86-64 (2026-12-09): coverage, no speed-up — §8.** Not measured on Linux; not validated on the site's server |
 | **Belongs to** | `performance-0.8.11.md`, candidate P1; follows `vm-loop-jit.md` |
 
 ## 1. Why this piece
@@ -121,3 +121,63 @@ control alongside), on this Mac and on Linux x86-64:
 
 If the callback program shows no gain, the piece is recorded as "coverage, no speed-up" and option B is what
 P1 needs next — or the VM stays opt-in.
+
+## 8. Built, tested, measured (2026-12-09, macOS x86-64)
+
+**Built** as §4, with these differences:
+
+- *Which locals are captured* is narrower than "any name a literal mentions", and still never too narrow:
+  a local is captured when a literal of the function reads the name from outside itself. The compiler finds
+  the set by compiling until it stops growing — each literal is compiled as its own function, and the names
+  it left to its environment are the ones that reach out, literals inside literals included. A literal the VM
+  cannot compile falls back to the wide rule (every name it mentions).
+- *A scope per iteration* is a new scope each time (`Environment::with_parent`), not `LoopScope`'s recycled
+  one. Only loops whose variable or body declares a captured local have one.
+- The frame keeps one pointer (the innermost open scope) and no count: the call's own scope is the one
+  `Environment::is_call` says. With a count the frame grew from 64 to 80 bytes and a recursion to the stack
+  limit peaked at 77 MB instead of 66 MB; with the pointer alone, and two indices narrowed to 32 bits, the
+  frame is 64 bytes again and the peak is 66 MB.
+- New instructions: `ScopePush`, `ScopePop`, `Declare`, `MakeFn` (`docs/bytecode.md`).
+
+**Tested.** `tests/spec/vm_closures.fg` (the list of §6, expected output written by hand, three engines);
+the spec suite: 288 tests, the 6 known failures of `sync_worker` on macOS and no other; unit tests of every
+crate; `tests/stress/*` on the three engines by hand (`run.fg` needs GNU `time`); `scopes_diff.py`, 1 000
+programs, 0 differ, on the VM and on the default engine. The leak shapes of `closure-cycles.md` run 20 000
+and 200 000 times on `--engine=vm` peak at 9.1 MB both — by hand, not a suite test;
+`tests/stress/closures_local.fg` peaks at 10 MB on the VM as on the default engine.
+
+**Coverage.** Over `bench/`, `examples/`, `../libs` and `../server/src` (3 252 named functions) the VM
+refused 245 and now refuses 94: the 161 refused for a closure are compiled or now stop at something else
+(`match` 79, `fg` 5, channel operators 4, `?.` 3, others 3).
+
+**Measured** against the build before this change (`bench/compare.fg`: same-age copies, a third binary as
+runner, old-against-old alongside), ratio new / old of the medians with a 95% interval:
+
+| | `--engine=vm` | default engine | old against old (vm · default) |
+|---|---|---|---|
+| `callbacks` (new: literals to `map` / `filter`, a counter factory, a table of handlers), 9 runs | 330.9 → 328.7 ms, 0.993 [0.886, 1.004] | 537.4 → 538.2 ms, 1.001 [0.985, 1.052] | 1.003 [0.982, 1.009] · 0.980 [0.857, 1.005] |
+| the ten programs of `bench/`, `vm_hot`, 9 runs | 0.987 to 1.032, every interval includes 1 | 0.976 to 1.029, every interval includes 1 except `mandel` | up to 1.027 [1.010, 1.038] (`wordfreq`) and 0.978 [0.964, 0.997] (`orders`) between identical binaries |
+| `mandel`, 25 runs | 1.025 [0.997, 1.047] | 1.010 [0.979, 1.045]; order swapped 1.000 | 1.000 [0.968, 1.026] · 1.006 [0.984, 1.025] |
+| `startup`, 25 runs | 0.998 [0.982, 1.013] | 1.017 [0.970, 1.059]; order swapped 1.000 | 1.010 [0.987, 1.019] · 1.019 [1.002, 1.048] |
+| `vm_short`, 25 runs | 1.007 [0.989, 1.018] | 0.994 [0.985, 1.012]; order swapped 0.994 | 1.003 [0.995, 1.020] · 0.998 [0.983, 1.023] |
+| peak memory of `callbacks` | 9.5 → 9.4 MB | 9.3 → 9.4 MB | |
+
+Reading:
+
+- **No speed-up on the callback program.** The VM was already 1.6 times faster than the default engine on it
+  before this change (330.9 against 537.4 ms), because the closures themselves were compiled; the functions
+  that *make* them run few instructions, and moving those to the VM changes nothing that the runs can show.
+  By §7 the piece is recorded as **coverage, no speed-up**.
+- **No regression detected**, with this limit: in the 9-run round `mandel`, `startup` and `vm_short` came out
+  2 to 4% slower with intervals above 1, and so did two programs between identical binaries. Repeated with 25
+  runs, every interval of the three includes 1. A difference below about 3% is not excluded by these runs.
+- Load: the rounds started with the 1-minute and 5-minute load below 3; the 1-minute load passed 3 (up to
+  3.36) at the end of five of the nine comparisons, the last programs of each. The 15-minute load was 4.6 to 9
+  throughout (builds and test runs before).
+
+**Not done.** Linux x86-64; the site's server under load on `--engine=vm`; the PostgreSQL long run; a suite
+test for the 100 000-call leak shapes on the VM. Until these, the state is *measured* on one machine, not
+*validated*.
+
+**What it means for P1.** Coverage was the obstacle to making the VM the default, not the source of its
+speed: with closures in, `match` is what keeps most of the remaining functions on the tree-walker (79 of 94).
