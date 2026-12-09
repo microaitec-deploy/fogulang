@@ -22,7 +22,9 @@ use super::super::{
     assign_index, chan_recv, check_arity, compare_values, describe_for, destructure, eval_binary, eval_index, norm_index, propagated_return,
     undefined, values_equal, Interpreter, RecvError, PROPAGATE,
 };
-use super::{Cache, Op, Proto, Reg};
+use super::super::super::jit::{LoopKind, LoopOutcome};
+use super::super::NativeGuard;
+use super::{Cache, LoopSite, Op, Proto, Reg};
 use crate::native::NativeObjectRef;
 
 // `Proto::mode` starts at 0: the JIT may still compile the function, so it is
@@ -147,6 +149,41 @@ fn inline_proto(it: &Interpreter, f: &Rc<FnValue>, method: bool) -> Option<Rc<Pr
             None
         }
     }
+}
+
+/// After this many refusals in a row a loop is no longer offered to the JIT.
+const REFUSED_MAX: u8 = 3;
+
+/// Offers a loop of compiled code to the loop JIT, as the interpreter does with a loop of its
+/// own (docs/architecture/vm-loop-jit.md). The JIT reads and writes variables by name in an
+/// environment and a frame has none, so the registers the loop names are *moved* into a scope
+/// made for the call — whose parent is where the function was defined, so every other name
+/// resolves as it does in bytecode — and moved back when native code returns. Moved, not
+/// copied: no value gains a holder while the loop runs. (No closure can see a register: a
+/// function that creates one is not compiled.)
+fn lend(it: &Interpreter, f: &FnValue, site: &LoopSite, regs: &mut [Value], base: usize, kind: LoopKind, deadline: Option<u64>) -> LoopOutcome {
+    let scope = Environment::with_parent(Rc::clone(env_of(it, f)));
+    {
+        let mut e = scope.borrow_mut();
+        for (sym, reg, mutable) in &site.vars {
+            e.define_sym(*sym, take(&mut regs[base + *reg as usize]), *mutable);
+        }
+    }
+    let out = {
+        let _native = NativeGuard::new(it);
+        it.jit.borrow_mut().run_loop(site.id, kind, &scope, deadline)
+    };
+    {
+        let e = scope.borrow();
+        for (sym, reg, _) in &site.vars {
+            regs[base + *reg as usize] = e.get_sym(*sym).unwrap_or(Value::Nil);
+        }
+    }
+    match &out {
+        LoopOutcome::Skip => site.refused.set(site.refused.get() + 1),
+        _ => site.refused.set(0),
+    }
+    out
 }
 
 pub fn run(it: &Interpreter, p: &Rc<Proto>, f: &Rc<FnValue>, this: Option<Value>, mut args: Vec<Value>) -> Result<Value, String> {
@@ -408,6 +445,35 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                     it.check_deadline()?;
                 }
                 pc = t as usize;
+            }
+            Op::LoopBack(c, off) => {
+                if it.deadline_count.get() != 0 {
+                    it.check_deadline()?;
+                }
+                pc -= off as usize + 1;
+                if let Value::Int(n) = &mut r!(c) {
+                    *n += 1;
+                    // on-stack replacement, where the interpreter does it: before the iteration
+                    // that reaches the threshold
+                    if *n == it.jit_loop_threshold as i64 {
+                        if let Some(site) = cur.proto.loops.iter().find(|s| !s.cond.is_null() && s.top as usize == pc) {
+                            if let Some(deadline) = it.jit_gate().filter(|_| site.refused.get() < REFUSED_MAX) {
+                                // SAFETY: both point into `cur.proto.body`, which the proto holds
+                                let kind = unsafe { LoopKind::While { cond: &*site.cond, body: &*site.body } };
+                                match lend(it, &cur.f, site, regs, base, kind, deadline) {
+                                    LoopOutcome::Done => pc = site.exit as usize,
+                                    LoopOutcome::Err(e) => {
+                                        it.sync_jit_line();
+                                        return Err(it.jit_error(e));
+                                    }
+                                    // not taken, or a speculation failed before any effect of an
+                                    // iteration: bytecode goes on from the variables as they are
+                                    LoopOutcome::Skip | LoopOutcome::Deopt(_) => {}
+                                }
+                            }
+                        }
+                    }
+                }
             }
             Op::JmpF(a, t) => {
                 if !r!(a).is_truthy() {
@@ -805,6 +871,53 @@ fn exec(it: &Interpreter, first: Frame, regs: &mut Vec<Value>) -> Result<Value, 
                         r!(b + 1) = v;
                     }
                     None => pc = t as usize,
+                }
+            }
+            Op::IterJit(slot, b, s) => {
+                let site = &cur.proto.loops[s as usize];
+                let at = cur.iter_base + slot as usize;
+                let min = it.jit_loop_threshold as usize;
+                // what the interpreter hands over: a range, a list or a sized list, long enough
+                let long = match (&iters[at], &r!(b)) {
+                    (Iter::Range(lo, hi), _) => hi.saturating_sub(*lo) >= min as i64,
+                    (Iter::Items(items), Value::List(_)) => items.len() >= min,
+                    (Iter::Array(arr, _), _) => arr.len() >= min,
+                    _ => false,
+                };
+                if long && site.refused.get() < REFUSED_MAX {
+                    if let Some(deadline) = it.jit_gate() {
+                        // SAFETY: it points into `cur.proto.body`, which the proto holds
+                        let body = unsafe { &*site.body };
+                        let kind = match &iters[at] {
+                            Iter::Range(lo, hi) => LoopKind::For { var: &site.var, body, lo: *lo, hi: *hi },
+                            Iter::Items(items) => LoopKind::ForList { var: &site.var, body, items: items.as_slice() },
+                            Iter::Array(arr, _) => LoopKind::ForArray { var: &site.var, body, items: arr },
+                            _ => unreachable!(),
+                        };
+                        let out = lend(it, &cur.f, site, regs, base, kind, deadline);
+                        // the iterations native code ran are no longer the iterator's
+                        let done = match out {
+                            LoopOutcome::Done => None,
+                            LoopOutcome::Deopt(n) => Some(n),
+                            LoopOutcome::Skip => Some(i64::MIN),
+                            LoopOutcome::Err(e) => {
+                                it.sync_jit_line();
+                                return Err(it.jit_error(e));
+                            }
+                        };
+                        match (&mut iters[at], done) {
+                            (_, Some(i64::MIN)) => {}
+                            (Iter::Range(lo, hi), n) => *lo = n.map_or(*hi, |n| n.max(*lo)),
+                            (Iter::Items(items), n) => {
+                                let skip = n.map_or(items.len(), |n| n.max(0) as usize);
+                                if skip > 0 {
+                                    items.nth(skip - 1);
+                                }
+                            }
+                            (Iter::Array(arr, i), n) => *i = n.map_or(arr.len(), |n| n.max(0) as usize),
+                            _ => {}
+                        }
+                    }
                 }
             }
             Op::IterEnd(slot) => iters[cur.iter_base + slot as usize] = Iter::Done,

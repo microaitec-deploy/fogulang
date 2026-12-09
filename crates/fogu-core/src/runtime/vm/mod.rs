@@ -21,7 +21,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use super::super::ast::{BinaryOp, Block, Stmt, TypeExpr};
+use super::super::ast::{BinaryOp, Block, Expr, Stmt, TypeExpr};
 use super::super::symbol::Sym;
 use super::super::value::{FnValue, Str, Value};
 use super::Interpreter;
@@ -72,6 +72,10 @@ pub enum Op {
     Jmp(u32),
     /// A loop's back edge: also the `fogu:vm` deadline check.
     JmpBack(u32),
+    /// The back edge of a `while`, `B` instructions back: `R[A]` counts the iterations, and at
+    /// the JIT's threshold the loop (the one of `loops` whose `top` is there) is offered to it
+    /// (`exec::lend`, docs/architecture/vm-loop-jit.md).
+    LoopBack(Reg, u16),
     /// Jump when `R[A]` is falsy (`false` or `nil`).
     JmpF(Reg, u32),
     JmpT(Reg, u32),
@@ -126,6 +130,9 @@ pub enum Op {
     /// As `IterNext`, for `R[B]` and `R[B+1]`.
     IterNext2(u8, Reg, u32),
     IterEnd(u8),
+    /// After `IterInit(A, R[B])`: a long `for` over a range or a list is offered to the JIT
+    /// (`loops[C]`); what it did not run stays in the iterator.
+    IterJit(u8, Reg, u16),
     /// `R[A] .. R[B]` = nil: a scope ended, its values are released.
     Clear(Reg, Reg),
 }
@@ -141,6 +148,25 @@ pub enum Cache {
     Method(u64, Rc<FnValue>, Option<Rc<Proto>>),
     /// `Call` of a compiled function: the address of its body and its proto.
     Func(usize, Rc<Proto>),
+}
+
+/// A loop of a compiled body, as the loop JIT takes it (docs/architecture/vm-loop-jit.md).
+pub struct LoopSite {
+    /// The loop's number in the AST: the JIT's key.
+    pub id: u32,
+    /// The condition of a `while` (null for a `for`) and the body: they point into `Proto::body`,
+    /// which the proto keeps alive.
+    pub cond: *const Expr,
+    pub body: *const Stmt,
+    /// The variable of a `for`.
+    pub var: String,
+    /// The locals in scope at the loop that it names: lent to the JIT by name, taken back after.
+    pub vars: Vec<(Sym, Reg, bool)>,
+    /// A `while`: where its back edge goes, and where the loop ends.
+    pub top: u32,
+    pub exit: u32,
+    /// Times in a row the JIT did not take it: after a few it is not offered again.
+    pub refused: std::cell::Cell<u8>,
 }
 
 /// A compiled function body.
@@ -163,6 +189,7 @@ pub struct Proto {
     pub keys: Vec<Vec<Str>>,
     pub types: Vec<(String, TypeExpr)>,
     pub pairs: Vec<(String, String)>,
+    pub loops: Vec<LoopSite>,
     pub ret_type: Option<TypeExpr>,
     /// May a `?` end this function (`Try`, or a `new` whose constructor has one)?
     pub propagates: bool,

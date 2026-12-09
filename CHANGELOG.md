@@ -20,6 +20,18 @@ note comes before any architectural change; nothing below is a capability until 
   `bench/` on the JIT, the interpreter and the VM, next to Go — and `bench/baselines/`, where a cycle's
   starting point is kept.
 
+### Changed
+
+- `--engine=vm`: a loop inside a function the VM runs is offered to the loop JIT, as the tree-walker offers
+  its own (a `while` at the JIT's threshold, a long `for` over a range, a list or a sized list). The VM lends
+  the loop the registers it names and takes them back. A function with one long numeric loop that the function
+  JIT refuses: 1 349 ms → 165 ms on the VM (macOS x86-64); no difference detected on the programs of `bench/`.
+  The VM is still opt-in. `docs/architecture/vm-loop-jit.md`, `tests/spec/vm_loop_jit*.fg`, `bench/vm_hot.fg`,
+  `bench/vm_short.fg`.
+- `bench/compare.fg` measures copies of the two binaries made at the same moment, and must be run by a third
+  binary: on macOS a file just written started about 3 ms slower than an older one with the same bytes, and the
+  binary running the script about 4 ms faster — enough to make two identical binaries differ by 24% on `startup`.
+
 ### Fixed
 
 - The FIR step verifier (`pass.effects`, run with `FOGU_FIR_CHECK=1` and by the spec suite) ordered the ops of

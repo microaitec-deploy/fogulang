@@ -4,7 +4,7 @@
 | --- | --- |
 | **Purpose** | Remove what makes the bytecode VM unusable as a default engine: a hot loop inside a function it runs never reaches native code |
 | **Kind of change** | Architectural: how two engines meet (`engineering-principles.md`). Design note, measurements before and after, the full suite |
-| **Status** | **Design. Not implemented.** The measurements below are of 0.8.10 as it is |
+| **Status** | **Implemented, tested and measured on macOS x86-64 (0.8.11, 2026-12-09); not measured on Linux, not validated on a real program.** §1–§6 are the design as written before the code; §7 is what was built and measured |
 | **Belongs to** | `performance-0.8.11.md`, candidate P1 |
 
 ## 1. The problem, measured
@@ -139,3 +139,73 @@ Measurements, against the 0.8.10 binary, `bench/compare.fg` protocol, Linux x86-
 | peak memory of the above | unchanged |
 
 Recorded in `docs/analysis.md` as implemented / tested / measured / validated separately.
+
+## 7. What was built, and what it measured (2026-12-09)
+
+**Built** (`crates/fogu-core/src/runtime/vm/`, and `jit::loop_names`): option A as designed, with two
+differences from §4.
+
+- A `for` has `IterJit` after `IterInit`; what native code did not run stays in the iterator (`Done`: nothing;
+  `Deopt(n)`: from `n`), so the bytecode of the loop is unchanged.
+- A `while` counts its iterations in a register of its own and its back edge is `LoopBack(counter, distance)`.
+  The first version carried the site's number and read the jump target from the site at every iteration; it
+  was replaced by a relative jump, with the site looked up only at the hand-over. A `while` longer than 65 535
+  instructions keeps the plain back edge and is never offered.
+- A site that the JIT refuses three times in a row is not offered again (the tree-walker asks every time; the
+  JIT answers from its own cache). This differs from the tree-walker only in speed, for a loop whose variables
+  change type after three refusals.
+
+**Tested.** `tests/spec/vm_loop_jit.fg` (written first; its expected output checked against an independent
+computation): `while`, `for` over a range, a list, a list with an element of another type in the middle
+(the deoptimization), a sized list, `break` / `continue`, nesting, a global and a local that shadows one,
+short loops entered many times, a loop the JIT refuses, floats, a method. `tests/spec/vm_loop_jit_err.fg`: an
+overflow inside native code gives the interpreter's message and line. The spec suite: 286 tests on three
+engines, the 6 known `sync_worker` failures on macOS and nothing else — and since its VM run sets
+`FOGU_JIT_LOOPS=2`, every loop of every test in a VM-run function now crosses the bridge.
+`tests/stress/scopes_diff.py` with `--no-jit --engine=vm`: 1 000 programs, 0 differ. The eight stress programs
+on `--engine=vm` with low thresholds: expected output.
+
+Not tested, of the list in §6: deoptimization by a missing map key and by an index out of range inside a
+VM-run function, each before and after an effect; a loop under a `fogu:vm` timeout; a constant container.
+
+**Measured** against 0.8.10 rebuilt from its tag (SHA-256 `7b7145d6…`; the bridge build `126d5fa8…`), macOS
+x86-64 (Intel i7-1068NG7), `bench/compare.fg` run by a third binary, `bench/compare_stats.py`; load 1.4–2.6
+during the runs. Ratios are new / 0.8.10, with the 95% interval.
+
+| program, `--engine=vm` | 0.8.10 | bridge | ratio | runs |
+|---|---:|---:|---|---:|
+| `vm_hot` (one long loop in a VM-run function) | 1 349 ms | 165 ms | 0.123 [0.122, 0.123] | 15 |
+| `vm_short` (40 000 entries into short loops, the bridge's worst case) | 482 ms | 174 ms | 0.360 [0.348, 0.363] | 15 |
+| `parser` | 2 099 ms | 2 119 ms | 1.010 [0.988, 1.026] | 15 |
+| `strings` | 55.5 ms | 56.0 ms | 1.009 [0.999, 1.022] | 15 |
+| `records` | 110.6 ms | 110.7 ms | 1.001 [0.973, 1.016] | 15 |
+| `sort` | 44.2 ms | 42.8 ms | 0.970 [0.941, 0.991] | 15 |
+| `orders` | 1 464 ms | 1 460 ms | 0.998 [0.967, 1.036] | 15 |
+| `wordfreq` | 856 ms | 853 ms | 0.997 [0.982, 1.014] | 15 |
+
+| program, default engine | ratio | runs |
+|---|---|---:|
+| `startup` | 1.002 [0.978, 1.022] | 21 |
+| `fib` | 1.000 [0.955, 1.026] | 21 |
+
+The control: 0.8.10 against a byte-identical copy of itself, same runs, gave `parser` 1.017 [0.994, 1.033],
+`sort` 1.019 [1.002, 1.029], `strings` 1.003, `records` 1.005, `startup` 1.001, `fib` 1.007. So the method
+cannot tell differences under about 3% on these programs here, and it once called two identical binaries
+different on `sort`. Read with that: **the two bridge programs are 8× and 2.8× faster; no difference is
+detected on the others**; a cost of the `while` counter below 3% on `parser` is not excluded.
+
+`vm_short` on the default engine takes 383 ms: on that shape the VM with the bridge (174 ms) is now ahead of
+the default engine, which runs the short `while` in the tree-walker.
+
+Not measured: Linux, ARM64, peak memory, `loop` / `mandel` / `maps` after the back edge was changed (measured
+before it: no difference), the network benchmarks.
+
+**A fault in the method, found here.** The first three attempts were discarded. A binary that had just been
+copied started about 3 ms slower than an older file with the same bytes (0.8.10 against a fresh copy of
+itself: `startup` 1.24 [1.21, 1.26], `fib` 1.12 [1.11, 1.13]); and the binary that runs `compare.fg`, being
+in memory already, started about 4 ms faster than the other when it was one of the two. With copies made at
+the same moment and a third binary running the script, the same pair gives 1.00. `bench/compare.fg` now copies
+both binaries before it measures and says the runner must be a third one. The cause on macOS was not
+investigated. Comparisons of 0.8.10 with 0.8.9 were made between files of different ages, and their short
+programs (`fib`, `loop`, `mandel`, `sort`, `strings`: tens of milliseconds) may carry up to about 3 ms of
+this; they were not repeated.

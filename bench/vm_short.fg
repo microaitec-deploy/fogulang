@@ -1,0 +1,22 @@
+// The worst case of the VM's hand-over to the loop JIT: an outer loop that is not compiled
+// (it writes a field of a map) entering, many times, short numeric loops — one just above the
+// JIT's threshold (lent at every entry) and one below it (only the check is paid).
+fn work(times) {
+    let tag = { name: "x", last: 0 }
+    let total = 0
+    for t in 0..times {
+        let s = 0
+        for i in 0..250 {
+            s = (s + i * t) % 1000003
+        }
+        let k = 0
+        while k < 50 {
+            s += k
+            k += 1
+        }
+        tag.last = s
+        total = (total + s) % 1000003
+    }
+    return str(total) + tag.name + str(tag.last)
+}
+print(work(40000))

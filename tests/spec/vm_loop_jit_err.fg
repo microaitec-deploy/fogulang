@@ -1,0 +1,14 @@
+// An error raised inside a loop that the VM lent to the loop JIT: the same message and line
+// as the interpreter (docs/architecture/vm-loop-jit.md).
+fn grow(n) {
+    const tag = { name: "e" }
+    let s = 1
+    let i = 0
+    while i < n {
+        s = s * 1000
+        i += 1
+    }
+    return tag.name + " " + str(s)
+}
+print(grow(5))
+print(grow(30))

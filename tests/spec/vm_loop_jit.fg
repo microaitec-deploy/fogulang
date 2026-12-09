@@ -1,0 +1,137 @@
+// Loops inside functions the bytecode VM runs must reach the loop JIT and give what the
+// interpreter gives (docs/architecture/vm-loop-jit.md). Every function builds a map, so the
+// function JIT refuses it and the function runs on the VM under --engine=vm.
+let counter = 100
+let shadowed = 5
+
+fn whileSum(n) {
+    const tag = { name: "w" }
+    let s = 0
+    let i = 0
+    while i < n {
+        s = (s + i * 7) % 1000003
+        i += 1
+    }
+    return tag.name + " " + str(s) + " " + str(i)
+}
+
+fn rangeBreakContinue(n) {
+    const tag = { name: "r" }
+    let s = 0
+    let seen = 0
+    for i in 0..n {
+        if i % 3 == 0 { continue }
+        if i > 700 { break }
+        let twice = i * 2
+        s += twice
+        seen += 1
+    }
+    return tag.name + " " + str(s) + " " + str(seen)
+}
+
+fn listSum(xs) {
+    const tag = { name: "l" }
+    let s = 0
+    for x in xs {
+        s += x
+    }
+    return tag.name + " " + str(s)
+}
+
+fn nested(n) {
+    const tag = { name: "n" }
+    let total = 0
+    for a in 0..n {
+        let row = 0
+        let b = 0
+        while b < n {
+            row += a * b % 7
+            b += 1
+        }
+        total += row
+    }
+    return tag.name + " " + str(total)
+}
+
+fn globals(n) {
+    const tag = { name: "g" }
+    let shadowed = 1000
+    for i in 0..n {
+        counter += 1
+        shadowed += i
+    }
+    return tag.name + " " + str(shadowed)
+}
+
+fn manyShort(times) {
+    const tag = { name: "m" }
+    let s = 0
+    for t in 0..times {
+        let k = 0
+        while k < 5 {
+            s += k + t
+            k += 1
+        }
+    }
+    return tag.name + " " + str(s)
+}
+
+fn text(n) {
+    const tag = { name: "t" }
+    let out = ""
+    let i = 0
+    while i < n {
+        out = out + str(i % 10)
+        i += 1
+    }
+    return tag.name + " " + str(len(out)) + " " + out.slice(0, 12)
+}
+
+fn floats(n) {
+    const tag = { name: "f" }
+    let x = 0.0
+    let ok = true
+    for i in 0..n {
+        x = x + 0.5
+        ok = ok && x > 0.0
+    }
+    return tag.name + " " + str(x) + " " + str(ok)
+}
+
+struct Acc {
+    base = 3
+    fn run(n) {
+        const tag = { name: "s" }
+        let s = this.base
+        let i = 0
+        while i < n {
+            s += i
+            i += 1
+        }
+        return tag.name + " " + str(s) + " " + str(this.base)
+    }
+}
+
+print(whileSum(1000))
+print(rangeBreakContinue(1000))
+let ints = []
+for i in 0..500 { ints.push(i) }
+print(listSum(ints))
+// an element of another type in the middle: the compiled loop gives the iteration back
+let mixed = []
+for i in 0..500 { mixed.push(i) }
+mixed[250] = 0.5
+print(listSum(mixed))
+let sized: list<i32> = []
+for i in 0..500 { sized.push(i * 2) }
+print(listSum(sized))
+print(nested(40))
+print(globals(300), counter, shadowed)
+print(manyShort(200))
+print(text(300))
+print(floats(400))
+print(new Acc().run(1000))
+// the same functions again: the second call finds the loops already compiled
+print(whileSum(1000))
+print(listSum(mixed))
+print(globals(300), counter, shadowed)

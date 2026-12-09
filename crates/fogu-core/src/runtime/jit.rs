@@ -1742,6 +1742,17 @@ pub fn typed_check_addr() -> usize {
     typed_check as *const () as usize
 }
 
+/// The names a loop mentions (`cond`: of a `while`), as [`Jit::run_loop`] looks them up:
+/// what the bytecode VM must lend it from its registers (`vm::LoopSite`).
+pub(crate) fn loop_names(cond: Option<&Expr>, body: &Stmt) -> HashSet<String> {
+    let mut set = HashSet::new();
+    if let Some(c) = cond {
+        collect_names(&mut set, &Stmt::Expr(c.clone()));
+    }
+    collect_names(&mut set, body);
+    set
+}
+
 /// All mentioned identifiers (over-approximation of a loop's free
 /// variables).
 fn collect_names(out: &mut HashSet<String>, s: &Stmt) {

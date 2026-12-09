@@ -1,6 +1,8 @@
 // Compares two Fogu binaries on the programs of bench/, by the protocol every
 // performance claim of the project follows:
 //
+//   0. both binaries are copied first and the copies are measured, so neither is an older
+//      file than the other, and the fogu running this script is a third binary (see `sameAge`);
 //   1. a quiet machine: refuses to start when the 1-minute load is above
 //      FOGU_MAX_LOAD (default 1.0), and records the load before and after;
 //   2. a warm-up run of each program on each binary (not measured);
@@ -59,8 +61,8 @@ fn usage() {
 }
 
 if Fogu.args.len() < 2 { usage() }
-const binA = Fogu.args[0]
-const binB = Fogu.args[1]
+const givenA = Fogu.args[0]
+const givenB = Fogu.args[1]
 let runs = 7
 let programs = []
 for a in Fogu.args.slice(2) {
@@ -72,6 +74,25 @@ if programs.len() == 0 {
 const dir = pick(fs.exists("bench/fib.fg"), "bench", ".")
 const flagsB = (Fogu.env["FOGU_B_FLAGS"] ?? "").split(" ").filter((s) => len(s) > 0)
 const maxLoad = float(Fogu.env["FOGU_MAX_LOAD"] ?? "1.0")
+
+// Both binaries are measured as copies made now, in the same place. On macOS a file that was
+// just written starts about 3 ms slower than one that has been there for a while (measured in
+// 0.8.11: a binary against a byte-identical copy of itself gave 1.24 on `startup` and 1.12 on
+// `fib`; with two copies of the same age, 1.00). Two binaries built at different times would
+// differ by that, whatever their code. For the same reason the fogu that runs this script must
+// be neither A nor B: it is already in memory, and the one it is starts faster.
+fn sameAge(bin, name) {
+    fs.mkdir(path.join(dir, ".bin"))
+    const to = path.join(dir, ".bin", name)
+    const r, err = process.run("cp", [bin, to])
+    if err != nil || !r.ok {
+        print(`could not copy ${bin}: measured where it is (its age may bias short programs)`)
+        return bin
+    }
+    return to
+}
+const binA = sameAge(givenA, "compare-A")
+const binB = sameAge(givenB, "compare-B")
 
 const load0 = loadavg()
 if load0 > maxLoad {
@@ -110,8 +131,8 @@ fn stats(xs) {
 
 let results = []
 let rejected = 0
-print(`A: ${binA} (${version(binA)})`)
-print(`B: ${binB} ${flagsB.join(" ")} (${version(binB)})`)
+print(`A: ${givenA} (${version(binA)})`)
+print(`B: ${givenB} ${flagsB.join(" ")} (${version(binB)})`)
 print(`runs: ${runs} per binary, interleaved ABBA · load at start: ${load0}`)
 print("")
 print("program        A median    A p95  A spread   B median    B p95  B spread    B/A")
@@ -166,6 +187,6 @@ const load1 = loadavg()
 print("")
 print(`load at start ${load0}, at end ${load1}; rejected runs: ${rejected}`)
 fs.writeText(path.join(dir, "compare.json"), json.stringify({
-    date: time.now(), a: { bin: binA, version: version(binA) }, b: { bin: binB, flags: flagsB, version: version(binB) },
+    date: time.now(), a: { bin: givenA, version: version(binA) }, b: { bin: givenB, flags: flagsB, version: version(binB) },
     runs: runs, load: [load0, load1], results: results,
 }) + "\n")?

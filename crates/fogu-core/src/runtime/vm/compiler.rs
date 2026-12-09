@@ -15,7 +15,7 @@ use std::rc::Rc;
 use super::super::super::ast::*;
 use super::super::super::symbol::{self, Sym};
 use super::super::super::value::{Str, Value};
-use super::{Op, Proto, Reg};
+use super::{LoopSite, Op, Proto, Reg};
 
 type CResult<T> = Result<T, String>;
 
@@ -32,6 +32,8 @@ struct Loop {
     top: u32,
     /// Registers from here up belong to the iteration: released on `break` / `continue`.
     base: Reg,
+    /// A `while`: its counter register, for the back edge.
+    back: Option<Reg>,
 }
 
 struct Compiler {
@@ -43,6 +45,7 @@ struct Compiler {
     keys: Vec<Vec<Str>>,
     types: Vec<(String, TypeExpr)>,
     pairs: Vec<(String, String)>,
+    loop_sites: Vec<LoopSite>,
     locals: Vec<Local>,
     /// Index in `locals` where each open scope starts.
     scopes: Vec<usize>,
@@ -75,6 +78,7 @@ pub fn compile(name: &str, params: &[String], body: &Block, method: bool) -> CRe
         keys: Vec::new(),
         types: Vec::new(),
         pairs: Vec::new(),
+        loop_sites: Vec::new(),
         locals: Vec::new(),
         scopes: vec![0],
         next: 0,
@@ -124,6 +128,7 @@ pub fn compile(name: &str, params: &[String], body: &Block, method: bool) -> CRe
         keys: c.keys,
         types: c.types,
         pairs: c.pairs,
+        loops: c.loop_sites,
         ret_type,
         propagates,
         cache,
@@ -337,18 +342,26 @@ impl Compiler {
                     None => self.patch(to_else),
                 }
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While { id, cond, body } => {
+                // the iterations so far, as the interpreter counts them (the first is 1)
+                let count = self.alloc()?;
+                self.emit(Op::LoadInt(count, 1));
+                let site = self.loop_site(*id, Some(cond), body, "")?;
                 let top = self.here();
                 let mark = self.next;
                 let c = self.expr(cond, None)?;
                 let exit = self.emit(Op::JmpF(c, 0));
                 self.next = mark;
-                self.loops.push(Loop { breaks: vec![exit], top, base: mark });
+                self.loops.push(Loop { breaks: vec![exit], top, base: mark, back: Some(count) });
                 self.stmt(body)?;
-                self.emit(Op::JmpBack(top));
+                self.back_edge(top, Some(count));
                 self.end_loop();
+                let s = &mut self.loop_sites[site as usize];
+                s.top = top;
+                s.exit = self.code.len() as u32;
+                self.next = count;
             }
-            Stmt::For { var, var2, iter, body, .. } => {
+            Stmt::For { id, var, var2, iter, body } => {
                 if self.iters == u8::MAX {
                     return bail("loops nested too deep");
                 }
@@ -356,7 +369,11 @@ impl Compiler {
                 let base = self.next;
                 let it = self.expr(iter, None)?;
                 match var2 {
-                    None => self.emit(Op::IterInit(slot, it)),
+                    None => {
+                        self.emit(Op::IterInit(slot, it));
+                        let site = self.loop_site(*id, None, body, var)?;
+                        self.emit(Op::IterJit(slot, it, site))
+                    }
                     Some(v2) => {
                         self.pairs.push((var.clone(), v2.clone()));
                         let p = idx(self.pairs.len() - 1, "loops")?;
@@ -378,7 +395,7 @@ impl Compiler {
                     None => self.emit(Op::IterNext(slot, v, 0)),
                     Some(_) => self.emit(Op::IterNext2(slot, v, 0)),
                 };
-                self.loops.push(Loop { breaks: vec![next], top, base: self.next });
+                self.loops.push(Loop { breaks: vec![next], top, base: self.next, back: None });
                 self.stmt(body)?;
                 self.emit(Op::Jmp(top));
                 self.end_loop();
@@ -401,11 +418,11 @@ impl Compiler {
                 let Some(l) = self.loops.last() else {
                     return bail("'continue' outside a loop");
                 };
-                let (base, top) = (l.base, l.top);
+                let (base, top, back) = (l.base, l.top, l.back);
                 if self.next > base {
                     self.emit(Op::Clear(base, self.next));
                 }
-                self.emit(Op::JmpBack(top));
+                self.back_edge(top, back);
             }
             Stmt::Return(e) => match e {
                 Some(e) => {
@@ -428,6 +445,40 @@ impl Compiler {
             Stmt::Defer(_) | Stmt::Deferring(_) => return bail("defer"),
         }
         Ok(())
+    }
+
+    /// The jump back to `top`; of a `while` (`count`), the one that counts its iterations — unless
+    /// the loop is too long for its operand, and then it is never offered to the JIT.
+    fn back_edge(&mut self, top: u32, count: Option<Reg>) {
+        let off = self.here() - top;
+        match count {
+            Some(c) if off <= u16::MAX as u32 => self.emit(Op::LoopBack(c, off as u16)),
+            _ => self.emit(Op::JmpBack(top)),
+        };
+    }
+
+    /// The site of a loop that starts here: the locals it names, where they are now.
+    fn loop_site(&mut self, id: u32, cond: Option<&Expr>, body: &Stmt, var: &str) -> CResult<u16> {
+        let mut vars: Vec<(Sym, Reg, bool)> = Vec::new();
+        for name in super::super::super::jit::loop_names(cond, body) {
+            let Some(sym) = symbol::existing(&name) else { continue };
+            // the innermost declaration, as a lookup in the scopes would find
+            if let Some(l) = self.locals.iter().rev().find(|l| l.sym == sym) {
+                vars.push((sym, l.reg, l.mutable));
+            }
+        }
+        vars.sort_by_key(|v| v.1);
+        self.loop_sites.push(LoopSite {
+            id,
+            cond: cond.map_or(std::ptr::null(), |c| c as *const Expr),
+            body: body as *const Stmt,
+            var: var.to_string(),
+            vars,
+            top: 0,
+            exit: 0,
+            refused: std::cell::Cell::new(0),
+        });
+        idx(self.loop_sites.len() - 1, "loops")
     }
 
     fn end_loop(&mut self) {

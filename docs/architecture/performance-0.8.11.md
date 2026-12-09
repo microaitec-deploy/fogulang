@@ -119,7 +119,8 @@ the loop JIT** (the VM's registers handed over as the loop's slots and taken bac
 with its scope). It changes how two engines meet, so it gets a design note of its own before code. The kernels
 of the baseline do not show this because their loops are at the top level, which the tree-walker always runs.
 
-The design is `vm-loop-jit.md`, which also has the count of what the VM does not compile: 245 of 3 251 named
+**Done (2026-12-09):** the VM lends a hot loop to the loop JIT — the case above went from 1.35 s to 0.17 s on
+`--engine=vm`, with no difference detected on the other programs (`vm-loop-jit.md` §7; macOS only). The design is `vm-loop-jit.md`, which also has the count of what the VM does not compile: 245 of 3 251 named
 functions over `bench/`, `examples/`, `../libs` and `../server/src` (closures 161, `match` 70). Still to do in
 the inventory: start-up and memory with the VM on for every program; the network benchmarks.
 

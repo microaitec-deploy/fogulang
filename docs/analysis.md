@@ -978,6 +978,10 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   on that same fixed program, in Docker, and says nothing about the reference machine. Test and benchmark programs are
   software too: two of them (this one and `tests/stress/scopes_diff.py`) had been broken by absolute `const` without
   anything reporting it.
+- **Found in 0.8.11 about the speed comparison above:** `bench/compare.fg` compared files of different ages, and on
+  macOS a binary just written starts about 3 ms slower than an older one with the same bytes
+  (`docs/architecture/vm-loop-jit.md` §7). The ratios of the short programs (`fib`, `loop`, `mandel`, `sort`,
+  `strings`) against 0.8.9 may carry up to that; they were not repeated. The runner now measures same-age copies.
 - FNI beyond pointers (ABI and memory rules) and FDE are design or research, for 0.8.11: nothing of them is a
   capability of 0.8.10.
 - A const that takes a value another object holds freezes that object (the rule; `FOGU_CONST_TRACE`

@@ -259,10 +259,14 @@ is also left to the tree-walker, which reports the error.
 - Inline caches exist for struct fields, struct methods and function calls
   (`vm::Cache`, one per instruction), over the struct layouts of
   [architecture/struct-layouts.md](architecture/struct-layouts.md).
-- The JIT still compiles from the AST. Loops inside a function the VM runs do
-  not reach the loop JIT, which is why the VM is not the default: a function
-  with a hot numeric loop that the function JIT refuses is slower on the VM
-  than on the tree-walker + loop JIT.
+- The JIT still compiles from the AST. Until 0.8.10, loops inside a function
+  the VM ran did not reach the loop JIT: a function with a hot numeric loop
+  that the function JIT refuses was about 8× slower on the VM than on the
+  tree-walker + loop JIT. Since 0.8.11 the VM lends such a loop to the loop
+  JIT (`LoopBack`, `IterJit`, `exec::lend`:
+  [architecture/vm-loop-jit.md](architecture/vm-loop-jit.md)). The VM is still
+  not the default: functions that create closures or use `match` run on the
+  tree-walker.
 
 **Measured** (`fogu bench/run.fg programs`, see `bench/RESULTS_PROGRAMS.md`):
 the VM is about 2× to 3× faster than the tree-walker on the three programs —

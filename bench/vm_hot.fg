@@ -1,0 +1,11 @@
+// A function the function JIT refuses (it builds a map and a text) with one long numeric loop:
+// what the bytecode VM lends to the loop JIT (docs/architecture/vm-loop-jit.md).
+fn work(n) {
+    const tag = { name: "x" }
+    let s = 0
+    for i in 0..n {
+        s = (s + i * 7) % 1000003
+    }
+    return str(s) + tag.name
+}
+print(work(30000000))
