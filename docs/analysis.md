@@ -996,8 +996,8 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
 
   Reading: **no difference detected between 0.8.10 and 0.8.9 on these programs**, within about 5% (the width the
   control shows for the method here). This replaces the JIT ratios of 0.915–1.002 given above for the short programs:
-  the part of them below 1 is not confirmed and is consistent with the file-age bias (the 0.8.9 binary was then the
-  newer file in some runs and the older in others; it was not recorded which). The two cells whose interval
+  the part of them below 1 is not confirmed and may come from the file-age bias (which of the two files was the newer
+  one in each of those runs was not recorded). The two cells whose interval
   leaves 1 (`startup` and `sort` on the default engine) are not confirmed by the VM run of the same binaries, and
   during the default-engine run a few short test programs were run on the machine by mistake. The conclusion of
   0.8.10 — no regression — stands; "faster on short programs" does not. The interpreter runs and the long
