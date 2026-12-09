@@ -97,6 +97,32 @@ Each is a hypothesis. Before any code: a profile that shows where the time goes 
 | P6 | **Memory of containers** (`sort`, `records`, `maps`) | memory, not time | what the 39 MB of `sort` are made of | `Value` is 24 bytes by design; sized lists exist for this |
 | P7 | memory-scopes phases 3–4 (`memory-scopes.md`) | allocation-heavy code | **conditional**: only with the safety proofs that note asks for and measurements that justify it | a wrong "local" is silent data loss |
 
+### P1, first finding (2026-12-09): the VM does not hand a hot loop to the JIT
+
+`docs/bytecode.md` gives this as the reason the VM is not the default, in a status written for 0.8.1. It is
+still true in 0.8.10. A function the function JIT refuses (it builds a map and a text) with a numeric loop of
+30 million iterations inside, three runs each, macOS x86-64:
+
+| engine | wall time | `--jit-debug` |
+|---|---|---|
+| default (tree-walker + loop JIT) | 0.17 – 0.27 s | `loop #1 compiled` |
+| `--engine=vm` | 1.44 – 1.64 s | no loop compiled |
+| `--no-jit` | 4.00 – 4.15 s | — |
+
+(The machine was loaded when this was run — the test suite had just finished — so only the order of magnitude
+counts: the VM is about 8× slower than the default on this shape, and about 2.7× faster than the tree-walker.)
+
+So making the VM the default as it is would trade a 2–3× gain on programs like `parser` for an 8× loss on a
+numeric loop inside any function the function JIT does not take. That is a regression the fundamental rule
+forbids. P1 therefore starts with one precise piece of work: **a loop running in the VM must be able to enter
+the loop JIT** (the VM's registers handed over as the loop's slots and taken back, as the tree-walker does
+with its scope). It changes how two engines meet, so it gets a design note of its own before code. The kernels
+of the baseline do not show this because their loops are at the top level, which the tree-walker always runs.
+
+The rest of the inventory, still to do: what the VM does not compile (`docs/bytecode.md`: closures and
+function literals inside a function, `match`, `fg`, channel operators, `select`, `?.`) counted over `bench/`,
+`examples/` and `../libs`; start-up and memory with the VM on for every program; the network benchmarks.
+
 Order proposed: P1's inventory first (it is the only candidate whose gain is already measured), then the
 profiles of P2 and P4, then a decision. P3 waits for the verifier. P7 stays conditional.
 
