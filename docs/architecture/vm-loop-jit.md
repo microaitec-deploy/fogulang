@@ -125,8 +125,8 @@ Tests, written before the code, each on the three engines with the expected outp
 - locals of the function read after the loop (written back), locals declared in the body, a local shadowing a
   global, a constant container, `this`;
 - a loop under a `fogu:vm` timeout is stopped;
-- the spec suite's VM run with the JIT thresholds lowered (today only the JIT run lowers them), so every loop
-  of every test crosses the bridge at least once; `tests/stress`.
+- the spec suite's VM run, which already sets `FOGU_JIT_LOOPS=2`: once the bridge exists, every loop of every
+  test in a VM-run function crosses it — the 284 programs become its differential test; `tests/stress`.
 
 Measurements, against the 0.8.10 binary, `bench/compare.fg` protocol, Linux x86-64 and this Mac:
 
