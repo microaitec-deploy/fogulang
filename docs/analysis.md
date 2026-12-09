@@ -980,8 +980,28 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   anything reporting it.
 - **Found in 0.8.11 about the speed comparison above:** `bench/compare.fg` compared files of different ages, and on
   macOS a binary just written starts about 3 ms slower than an older one with the same bytes
-  (`docs/architecture/vm-loop-jit.md` §7). The ratios of the short programs (`fib`, `loop`, `mandel`, `sort`,
-  `strings`) against 0.8.9 may carry up to that; they were not repeated. The runner now measures same-age copies.
+  (`docs/architecture/vm-loop-jit.md` §7). The short programs were therefore repeated on 2026-12-09 with the corrected
+  runner (same-age copies, a third binary running the script; 21 runs; load 2.0–2.3; macOS x86-64), 0.8.10 / 0.8.9:
+
+  | program | default engine | `--engine=vm` | 0.8.10 against a copy of itself |
+  |---|---|---|---|
+  | `startup` | 0.938 [0.793, 0.975] | 1.046 [0.958, 1.121] | 0.973 [0.929, 1.060] |
+  | `fib` | 1.018 [0.979, 1.056] | 1.001 [0.932, 1.060] | 0.986 [0.941, 1.032] |
+  | `loop` | 0.991 [0.982, 1.003] | 0.990 [0.961, 1.030] | 1.011 [0.959, 1.049] |
+  | `mandel` | 1.008 [0.967, 1.020] | 0.989 [0.880, 1.010] | 1.001 [0.967, 1.027] |
+  | `strings` | 0.995 [0.962, 1.039] | 0.986 [0.967, 1.013] | 1.003 [0.981, 1.024] |
+  | `sort` | 1.014 [1.003, 1.047] | 0.999 [0.958, 1.037] | 1.005 [0.984, 1.050] |
+  | `maps` | 1.010 [0.990, 1.025] | 1.001 [0.979, 1.055] | 0.997 [0.978, 1.014] |
+  | `records` | 0.971 [0.934, 1.006] | 1.019 [0.972, 1.027] | 1.017 [0.952, 1.051] |
+
+  Reading: **no difference detected between 0.8.10 and 0.8.9 on these programs**, within about 5% (the width the
+  control shows for the method here). This replaces the JIT ratios of 0.915–1.002 given above for the short programs:
+  the part of them below 1 is not confirmed and is consistent with the file-age bias (the 0.8.9 binary was then the
+  newer file in some runs and the older in others; it was not recorded which). The two cells whose interval
+  leaves 1 (`startup` and `sort` on the default engine) are not confirmed by the VM run of the same binaries, and
+  during the default-engine run a few short test programs were run on the machine by mistake. The conclusion of
+  0.8.10 — no regression — stands; "faster on short programs" does not. The interpreter runs and the long
+  programs (seconds) were not repeated: 3 ms is below what they can show.
 - FNI beyond pointers (ABI and memory rules) and FDE are design or research, for 0.8.11: nothing of them is a
   capability of 0.8.10.
 - A const that takes a value another object holds freezes that object (the rule; `FOGU_CONST_TRACE`
