@@ -119,9 +119,9 @@ the loop JIT** (the VM's registers handed over as the loop's slots and taken bac
 with its scope). It changes how two engines meet, so it gets a design note of its own before code. The kernels
 of the baseline do not show this because their loops are at the top level, which the tree-walker always runs.
 
-The rest of the inventory, still to do: what the VM does not compile (`docs/bytecode.md`: closures and
-function literals inside a function, `match`, `fg`, channel operators, `select`, `?.`) counted over `bench/`,
-`examples/` and `../libs`; start-up and memory with the VM on for every program; the network benchmarks.
+The design is `vm-loop-jit.md`, which also has the count of what the VM does not compile: 245 of 3 251 named
+functions over `bench/`, `examples/`, `../libs` and `../server/src` (closures 161, `match` 70). Still to do in
+the inventory: start-up and memory with the VM on for every program; the network benchmarks.
 
 Order proposed: P1's inventory first (it is the only candidate whose gain is already measured), then the
 profiles of P2 and P4, then a decision. P3 waits for the verifier. P7 stays conditional.
