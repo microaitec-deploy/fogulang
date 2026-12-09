@@ -20,6 +20,16 @@ note comes before any architectural change; nothing below is a capability until 
   `bench/` on the JIT, the interpreter and the VM, next to Go — and `bench/baselines/`, where a cycle's
   starting point is kept.
 
+### Fixed
+
+- The FIR step verifier (`pass.effects`, run with `FOGU_FIR_CHECK=1` and by the spec suite) ordered the ops of
+  merged blocks by the number of merges and the op id, which is not the order they run in when a block absorbs
+  several in a row: a `for` over a range with a constant-condition `if` in its body was refused ("two ops whose
+  effects conflict changed their order") although nothing had moved, and a step that really swapped two such
+  ops would have been accepted. The order now comes from the merge records (pre-order). Only the check
+  changed; compiled code is the same. `docs/architecture/fir-verify-effects.md`,
+  `tests/spec/fir_const_if_loop.fg`.
+
 ## [0.8.10] - 2026-12-08
 
 A consolidation release: the capabilities of 0.8.9 with clearer contracts, tested under failures, and a

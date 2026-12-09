@@ -332,10 +332,25 @@ pub fn check_step(before: &Unit, after: &Unit, maps: &Maps, step: Step) -> Resul
             return fail(before, "pass.data", Some(old), "the op changed its kind".into());
         }
     }
-    // conflicting effects keep their order
+    // conflicting effects keep their order. Inside a block of `before` that order is the op id.
+    // Across blocks merged into one it is the order `cleanup` appended them in: a block's own ops,
+    // then each block it absorbed, in the order of absorption, followed by what that one had
+    // absorbed before — the pre-order of the merge records. (Not the number of merges to the root:
+    // a block that absorbs three in a row has three children at the same depth, and their ids
+    // follow the order the lowering created them in, not the order control flow visits them.)
+    let mut rank: HashMap<u32, u32> = HashMap::new();
+    let mut stack: Vec<u32> = maps.merged.iter().map(|(_, p)| *p).filter(|p| !maps.merged.iter().any(|(x, _)| x == p)).collect();
+    stack.sort_unstable();
+    stack.dedup();
+    stack.reverse();
+    while let Some(b) = stack.pop() {
+        rank.insert(b, rank.len() as u32);
+        // (a stack: the children go in backwards, so the first absorbed comes out first)
+        stack.extend(maps.merged.iter().rev().filter(|(_, p)| *p == b).map(|(x, _)| *x));
+    }
     for b in &after.blocks {
         let ids: Vec<OpId> = (b.first..b.end).map(|o| origin_of[o as usize]).filter(|o| *o != NONE).collect();
-        let key = |o: OpId| (root(block_of(before, o)).1, o);
+        let key = |o: OpId| (rank.get(&block_of(before, o)).copied().unwrap_or(0), o);
         for (i, x) in ids.iter().enumerate() {
             let ex = effects::of(before, &before.ops[*x as usize]);
             for y in &ids[i + 1..] {

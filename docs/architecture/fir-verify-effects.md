@@ -1,8 +1,10 @@
 # FIR verification failure on a loop with a constant-true `if` (open)
 
-Status: **cause identified by reading the code and confirmed by five predictions (0.8.11, 2026-12-08); not
-yet demonstrated on the verifier's own data and not fixed.** See "Findings" at the end. Recorded in 0.8.10;
-nothing in the JIT or in the verifier has been changed for it.
+Status: **cause demonstrated and the check corrected in 0.8.11 (2026-12-09).** The failures were false
+positives of the verifier; the same rule also accepted a real reordering (a false negative), shown by a
+test. Only the check changed (`check_step` in `crates/fogu-fir/src/passes.rs`): nothing in the lowering, the
+passes or the code generator. See "Findings" and "Correction" at the end. The sections before them are the
+record as it was written in 0.8.10.
 
 | | |
 |---|---|
@@ -166,8 +168,11 @@ So the earlier description ("a statement with an effect, then a constant-true `i
 was narrower than the cause: it is any constant-condition `if` directly in the body of a `for` over a range.
 Every observed failure is a **false positive**: the ops did not move.
 
-Still missing for "demonstrated": the merge records and the keys printed for the minimal case, in a unit
-test of `crates/fogu-fir`.
+Demonstrated on the verifier's own data (`effects_keep_their_order_across_merged_blocks` in
+`crates/fogu-fir/tests/proto.rs`, run against the unchanged verifier first): the merge records of the minimal
+loop are `[(5, 2), (7, 2), (4, 2)]` — the taken branch (block 5), the join (7) and the latch (4), each
+absorbed by the body (2) — and the merged block holds the branch's ops (ids 13–15) before the latch's
+(10–12). The unchanged check answered `pass.effects` for this real step.
 
 ### 3. The same key can accept a real reordering
 
@@ -175,24 +180,32 @@ Because blocks merged into the same root at the same number of hops are told apa
 emitted the latch's ops *before* the branch's ops in the merged block — a genuine swap of ops with conflicting
 effects — would have keys in ascending order and pass. No existing step does that (none moves an op), and
 `pass.placement` only checks the block, not the position. So: no miscompilation is known or suspected, but
-this rule of the verifier does not give the guarantee its name promises for merged blocks. This is the
-answer to question 3, and it is the part that matters.
+this rule of the verifier did not give the guarantee its name promises for merged blocks.
 
-### Proposed correction (not applied)
+Demonstrated by the same test: a step that moves the latch's `Add` (with the constant it reads) before the
+branch's `Mul` — two ops that may fail, so their order is observable — was **accepted** by the unchanged check.
 
-Derive the expected order from the merge records themselves. The records form a forest (each block merged
-into one parent; a parent's children in the order they were absorbed). The effective order of a root's
-content is the **pre-order** of its tree: the root, then each child in absorption order followed by that
-child's own subtree (a child that had absorbed others before it was absorbed carries them behind it). The key
-becomes `(pre-order rank of the op's original block, op id)`.
+### Correction (applied, 0.8.11)
 
-Before it is accepted:
+The expected order is derived from the merge records themselves. The records form a forest (each block
+merged into one parent; a parent's children in the order they were absorbed). The order of a root's content
+is the **pre-order** of its tree: the root, then each child in absorption order followed by that child's own
+subtree (a child that had absorbed others before it was absorbed carries them behind it). The key is now
+`(pre-order rank of the op's original block, op id)`.
 
-1. a unit test that prints the records and both keys for the minimal case (demonstrating §2);
-2. a negative test: a deliberately wrong step that swaps two conflicting ops of different merged blocks must
-   be **rejected** by the new key — and is shown to be accepted by the old one (demonstrating §3);
-3. chains in both shapes (`P` absorbs `B`, then `C`; `B` absorbs `C`, then `P` absorbs `B`) and mixed;
-4. the spec suite with the check on, and `tests/spec/closures_big_scope.fg` given back its original
-   `if true` form as a regression test of the verifier;
-5. no change to what the JIT emits: the correction is in the check only (the compiled code of the
-   benchmarks compared before and after, `FOGU_JIT_DEBUG=3`).
+| Check | Result |
+|---|---|
+| the real step on the minimal loop | rejected before, accepted now |
+| the wrong step (conflicting ops of two merged blocks swapped) | accepted before, `pass.effects` now |
+| `crates/fogu-fir` tests, release | 30 passed |
+| `tests/spec/fir_const_if_loop.fg` (the four order-sensitive loops and the `if false … else` form), three engines, check on | same output; the five loops are compiled, none "not taken" |
+| what the JIT emits | unchanged by construction: `check_step` only answers yes or no, and runs only with `FOGU_FIR_CHECK=1` or in the suite |
+
+Not covered, and said so: the two chain shapes are exercised only as far as real programs produce them
+(a block absorbing several in a row); a block that had absorbed others *before* being absorbed is argued
+above and not yet produced by a test. The pre-order argument is from the code of `cleanup`, not a proof.
+
+Found on the way, separate and not touched: in a **debug** build, four tests of `crates/fogu-fir` that
+generate native code fail with a Cranelift assertion (`you have to fill your block before switching`), with
+or without this change. The same tests pass in a release build (what the project tests and ships), where
+that assertion does not fire. Whether the code generator leaves a block unfilled in a way that matters is a question of its own.

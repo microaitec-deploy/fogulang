@@ -956,3 +956,85 @@ fn stored_code_is_keyed_by_what_the_pipeline_is_given() {
     assert_eq!(aot::from_hex(&aot::to_hex(&[0, 9, 0xab, 0xff])), Some(vec![0, 9, 0xab, 0xff]));
     assert_eq!(aot::from_hex("abc"), None);
 }
+
+// ---------- pass.effects across merged blocks (docs/architecture/fir-verify-effects.md) ----------
+
+/// A `for` over a range with a constant-true `if` in its body: fold turns the `cond_br` into a `br`
+/// and the body absorbs the taken branch, the join and the latch, one after the other.
+fn const_if_loop() -> Group {
+    let src = "fn f(n) {\n    let out = 0\n    for round in 0..n {\n        out += round\n        if true {\n            let more = round * 2\n            out += more\n        }\n    }\n    return out\n}\n";
+    let program = fogu_fir::parse(src).unwrap();
+    let ctx = ModuleContext::of("constif.fg", &program);
+    lower::lower_function(&program, "f", &ctx).unwrap()
+}
+
+fn block_in(u: &Unit, op: OpId) -> u32 {
+    u.blocks.iter().position(|b| b.first <= op && op < b.end).unwrap() as u32
+}
+
+#[test]
+fn effects_keep_their_order_across_merged_blocks() {
+    let g = const_if_loop();
+    let (before, _) = passes::dce(&g.units[0]);
+    let (after, maps) = passes::fold_cleanup(&before);
+    // the shape: several blocks absorbed by the same one, and not in the order of their numbers
+    // (the latch was created before the blocks of the `if`, and is absorbed after them)
+    let root = maps.merged[0].1;
+    let into_root: Vec<u32> = maps.merged.iter().filter(|(_, p)| *p == root).map(|(b, _)| *b).collect();
+    assert!(into_root.len() >= 3, "merge records: {:?}", maps.merged);
+    assert!(into_root.windows(2).any(|w| w[1] < w[0]), "merge records: {:?}", maps.merged);
+    // 1. the real step did not move anything: it is accepted
+    let real = rule_of(passes::check_step(&before, &after, &maps, Step::FoldCleanup));
+
+    // 2. a wrong step: in the merged block, an op of a block absorbed later goes before an op of a
+    // block absorbed earlier whose effects conflict with its own
+    let mut origin = vec![NONE; after.ops.len()];
+    for (old, new) in maps.ops.iter().enumerate() {
+        if *new != NONE {
+            origin[*new as usize] = old as u32;
+        }
+    }
+    let rank = |b: u32| into_root.iter().position(|x| *x == b);
+    let mut d = Draft::from_unit(&after);
+    let bi = maps.blocks[root as usize] as usize;
+    let ops = &d.blocks[bi].ops;
+    // the op that goes first, with the constants it reads (they have no effects)
+    let mut pair = None;
+    'find: for i in 0..ops.len() {
+        for j in i + 1..ops.len() {
+            let (oi, oj) = (origin[ops[i].origin as usize], origin[ops[j].origin as usize]);
+            let (Some(ri), Some(rj)) = (rank(block_in(&before, oi)), rank(block_in(&before, oj))) else { continue };
+            if ri >= rj || ops[j].kind.is_terminator() {
+                continue;
+            }
+            if !fogu_fir::effects::conflicts(&fogu_fir::effects::of(&before, &before.ops[oi as usize]), &fogu_fir::effects::of(&before, &before.ops[oj as usize])) {
+                continue;
+            }
+            let mut with: Vec<usize> = Vec::new();
+            let mut ok = true;
+            ops[j].clone().for_each_use(|v| {
+                if let Some(k) = (i..j).find(|k| ops[*k].res.contains(v)) {
+                    ok &= fogu_fir::effects::of(&before, &before.ops[origin[ops[k].origin as usize] as usize]).is_empty();
+                    with.push(k);
+                }
+            });
+            if ok {
+                with.sort();
+                with.dedup();
+                with.push(j);
+                pair = Some((i, with));
+                break 'find;
+            }
+        }
+    }
+    let (i, group) = pair.expect("two conflicting ops of different merged blocks");
+    let moved: Vec<DOp> = group.iter().rev().map(|k| d.blocks[bi].ops.remove(*k)).collect();
+    for o in moved {
+        d.blocks[bi].ops.insert(i, o);
+    }
+    let (swapped, m2) = d.finish();
+    let through = |first: &Vec<u32>, then: &Vec<u32>| -> Vec<u32> { first.iter().map(|x| if *x == NONE { NONE } else { then[*x as usize] }).collect() };
+    let both = Maps { values: through(&maps.values, &m2.values), blocks: through(&maps.blocks, &m2.blocks), ops: through(&maps.ops, &m2.ops), merged: maps.merged.clone() };
+    let wrong = rule_of(passes::check_step(&before, &swapped, &both, Step::FoldCleanup));
+    assert_eq!((real, wrong), ("accepted", "pass.effects"), "merge records: {:?}", maps.merged);
+}

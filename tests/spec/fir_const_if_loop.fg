@@ -1,0 +1,53 @@
+// a constant-condition `if` in the body of a `for` over a range: fold merges the taken branch, the
+// join and the loop's latch into the body, and the verifier of the step must accept it
+// (docs/architecture/fir-verify-effects.md). Every result depends on the order of the operations.
+fn sq(n) { return n * n }
+let a = 0
+for round in 0..1000 {
+    a += round
+    if true {
+        let more = round * 2
+        a += more
+    }
+}
+let b = 0
+for round in 0..1000 {
+    let x = sq(round)
+    b += x
+    if true {
+        let y = sq(round + 1)
+        b += y
+    }
+}
+let xs = []
+let c = 0
+for round in 0..1000 {
+    xs.push(round)
+    c += xs.len()
+    if true {
+        let n = xs.len()
+        xs.push(round)
+        c += xs.len() - n
+    }
+}
+// order-sensitive: the block reads what the statement before it wrote
+let d = 1
+for round in 0..40 {
+    d = d * 3 % 1000003
+    if true {
+        let t = d + round
+        d = t % 1000003
+    }
+}
+print(a, b, c, d)
+// the other branch, and nothing before the `if`
+let e = 0
+for round in 0..1000 {
+    if false {
+        e += 1
+    } else {
+        let more = round * 2
+        e += more
+    }
+}
+print(e)
