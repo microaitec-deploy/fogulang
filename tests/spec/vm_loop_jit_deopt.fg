@@ -1,0 +1,61 @@
+// Loops the VM lends to the loop JIT that leave native code in the middle: what ran before is
+// kept, nothing runs twice, and the rest gives what the interpreter gives
+// (docs/architecture/vm-loop-jit.md). Each function builds a map, so it runs on the VM.
+import vm from "fogu:vm"
+
+// a key that is missing half way: the effects of the iterations before it stay
+fn lookups(m, keys) {
+    const tag = { name: "k" }
+    let s = 0
+    let seen = []
+    for k in keys {
+        seen.push(k)
+        const v = m[k]
+        if v != nil { s += v }
+    }
+    return tag.name + " " + str(s) + " " + str(seen.len())
+}
+
+// a constant list read by index; the loop may not write to it
+fn readConst(n) {
+    const table = [3, 1, 4, 1, 5, 9, 2, 6]
+    const tag = { name: "c" }
+    let s = 0
+    for i in 0..n {
+        s += table[i % 8]
+    }
+    return tag.name + " " + str(s) + " " + str(table.len())
+}
+
+// the list changes type under the loop: ints, then a text
+fn sumUntilText(xs) {
+    const tag = { name: "x" }
+    let s = 0
+    let texts = 0
+    let i = 0
+    while i < xs.len() {
+        const v = xs[i]
+        if typeof(v) == "int" { s += v } else { texts += 1 }
+        i += 1
+    }
+    return tag.name + " " + str(s) + " " + str(texts)
+}
+
+let m = {}
+let keys = []
+for i in 0..300 {
+    keys.push("k" + str(i))
+    if i != 150 { m["k" + str(i)] = i }
+}
+print(lookups(m, keys))
+print(readConst(1000))
+let xs = []
+for i in 0..400 { xs.push(i) }
+xs[200] = "two hundred"
+xs[399] = "last"
+print(sumUntilText(xs))
+print(lookups(m, keys))
+
+// a loop that never ends, inside a function, under a time limit
+const r, err = vm.runInNewContext("fn spin() {\n    const tag = { name: \"s\" }\n    let i = 0\n    while true { i = (i + 1) % 1000 }\n    return tag.name\n}\nspin()", nil, { timeout: 100ms })
+print(r, err)

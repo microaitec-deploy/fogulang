@@ -165,8 +165,12 @@ engines, the 6 known `sync_worker` failures on macOS and nothing else — and si
 `tests/stress/scopes_diff.py` with `--no-jit --engine=vm`: 1 000 programs, 0 differ. The eight stress programs
 on `--engine=vm` with low thresholds: expected output.
 
-Not tested, of the list in §6: deoptimization by a missing map key and by an index out of range inside a
-VM-run function, each before and after an effect; a loop under a `fogu:vm` timeout; a constant container.
+`tests/spec/vm_loop_jit_deopt.fg` (added after the first measurement): a map key missing half way with an
+effect before the read in every iteration, a constant list read by index, a list whose elements change type
+under a `while`, and an endless loop in a function stopped by a `fogu:vm` timeout — the same on the three engines.
+
+Not tested, of the list in §6: an index out of range inside a lent loop (the error path is covered by the
+overflow test only), and each deoptimization on the first and on the last iteration.
 
 **Measured** against 0.8.10 rebuilt from its tag (SHA-256 `7b7145d6…`; the bridge build `126d5fa8…`), macOS
 x86-64 (Intel i7-1068NG7), `bench/compare.fg` run by a third binary, `bench/compare_stats.py`; load 1.4–2.6
