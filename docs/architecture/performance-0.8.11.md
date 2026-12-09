@@ -166,16 +166,20 @@ Reading:
   `startup` and `fib` read 5 and 6% slower here; the minima of `startup` are equal (19.4 and 19.5 ms), and
   `fib` timed again apart, alternating the engines, gave 32.0 against 31.9 ms and, with `fib(38)`, 225.3
   against 225.3. Not a difference these runs can show — and the profile is not an A B B A comparison.
-- **One cost found: memory on `orders`,** 14.6 MB on the default engine against 15.6 MB on the VM, the same
-  in every run (15.3 and 16.4 inside the profile's harness): 1 MB, 7%. The other programs differ by 0.1 MB or
-  nothing. The cause is not known yet.
+- **Memory: the same, with one reading that is not a cost.** `orders` peaks at 14.6 MB on the default engine
+  and 15.6 MB on the VM, in every run (15.3 and 16.4 inside the profile's harness); the other programs differ
+  by 0.1 MB or nothing. Examined: the megabyte was already there in 0.8.10 (14.55 against 15.52), and it does
+  not follow the work — with 50 000 orders instead of 200 000 the two engines peak at 9.68 and 9.75 MB, with
+  800 000 at 35.55 and 35.68, and the VM without the JIT is the lowest of all at 200 000 (14.13) while the
+  tree-walker without the JIT goes from lowest (50 000, 800 000) to second highest (200 000). It is where the
+  allocator's high-water mark falls at that one size, not memory the VM holds per order or per call.
 - Against Go the three programs stay far (6 to 53 times on the VM): what the VM halves is the distance, and
   the rest is P2 and P4.
 
 **What making the VM the default still needs** (it changes which engine every program runs on: a decision of
 its own, not taken here):
 
-1. the 1 MB of `orders` explained, and removed or accepted;
+1. ~~the 1 MB of `orders` explained~~ — done above: not a cost of the VM;
 2. the same profile on Linux x86-64, and the network benchmarks (`bench/run_net.fg`, Linux only) on both engines;
 3. the site's server under load on both engines (throughput, p50 / p95 / p99, memory);
 4. the stress suite, `scopes_diff.py` and the PostgreSQL long run with the VM as the engine — the first two
