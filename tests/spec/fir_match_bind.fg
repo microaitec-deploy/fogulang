@@ -1,0 +1,55 @@
+// A match whose arms do not all bind a name, in functions the JIT compiles: the arms are
+// joined over the variables that outlive them (0.8.9 and 0.8.10 stopped with a panic in
+// crates/fogu-fir when such a function was compiled).
+fn positive(x) {
+    return match x {
+        n if n > 0 => n + x
+        _ => 0
+    }
+}
+print(positive(7), positive(7), positive(7), positive(-7), positive(0))
+
+// the arm's body assigns a local of the function
+fn keep(x) {
+    let y = 1
+    const r = match x {
+        n if n > 0 => (y = n) + y
+        _ => y
+    }
+    return r * 100 + y
+}
+print(keep(7), keep(7), keep(7), keep(-7))
+
+// the guard assigns it, and fails
+fn guard(x) {
+    let y = 0
+    return match x {
+        n if (y = n) > 0 => y
+        _ => y - 1
+    }
+}
+print(guard(7), guard(7), guard(7), guard(-7))
+
+// a name first, a literal after, a name last
+fn mixed(x) {
+    let seen = 0
+    return match x {
+        n if n < 0 => seen - n
+        0 => seen
+        m => m * 2 + seen
+    }
+}
+print(mixed(-3), mixed(0), mixed(4), mixed(-3), mixed(0), mixed(4))
+
+// as a statement, in a loop
+fn total(limit) {
+    let sum = 0
+    for i in 0..limit {
+        match i % 4 {
+            r if r > 1 => sum += r
+            _ => sum += 10
+        }
+    }
+    return sum
+}
+print(total(8), total(8), total(1000))

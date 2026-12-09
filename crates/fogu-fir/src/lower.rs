@@ -1280,7 +1280,11 @@ impl<'a, 'm> Fx<'a, 'm> {
         }
         let at_test = self.snap();
         let v = self.expr(&arm.body)?;
-        ends.push((self.cur, self.snap(), want_value.then_some(v)));
+        // the variables that outlive the arm: the name it bound ends with it, and every
+        // path that reaches the join must describe the same ones
+        let mut after = self.snap();
+        after.truncate(*self.scopes.last().unwrap());
+        ends.push((self.cur, after, want_value.then_some(v)));
         self.restore(&at_test);
         self.cur = next;
         Ok(next.is_none())

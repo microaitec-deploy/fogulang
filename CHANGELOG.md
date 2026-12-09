@@ -42,6 +42,12 @@ note comes before any architectural change; nothing below is a capability until 
 
 ### Fixed
 
+- **A crash of the default engine, present in 0.8.9 and 0.8.10:** a function with a `match` in which one arm
+  binds a name and another does not (`n if n > 0 => …` followed by `_ => …`) stopped the program with a panic
+  in `crates/fogu-fir` (`index out of bounds`, `lower.rs`) when the JIT compiled it — at its third call with the
+  default thresholds. `--no-jit` gave the right result. The arms were joined over the variables each one ended
+  with, the arm's own binding included; they are now joined over the variables that outlive the arm.
+  `tests/spec/fir_match_bind.fg`.
 - `tests/stress/run.fg` stopped at its first program since 0.8.10 (it changed a list held by a `const`).
 - The FIR step verifier (`pass.effects`, run with `FOGU_FIR_CHECK=1` and by the spec suite) ordered the ops of
   merged blocks by the number of merges and the op id, which is not the order they run in when a block absorbs
