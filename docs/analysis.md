@@ -1006,6 +1006,10 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   `match` in which one arm binds a name and another does not (`n if n > 0 => …`, then `_ => …`) stops the
   program with a panic in `crates/fogu-fir` when the JIT compiles it (its third call). `--no-jit` avoids it.
   Fixed in 0.8.11 (`tests/spec/fir_match_bind.fg`); the spec suite had no such function called often enough.
+- **Found in 0.8.11, present in 0.8.10, not examined yet:** the site's server on macOS (the hyper path), loaded
+  with 16 keep-alive connections on its largest page (113 KB), answers 1% of the timed requests in 2 to 5 seconds;
+  with 4 connections the 99th percentile is under 30 ms (`docs/architecture/performance-0.8.11.md`). Whether it
+  happens on Linux is not known.
 - **Found in 0.8.11 about `bench/compare.fg`:** on 30 ms programs the binary given second comes out up to
   about 2% behind an identical one, often with an interval that excludes 1 (`docs/architecture/vm-match.md`
   §7). Cause unknown. A difference of that size on a short program counts only if it survives swapping the two.

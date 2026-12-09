@@ -181,11 +181,51 @@ its own, not taken here):
 
 1. ~~the 1 MB of `orders` explained~~ — done above: not a cost of the VM;
 2. the same profile on Linux x86-64, and the network benchmarks (`bench/run_net.fg`, Linux only) on both engines;
-3. the site's server under load on both engines (throughput, p50 / p95 / p99, memory);
+3. the site's server under load on both engines — measured on macOS below (no gain, 1 to 2 MB more); Linux,
+   where the production path runs, is still to do;
 4. the stress suite, `scopes_diff.py` and the PostgreSQL long run with the VM as the engine — the first two
    pass today with `--engine=vm`;
 5. the 16 functions still refused keep running on the tree-walker: nothing to do, but `fg` with a literal and
    `?.` are the next two if coverage is wanted complete.
+
+### P1, the site's server on both engines (2026-12-09, macOS x86-64)
+
+`../server` (the build of `dc92f9c`) on `127.0.0.1`, loaded by `bench/.bin/netbench load-http` with 16
+keep-alive connections for 5 s per URL; the engines interleaved (default, vm, vm, default, then the reverse);
+5 starts on the default engine and 6 on the VM (the twelfth did not start: the machine's load stayed above
+the gate). The client runs on the same machine and takes its share of the cores; the 1-minute load during
+the runs was 2.1 to 5.4. On macOS the server is the hyper path, not the direct one of Linux.
+
+| URL (size) | default, req/s median [min, max] | vm, req/s median [min, max] | p50 ms default · vm | p95 ms default · vm |
+|---|---|---|---|---|
+| `/` (28 KB) | 3 017 [2 959, 3 052] | 2 822 [2 666, 3 023] | 0.72 · 0.80 | 8.0 · 8.4 |
+| `/guide` (18 KB) | 4 297 [4 137, 4 544] | 4 254 [4 041, 4 400] | 0.49 · 0.51 | 3.9 · 3.9 |
+| `/api/page?path=/guide` (16 KB) | 17 781 [17 208, 18 239] | 17 916 [17 710, 18 087] | 0.17 · 0.17 | 0.40 · 0.41 |
+| `/new` (113 KB) | 1 276 [1 226, 1 322] | 1 239 [1 193, 1 268] | 1.58 · 1.61 | 22.3 · 24.6 |
+| `/install.sh` (7 KB) | 32 589 [30 642, 33 108] | 30 932 [28 476, 34 999] | 0.45 · 0.47 | 0.82 · 0.87 |
+
+| | default | vm |
+|---|---|---|
+| building the site at start (307 pages), s | 0.63, 0.63, 0.63, 0.64, 0.75 | 0.61, 0.62, 0.62, 0.63, 0.63, 0.67 |
+| resident memory after the build, MB | 25.4 (every start) | 26.5 to 26.6 |
+| resident memory after the five loads, MB | 31.9 to 32.3 | 33.3 to 34.3 |
+
+Reading:
+
+- **No gain on the site.** Its pages are built once and served from memory, so a request runs little Fogu
+  code, and the build is the same 0.63 s on both engines. Throughput on the VM is between 1% above and 6%
+  below the default engine's, the ranges overlapping on every URL; with five and six starts and the client on
+  the same cores, this cannot show a difference of that size either way.
+- **A cost: 1.1 MB more after the build, 1.4 to 2 MB more after the loads** (4 to 6%), on every start. Unlike
+  the megabyte of `orders`, this one is there each time. Its cause is not established; the bytecode of the
+  functions the site runs, with one inline-cache cell per instruction, is the first thing to measure.
+- **The validation case does not argue for the VM as the default**, and argues a little against: programs
+  whose time is in Fogu code gain two to three times, a server whose time is in native code gains nothing and
+  pays the megabyte.
+- **Found, on both engines and in 0.8.10 as released:** on `/new`, the largest page, the 99th percentile was 2
+  to 5 seconds with 16 connections (23 to 28 ms with 4, under 2 ms with 1; `/guide` with 16: 19 to 29 ms). Not
+  caused by this cycle; seen only on macOS so far, where it is the hyper path — the one production uses with
+  TLS. To be examined on Linux before anything is said about it.
 
 ## 5. Accepting a result
 
