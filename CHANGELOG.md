@@ -4,7 +4,23 @@ All notable changes to Fogu. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); before 1.0 there may
 be incompatible changes (spec §75).
 
-## [0.8.10] - unreleased
+## [0.8.11] - unreleased
+
+A cycle with three lines, each with its own milestones, acceptance tests and maturity criteria. A design
+note comes before any architectural change; nothing below is a capability until it is recorded as one in
+`docs/analysis.md`.
+
+### Added
+
+- Design notes (no runtime change): `docs/architecture/fde.md` (Fogu Distributed Execution: the model, and
+  the first distance — several cores on one machine — in four milestones), `docs/architecture/fni.md` §7
+  (completing FNI from the ABI and memory rules: unions, bit-fields, aggregates by value, variadic functions,
+  32-bit targets) and `docs/architecture/performance-0.8.11.md` (the baseline and what is tried).
+- `bench/profile.py`: the profile of one binary — wall time, CPU time and peak memory of every program of
+  `bench/` on the JIT, the interpreter and the VM, next to Go — and `bench/baselines/`, where a cycle's
+  starting point is kept.
+
+## [0.8.10] - 2026-12-08
 
 A consolidation release: the capabilities of 0.8.9 with clearer contracts, tested under failures, and a
 record of what each one has proven (`docs/analysis.md`, "Maturity"). No new language feature beyond what

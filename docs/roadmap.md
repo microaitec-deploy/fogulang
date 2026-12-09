@@ -25,7 +25,21 @@ in `docs/analysis.md`.
 - Part of #23: the home page with the six domains, the execution model and how
   Fogu evolves; `/docs/about` and `/docs/principles`.
 
-## Next: 0.9.0
+## In progress: 0.8.11
+
+After 0.8.10 (consolidation), one cycle with three lines. Each has a design note, milestones, acceptance
+tests and maturity criteria of its own, and none is announced before it is measured:
+
+- **Performance** — `docs/architecture/performance-0.8.11.md`. Twice as fast is an experimental target per
+  program and per engine, never a promise for the whole; memory, latency percentiles, CPU, start-up and
+  behaviour under concurrency are measured with it. Includes the investigation of the FIR verification
+  failure (`docs/architecture/fir-verify-effects.md`), which comes before any extension of the JIT.
+- **FNI** — `docs/architecture/fni.md` §7: unions, bit-fields, aggregates by value, variadic C functions,
+  32-bit targets, starting from the ABI and memory rules.
+- **FDE** — `docs/architecture/fde.md`: several cores on one machine first (#12e, #12f, #12g below, then a
+  pool); processes and machines later. Several cores working is a step of FDE, not FDE.
+
+## Later: 0.9.0
 
 The stages are in order; inside a stage the issues are independent.
 

@@ -1,0 +1,112 @@
+# Performance in 0.8.11: the starting point and what is tried
+
+| | |
+| --- | --- |
+| **Purpose** | Say where 0.8.10 stands, per program and per engine, and which improvements are worth trying |
+| **Kind of change** | Each candidate below that touches an engine is an architectural change of its own, with its own design, measurements and suite (`engineering-principles.md`). This note changes nothing |
+| **Status** | Baseline measured on one machine (macOS x86-64). Candidates are hypotheses: none is profiled, designed or started |
+
+## 1. The target, and what it is not
+
+**Twice as fast is an experimental target per program and per engine.** It is tried where the baseline says
+there is room, reported per case with its conditions, and never summed into "Fogu is 2× faster". A case that
+reaches 1.3× is reported as 1.3×. A case that cannot move is reported as such.
+
+Measured with every candidate, not after it: peak memory, CPU time, start-up, and — for anything that can
+touch servers or tasks — throughput and p50 / p95 / p99 under concurrency (`bench/run_net.fg`, `bench/h2`,
+`bench/p1`). A gain in time that costs memory or tail latency is stated as a trade, and the fundamental rule
+decides (no regression without a justification that is written down).
+
+## 2. Baseline: Fogu 0.8.10 (macOS x86-64)
+
+`python3 bench/profile.py --runs 9` → `bench/baselines/0.8.10-macos-x64.json`. Binary: the local release
+build of the tagged source, SHA-256 `77be1bc63144179b06848c37c840085e2b147d37e16245fe38df47e0e64682bd`. Machine: Intel Core i7-1068NG7, 8 logical
+CPUs, macOS-26.7.3-x86_64-i386-64bit-Mach-O, 2026-12-08 23:50. Nine rounds, every program on every engine once per round, order reversed
+every other round; one warm-up; **0 runs rejected** (every engine printed the same as the first).
+1-minute load before each round: 3.0, 2.8, 2.4, 2.5, 2.6, 2.8, 3.2, 3.8, 4.2. The start threshold (1- and 5-minute load under 3) was met; **the
+load rose above 3 during rounds 7–9** on a machine in interactive use. The spread within each case stayed
+small (the JSON has every run), and the conclusions drawn below are about factors of 2 to 160, not about
+percentages; a comparison at the level of a few percent must not use this file.
+
+Median wall time in ms (and the ratio to the Go program); peak memory in MB as JIT / interpreter / VM / Go:
+
+| program | Go | JIT (default) | interpreter (`--no-jit`) | VM (`--engine=vm`) | peak MB |
+|---|---:|---:|---:|---:|---|
+| `startup` | 7.8 | 22.5 (2.87×) | 20.7 (2.6×) | 22.4 (2.86×) | 6.8 / 6.8 / 6.8 / 2.3 |
+| `fib` | 19.9 | 35.1 (1.76×) | 1761.3 (88.6×) | 35.9 (1.80×) | 9.4 / 7.0 / 9.5 / 2.3 |
+| `loop` | 34.1 | 56.2 (1.65×) | 2412.9 (70.9×) | 55.0 (1.62×) | 9.1 / 6.9 / 9.1 / 2.3 |
+| `mandel` | 13.5 | 31.3 (2.33×) | 940.1 (69.7×) | 29.4 (2.18×) | 9.4 / 7.0 / 9.4 / 2.3 |
+| `strings` | 46.2 | 65.1 (1.41×) | 119.9 (2.6×) | 64.2 (1.39×) | 35.8 / 32.4 / 35.8 / 19.0 |
+| `maps` | 168.7 | 140.2 (0.83×) | 253.9 (1.5×) | 144.2 (0.85×) | 52.3 / 47.4 / 52.3 / 29.0 |
+| `records` | 164.6 | 130.4 (0.79×) | 148.2 (0.9×) | 130.0 (0.79×) | 78.6 / 76.3 / 78.5 / 36.2 |
+| `sort` | 56.1 | 52.4 (0.93×) | 112.3 (2.0×) | 52.2 (0.93×) | 38.8 / 31.0 / 38.7 / 4.8 |
+| `parser` | 118.2 | 4707.0 (39.82×) | 4692.6 (39.7×) | 2300.4 (19.46×) | 8.2 / 7.6 / 8.2 / 9.2 |
+| `orders` | 32.0 | 5143.0 (160.55×) | 5074.8 (158.4×) | 1610.6 (50.28×) | 15.2 / 15.6 / 16.3 / 6.7 |
+| `wordfreq` | 153.1 | 1671.4 (10.92×) | 1618.6 (10.6×) | 928.9 (6.07×) | 38.5 / 36.2 / 38.4 / 40.6 |
+
+`--engine=vm` still hands hot numeric loops to the JIT, which is why the kernels are the same in both columns.
+
+Not in this baseline, and needed before the matching candidate starts: Linux x86-64 on real hardware (the
+project's rule of 1.5× of Go is defined on the reference machine, not here), ARM64 Linux, the network
+programs, and anything about concurrency.
+
+## 3. What the baseline says
+
+1. **Kernels on the JIT are near Go already** (0.79× to 2.33×). `maps`, `records` and `sort` are faster than
+   the Go programs here; `mandel` (2.3×), `fib` (1.8×) and `loop` (1.7×) are above the 1.5× rule *on this
+   machine* — to be checked on the reference machine before it is called a finding. There is no 2× to look
+   for in this column, and it is not a target.
+2. **The whole programs are where the time is.** `parser`, `orders` and `wordfreq` run at 40×, 160× and 11× of
+   Go by default, and **the JIT changes nothing for them** (default = interpreter within the spread): what
+   they are made of — structs and methods, field access, calls with values that are not numbers, `for` over a
+   list or a map, text — is outside what the JIT compiles. From `--jit-debug` / `FOGU_FIR_DEBUG=1` on these
+   three programs:
+
+   | reason given | where |
+   |---|---|
+   | `unsupported: struct` | parser (the main loop) |
+   | `unsupported: field access` | orders (`submit`) |
+   | `a call of a function compiled code cannot call with these arguments` | orders, wordfreq (loops) |
+   | `a result whose type is not known` | `rnd`, `gen` in all three |
+   | `a variable whose type is not known where paths meet` | parser |
+   | `'for' over anything but a range` | wordfreq |
+   | `a read of something that is not a list slot with a known element type` | wordfreq |
+
+3. **The VM already gives 2× to 3× on exactly those programs** (parser 2.0×, orders 3.2×, wordfreq 1.7× over
+   the default) with the same memory, and it is opt-in. It compiles every function of `parser` and `orders`;
+   in `wordfreq` one function is refused (`closure`).
+4. **The interpreter alone is 70× to 90× of Go on the numeric kernels.** That is the cost of everything the JIT
+   refuses, and the cost of a platform without a JIT backend (32-bit ARM, WebAssembly).
+5. **Start-up is 2.6× to 2.9× of Go** (about 21 ms against 8 ms here; this build links OpenSSL dynamically,
+   which `CLAUDE.md` says adds about 0.5 ms — the release binary must be measured, not this one).
+6. **Memory**: 7–9 MB for a small program against Go's 2.3 MB; `sort` 39 MB against 4.8 MB, `records` 79 MB
+   against 36 MB, `maps` 52 MB against 29 MB. The JIT adds about 2.4 MB to a numeric kernel.
+
+## 4. Candidates
+
+Each is a hypothesis. Before any code: a profile that shows where the time goes (`--profile profiling`,
+`FOGU_PPROF`), a design note if a fundamental is touched, and the acceptance criteria below.
+
+| | Candidate | Programs it could move | First step | Main risk |
+|---|---|---|---|---|
+| P1 | **The VM as the default engine for what the JIT does not take** | parser, orders, wordfreq (measured: 1.7–3.2× today, opt-in) | list what stops it being the default: `docs/bytecode.md` "Implementation status", the spec suite on `--engine=vm` (it passes today), start-up cost of compiling to bytecode, memory, every `bench/` program and the network ones | a different engine by default is the largest behavioural surface there is; the interpreter stays the reference |
+| P2 | **The VM's own speed** on calls, field access, method dispatch | the same three | profile `orders` and `parser` under the VM | complexity in the run loop; inline caches already exist (`struct-layouts.md`) |
+| P3 | **FIR / JIT coverage**: struct fields, methods, non-numeric calls, `for` over lists | the same three, and real programs | count, over `bench/`, `examples/` and `../libs`, how many units each "unsupported" reason refuses; the verifier must be trustworthy first (`fir-verify-effects.md`) | the JIT's rule is "when in doubt, bail"; every extension is a new place to disagree with the interpreter |
+| P4 | **The tree-walking interpreter** on numeric code | fib, loop, mandel without the JIT; 32-bit ARM, wasm | profile `loop --no-jit`; compare with the VM without the JIT handing loops over | it is the semantic reference: changes there are the most expensive to get wrong |
+| P5 | **Start-up** | every short script, `fogu test`, CLI tools | `--features startup-trace` on the release binary, on Linux | little to gain in absolute terms (about 13 ms here) |
+| P6 | **Memory of containers** (`sort`, `records`, `maps`) | memory, not time | what the 39 MB of `sort` are made of | `Value` is 24 bytes by design; sized lists exist for this |
+| P7 | memory-scopes phases 3–4 (`memory-scopes.md`) | allocation-heavy code | **conditional**: only with the safety proofs that note asks for and measurements that justify it | a wrong "local" is silent data loss |
+
+Order proposed: P1's inventory first (it is the only candidate whose gain is already measured), then the
+profiles of P2 and P4, then a decision. P3 waits for the verifier. P7 stays conditional.
+
+## 5. Accepting a result
+
+- Compared with the 0.8.10 binary by `bench/compare.fg` and `bench/compare_stats.py` (interleaved, bootstrap
+  over rounds), on a quiet machine, on Linux x86-64 as well as here; ARM64 before it is called general.
+- **Every** program of `bench/` on the three engines, and the network benchmarks, not only the one targeted:
+  no case slower beyond what the method can detect, or the regression is named and decided.
+- Peak memory, CPU time and start-up reported next to the time, for the same runs.
+- The spec suite on the three engines, `tests/stress`, `tests/stress/scopes_diff.py`.
+- Recorded in `docs/analysis.md` as implemented / tested / measured / validated, with the machine, the load
+  and the number of runs; "validated" needs a real program (the site of `../server`, a library of `../libs`).

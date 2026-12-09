@@ -1,7 +1,8 @@
 # FIR verification failure on a loop with a constant-true `if` (open)
 
-Status: **known gap, cause not determined**. Recorded in 0.8.10, to be investigated in 0.8.11. Nothing
-in the JIT or in the verifier was changed for it.
+Status: **cause identified by reading the code and confirmed by five predictions (0.8.11, 2026-12-08); not
+yet demonstrated on the verifier's own data and not fixed.** See "Findings" at the end. Recorded in 0.8.10;
+nothing in the JIT or in the verifier has been changed for it.
 
 | | |
 |---|---|
@@ -120,3 +121,78 @@ move would look swapped. This was not demonstrated.
    the JIT.
 
 Not to do: turn the verifier off to get around it, or reorder operations only to satisfy the check.
+
+## Findings (0.8.11, 2026-12-08)
+
+Method: reading `passes.rs` (`cleanup`, `check_step`) and `lower.rs` (`for_values`, `Stmt::If`), then five
+programs written to test what the reading predicts, on the released 0.8.10 binary (macOS x86-64,
+`FOGU_FIR_CHECK=1 FOGU_FIR_DEBUG=1 FOGU_JIT_CALLS=1 FOGU_JIT_LOOPS=2`). No code was changed.
+
+### 1. The transformation keeps the order
+
+`cleanup` merges a block `B` into `P` only when `P` ends with `br B` and `P` is `B`'s single predecessor, and
+it does so by **appending** `B`'s ops to `P`'s. A block's ops stay together and in their order, and they come
+after everything that ran before the branch. No step moves an op. By construction, the merged block runs the
+ops in the order control flow ran them. (This is an argument from the code, not a mechanical proof.)
+
+### 2. The verifier's key is not the order of the merged block
+
+The check orders the ops of a block of the result by `(hops, op id)`, where `hops` is the number of merge
+records followed from the op's original block to the block it ended in. Two facts break it:
+
+- When `P` absorbs `T`, then (now ending with `T`'s branch) absorbs `M`, then `L`, every merge is recorded as
+  "into `P`": `T`, `M` and `L` all have **one** hop. The order in which they were appended is not in the key.
+- Between blocks with the same hops the key falls back to the op id, which follows the order in which the
+  lowering **created** the blocks — not the order control flow visits them.
+
+`for_values` creates the loop's `body`, `exit` and `latch` blocks before it lowers the body. An `if` inside
+the body creates its blocks later, so their ops have higher ids than the latch's. With a non-constant
+condition the join block has two predecessors and nothing merges into the body; the latch merges into the
+join (one hop against zero: the key is right). With a constant condition, fold turns the `cond_br` into a
+`br`, and the body absorbs the taken branch, the join and the latch — all at one hop. The latch's ops (lower
+ids) now sit after the branch's ops (higher ids), in the right order, and the key says they are swapped.
+
+Predictions, all made before running:
+
+| Program | Predicted | Observed |
+|---|---|---|
+| `for` + `if true { out += round * 2 }` (no declaration in the block) | fails | fails (op 11, line 5) |
+| `for` + `if true { … }` with nothing before the `if` | fails | fails (op 10, line 4) |
+| `for` + `if false { … } else { let …; … }` | fails | fails (op 14, line 7) |
+| a function with two nested `if true` blocks, no loop inside | verifies (blocks are created in control-flow order) | verifies |
+| `while` with the same body and a manual increment (no latch block) | verifies | verifies |
+
+So the earlier description ("a statement with an effect, then a constant-true `if` holding a declaration")
+was narrower than the cause: it is any constant-condition `if` directly in the body of a `for` over a range.
+Every observed failure is a **false positive**: the ops did not move.
+
+Still missing for "demonstrated": the merge records and the keys printed for the minimal case, in a unit
+test of `crates/fogu-fir`.
+
+### 3. The same key can accept a real reordering
+
+Because blocks merged into the same root at the same number of hops are told apart only by op id, a step that
+emitted the latch's ops *before* the branch's ops in the merged block — a genuine swap of ops with conflicting
+effects — would have keys in ascending order and pass. No existing step does that (none moves an op), and
+`pass.placement` only checks the block, not the position. So: no miscompilation is known or suspected, but
+this rule of the verifier does not give the guarantee its name promises for merged blocks. This is the
+answer to question 3, and it is the part that matters.
+
+### Proposed correction (not applied)
+
+Derive the expected order from the merge records themselves. The records form a forest (each block merged
+into one parent; a parent's children in the order they were absorbed). The effective order of a root's
+content is the **pre-order** of its tree: the root, then each child in absorption order followed by that
+child's own subtree (a child that had absorbed others before it was absorbed carries them behind it). The key
+becomes `(pre-order rank of the op's original block, op id)`.
+
+Before it is accepted:
+
+1. a unit test that prints the records and both keys for the minimal case (demonstrating §2);
+2. a negative test: a deliberately wrong step that swaps two conflicting ops of different merged blocks must
+   be **rejected** by the new key — and is shown to be accepted by the old one (demonstrating §3);
+3. chains in both shapes (`P` absorbs `B`, then `C`; `B` absorbs `C`, then `P` absorbs `B`) and mixed;
+4. the spec suite with the check on, and `tests/spec/closures_big_scope.fg` given back its original
+   `if true` form as a regression test of the verifier;
+5. no change to what the JIT emits: the correction is in the check only (the compiled code of the
+   benchmarks compared before and after, `FOGU_JIT_DEBUG=3`).
