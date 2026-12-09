@@ -132,6 +132,57 @@ the inventory: start-up and memory with the VM on for every program; the network
 Order proposed: P1's inventory first (it is the only candidate whose gain is already measured), then the
 profiles of P2 and P4, then a decision. P3 waits for the verifier. P7 stays conditional.
 
+### P1, where the VM stands against the default engine (2026-12-09, macOS x86-64)
+
+After the loop bridge, closures and `match`, the VM refuses 16 of 3 252 functions. The profile of the build of
+commit `dc92f9c` (`bench/profile.py`, 9 rounds, 0 runs rejected, load 1.8 to 2.4 at the start of the rounds;
+`bench/baselines/0.8.11-dev-dc92f9c-macos-x64.json`), medians:
+
+| Program | default, ms | `--engine=vm`, ms | vm / default | default × Go | vm × Go | peak MB default | peak MB vm |
+|---|---|---|---|---|---|---|---|
+| `startup` | 20.7 | 21.8 | 1.05 | 2.61 | 2.75 | 6.9 | 6.9 |
+| `fib` | 33.1 | 35.1 | 1.06 | 1.71 | 1.81 | 9.5 | 9.6 |
+| `loop` | 55.5 | 54.6 | 0.98 | 1.67 | 1.64 | 9.2 | 9.2 |
+| `mandel` | 30.2 | 28.9 | 0.96 | 2.29 | 2.19 | 9.4 | 9.5 |
+| `strings` | 61.8 | 62.3 | 1.01 | 1.48 | 1.49 | 35.9 | 35.9 |
+| `maps` | 134.1 | 135.6 | 1.01 | 0.88 | 0.89 | 52.4 | 52.4 |
+| `records` | 122.7 | 122.7 | 1.00 | 0.77 | 0.77 | 78.6 | 78.6 |
+| `sort` | 49.6 | 48.7 | 0.98 | 0.94 | 0.92 | 38.8 | 38.8 |
+| `parser` | 4 814.0 | 2 270.7 | **0.47** | 43.9 | 20.7 | 8.3 | 8.4 |
+| `orders` | 5 185.9 | 1 592.7 | **0.31** | 172.7 | 53.1 | 15.3 | 16.4 |
+| `wordfreq` | 1 675.3 | 929.1 | **0.55** | 11.5 | 6.4 | 38.6 | 38.6 |
+| `vm_hot` | 173.3 | 173.7 | 1.00 | | | 9.4 | 9.5 |
+| `vm_short` | 406.3 | 183.3 | **0.45** | | | 9.5 | 9.6 |
+| `callbacks` | 566.1 | 343.1 | **0.61** | | | 9.9 | 9.9 |
+| `dispatch` | 1 130.3 | 493.8 | **0.44** | | | 7.9 | 8.0 |
+
+Reading:
+
+- **The 2× target is met by the VM on the programs it was set for** — `parser`, `orders`, `vm_short`,
+  `dispatch` take less than half the time of the default engine, `wordfreq` and `callbacks` 0.55 and 0.61 —
+  on this machine, opt-in. It is the first candidate with such a result; nothing else in §4 has been measured
+  to give one.
+- **The kernels do not change** (0.96 to 1.06): their time is native code and start-up on both engines.
+  `startup` and `fib` read 5 and 6% slower here; the minima of `startup` are equal (19.4 and 19.5 ms), and
+  `fib` timed again apart, alternating the engines, gave 32.0 against 31.9 ms and, with `fib(38)`, 225.3
+  against 225.3. Not a difference these runs can show — and the profile is not an A B B A comparison.
+- **One cost found: memory on `orders`,** 14.6 MB on the default engine against 15.6 MB on the VM, the same
+  in every run (15.3 and 16.4 inside the profile's harness): 1 MB, 7%. The other programs differ by 0.1 MB or
+  nothing. The cause is not known yet.
+- Against Go the three programs stay far (6 to 53 times on the VM): what the VM halves is the distance, and
+  the rest is P2 and P4.
+
+**What making the VM the default still needs** (it changes which engine every program runs on: a decision of
+its own, not taken here):
+
+1. the 1 MB of `orders` explained, and removed or accepted;
+2. the same profile on Linux x86-64, and the network benchmarks (`bench/run_net.fg`, Linux only) on both engines;
+3. the site's server under load on both engines (throughput, p50 / p95 / p99, memory);
+4. the stress suite, `scopes_diff.py` and the PostgreSQL long run with the VM as the engine — the first two
+   pass today with `--engine=vm`;
+5. the 16 functions still refused keep running on the tree-walker: nothing to do, but `fg` with a literal and
+   `?.` are the next two if coverage is wanted complete.
+
 ## 5. Accepting a result
 
 - Compared with the 0.8.10 binary by `bench/compare.fg` and `bench/compare_stats.py` (interleaved, bootstrap
