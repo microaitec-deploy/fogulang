@@ -19,7 +19,7 @@ note comes before any architectural change; nothing below is a capability until 
 - The VM against the default engine after the three pieces below (macOS x86-64, `docs/architecture/performance-0.8.11.md`):
   `parser` 0.47, `orders` 0.31, `wordfreq` 0.55 of the default engine's time; the kernels unchanged; peak memory the
   same (1 MB more on `orders` at one size only, already there in 0.8.10 and not a cost per order or call). The site's server
-  gains nothing from the VM (its time is in native code) and holds 1 to 2 MB more. The VM stays opt-in: Linux
+  gains nothing from the VM (its time is in native code); no memory cost was shown. The VM stays opt-in: Linux
   and the network benchmarks are not measured.
 - `bench/profile.py`: the profile of one binary — wall time, CPU time and peak memory of every program of
   `bench/` on the JIT, the interpreter and the VM, next to Go — and `bench/baselines/`, where a cycle's

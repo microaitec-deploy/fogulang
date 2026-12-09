@@ -181,7 +181,7 @@ its own, not taken here):
 
 1. ~~the 1 MB of `orders` explained~~ — done above: not a cost of the VM;
 2. the same profile on Linux x86-64, and the network benchmarks (`bench/run_net.fg`, Linux only) on both engines;
-3. the site's server under load on both engines — measured on macOS below (no gain, 1 to 2 MB more); Linux,
+3. the site's server under load on both engines — measured on macOS below (no gain, no cost shown); Linux,
    where the production path runs, is still to do;
 4. the stress suite, `scopes_diff.py` and the PostgreSQL long run with the VM as the engine — the first two
    pass today with `--engine=vm`;
@@ -216,12 +216,18 @@ Reading:
   code, and the build is the same 0.63 s on both engines. Throughput on the VM is between 1% above and 6%
   below the default engine's, the ranges overlapping on every URL; with five and six starts and the client on
   the same cores, this cannot show a difference of that size either way.
-- **A cost: 1.1 MB more after the build, 1.4 to 2 MB more after the loads** (4 to 6%), on every start. Unlike
-  the megabyte of `orders`, this one is there each time. Its cause is not established; the bytecode of the
-  functions the site runs, with one inline-cache cell per instruction, is the first thing to measure.
-- **The validation case does not argue for the VM as the default**, and argues a little against: programs
-  whose time is in Fogu code gain two to three times, a server whose time is in native code gains nothing and
-  pays the megabyte.
+- **Memory: 1.1 MB more after the build and 1.4 to 2 MB more after the loads in these runs — not established
+  as a cost of the VM.** Examined afterwards: (a) everything the VM adds for the site's own code is small — 4 186
+  instructions over `../server/src`, 8 bytes each and one 40-byte cache cell each, about 0.2 MB; (b) a build
+  that frees register vectors grown past 256 registers instead of pooling them changed nothing (25.2 and 26.6
+  MB, as before) and was discarded; (c) the same binary on the *same* engine reads 25.2 MB after the build when
+  started through `env` and 26.8 MB when started directly from the shell, four times each — and started
+  directly, the default engine and the VM both read 26.8. A step of 1.4 to 1.6 MB that appears and disappears
+  with the way the process is started is not a property of the engine; as with `orders`, where the allocator's
+  regions fall is the likely reason, and that is not verified. What can be said: no memory cost of the VM
+  larger than these steps was seen on the site.
+- **The validation case does not argue for the VM as the default, nor against it:** programs whose time is in
+  Fogu code gain two to three times; a server whose time is in native code gains nothing.
 - **Found, on both engines and in 0.8.10 as released:** on `/new`, the largest page, the 99th percentile was 2
   to 5 seconds with 16 connections (23 to 28 ms with 4, under 2 ms with 1; `/guide` with 16: 19 to 29 ms). Not
   caused by this cycle; seen only on macOS so far, where it is the hyper path — the one production uses with
