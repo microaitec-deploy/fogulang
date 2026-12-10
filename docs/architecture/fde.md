@@ -4,7 +4,7 @@
 | --- | --- |
 | **Purpose** | One model for running a Fogu program on more than one thread of control: several cores, then several processes, then several machines |
 | **Kind of change** | Architectural: it touches the scheduler's wake-up, the worker thread's loop and what crosses threads (`engineering-principles.md`: a design note, measurements before and after, the full suite) |
-| **Status** | **Design. Nothing in this note is implemented.** What exists today is listed in §2 and is not FDE |
+| **Status** | **Design. Nothing in this note is implemented.** What exists today is listed in §2 and is not FDE. The decisions of §9 were taken on 2026-12-10 |
 | **Cycle** | 0.8.11 takes the first distance only (§4). The other two are named so that the first does not close them (§8) |
 
 ## 1. The model
@@ -86,15 +86,17 @@ that tests rarely catch. This milestone therefore carries a stress test before a
 
 A channel that two threads can hold, carrying copies.
 
-- **One channel type for the program.** `chan(n)` keeps its meaning and its cost on one thread. A channel
-  becomes shared when it is given to a worker (an argument of `sync.Worker` or of `w.call`); what the program
-  sees — send, receive, `close`, `for v in ch`, `select`, the buffer size — is the same. Whether this is one
-  type with two representations or a visible second constructor is decision D2 (§9).
+- **A shared channel is visible where it is made** (decision D2, §9). `chan(n)` keeps its meaning and its
+  cost on one thread, and giving one to a worker stays an error. `sync.Channel(n)` makes a channel that can be
+  given to a worker (an argument of `sync.Worker` or of `w.call`); what the program does with it — send,
+  receive, `close`, `for v in ch`, `select`, the buffer size — is what it does with `chan(n)`. Merging the two
+  later stays possible; splitting one type later would not be.
 - **What crosses** is what crosses today, defined once (`portable`): nil, bool, int, float, text, buffer,
   list, map, tuple, error. A function, a native object, a pointer of `fogu:ffi` do not: sending one is a
   programming error that names the type and stops the program, exactly as `w.call` does today (verified on
   0.8.10: `a value of type 'struct' cannot cross to another thread`) — never a printed form, never a silent
-  nil. Struct instances: decision D3.
+  nil. Struct instances do not cross in M2 (decision D3): the program converts one to a map explicitly; this
+  is revisited with the process distance.
 - **How it crosses**: not JSON text. A tree of owned, thread-safe nodes built by the sender and turned into
   values by the receiver (no formatting of numbers, no parsing, no base64 for buffers). JSON stays the
   reference the new encoding is measured against, and `w.call` moves to the same encoding only if the
@@ -121,7 +123,9 @@ A channel that two threads can hold, carrying copies.
   call it was running and the pool goes on with the others.
 - Overlapping calls on one worker (`{ concurrent: n }`), for workers that mostly wait.
 - Servers on every core without writing the workers (`{ workers }` on `net.tcpListen`, `http.serve`,
-  `app.listen`, `websocket.listen`; roadmap #12b) is built **on** M1–M3 and may fall outside 0.8.11: decision D4.
+  `app.listen`, `websocket.listen`; roadmap #12b) is built **on** M1–M3 and is not in 0.8.11 (decision D1).
+- A call to one worker still waits for the previous one by default (decision D4); overlapping is only the
+  `{ concurrent: n }` option above.
 
 ### Tasks that compute
 
@@ -137,7 +141,7 @@ milestone here and is not promised by this cycle.
 | a worker's tasks run between calls (M1) | a program that relied on them *not* running; none known, and `docs/concurrency.md` describes the pause as a limit to be removed |
 | a wake-up per thread (M1) | nobody, if correct |
 | `w.call` encoding (M2, only if measured faster) | a program that relied on JSON's losses (a NaN, an integer key): the rich marks of `sync.rs` exist to avoid exactly these, and `tests/spec` covers them |
-| channels accepted by workers (M2) | an error becomes a working program |
+| `sync.Channel(n)` accepted by workers (M2; `chan(n)` still refused) | nobody: a new constructor |
 
 ## 6. Acceptance tests
 
@@ -189,9 +193,11 @@ Named only to keep the first distance from closing them:
 - For both: code crosses as source today (`sync.Worker(fn)`); a remote peer of another version of Fogu, or of
   another architecture, makes "the same program" a question of its own.
 
-## 9. Decisions needed before code
+## 9. Decisions
 
-| | Question | Recommendation |
+Taken on 2026-12-10, as recommended when this note was written. Changing one is a change to this note first.
+
+| | Question | Decision |
 | --- | --- | --- |
 | D1 | Scope of 0.8.11 for FDE | M1, M2, M3 complete (implemented, tested, measured); M4's pool if they are; servers `{ workers }` in the following version |
 | D2 | Shared channel: `chan(n)` that becomes shared when given to a worker, or a visible `sync.Channel(n)`? | A visible constructor first: the cost is where the program can see it, and the local `chan` cannot regress. Merging later is compatible; splitting later is not |
