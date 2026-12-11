@@ -1039,6 +1039,24 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   30 s, 4.5 GB in 300 s). Freeing them means unwinding suspended coroutines; it is a change to the scheduler, to
   be designed with the end of a worker (FDE M3). Until then, a program that creates and ends workers continuously
   grows; a pool of long-lived workers does not.
+- **Found in 0.8.11, not fixed: the fix above does not free a worker whose functions the JIT compiled.** Found by
+  running the programs of `bench/`, `examples/` and `tests/stress/` on the interpreter, the JIT, the VM and the VM
+  without the JIT: `tests/stress/worker_ends.fg` prints "flat false" when the JIT's thresholds are lowered
+  (`FOGU_JIT_CALLS=1`). Measured on macOS, 1 000 workers created, called and closed one after another, the
+  current binary: with the default thresholds, a worker that calls a function once leaves nothing (0.4 MB in all),
+  one that calls it twice — compiled — about 92 KB, with the JIT and with the VM (92 MB in all); the interpreter
+  alone, 0.4 MB. Workers never called leave nothing. What is left grows with the size of the worker's program —
+  about 37 KB, plus about 1.07 KB per top-level function (0, 50 and 200 functions: 38, 92 and 252 MB) — the
+  pattern of the globals the fix above frees: the globals are not freed. `Environment::release_context` breaks
+  the cycle only when every reference to the scope comes from inside it (`count != holders + inside` in
+  `crates/fogu-core/src/runtime/environment.rs`), so a reference held on the JIT's side is enough to keep the
+  whole program; which one is not identified (FIR's per-thread session keeps each compiled function,
+  `Session::keep` in `crates/fogu-fir/src/runtime.rs`, but that alone does not add a reference to the scope).
+  Separately, Cranelift never frees the memory of a module that is dropped without `free_memory`
+  (`cranelift-jit` 0.136.2, `memory/system.rs`): the machine code of each ended worker stays mapped too; how much
+  of the 92 KB it is was not measured. `worker_ends.fg` does not see any of this: it calls each worker's function
+  once, below the default threshold. Until fixed, a program that creates and ends workers that run hot code
+  grows by the size of their program each time.
 - **Found in 0.8.11, present in 0.8.10, fixed in 0.8.11: `cron.every` measured its intervals on the wall clock.**
   `fogu:cron` reads one clock for everything, `SystemTime` (`now_ms` in `crates/fogu-std/src/native/base/cron.rs`):
   when a job is made or restarted and at each tick. A cron expression (`cron.schedule`) needs the calendar, but
@@ -1129,4 +1147,4 @@ Open before M1 is closed:
 - The measurements of §7 on Linux hardware, x86-64 and ARM64, including servers on pinned cores.
 - Memory: a worker that ends leaves its suspended tasks behind, and with them its globals (a known gap of
   0.8.10, above). It predates M1, and M1 makes it common. The globals of a worker without tasks are freed since
-  the fix above (after M1, in its own commit).
+  the fix above (after M1, in its own commit), unless the JIT compiled one of its functions (above).
