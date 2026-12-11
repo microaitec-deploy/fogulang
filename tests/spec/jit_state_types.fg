@@ -1,0 +1,31 @@
+// A variable a compiled loop carries as a float holds an int for a moment
+// (`b = x1`), and a call that may stop comes before it is a float again: the
+// frame state of that call cannot hand `b` back with the loop's type, so the
+// loop is not compiled (it ran compiled with the wrong type and the process
+// died in Cranelift; found by tests/stress/engines_diff.py, docs/analysis.md).
+// In a function and at the top level, with the JIT's thresholds or a long loop.
+
+fn nz(x) { return x == 0 ? 1 : x }
+
+fn grow(a, b) {
+    let x1 = b
+    let k = 0
+    while k < 1000 {
+        k += 1
+        if float(x1) > (a - b) / nz(a) { continue }
+        b = x1
+        b = float(b) + nz(x1)
+    }
+    return b
+}
+const g = grow(-5, 1)
+print(g, typeof(g))
+
+let b = 3
+let n = 0
+while n < 500 {
+    n += 1
+    b = n
+    b = float(b) / nz(2)
+}
+print(b, typeof(b))

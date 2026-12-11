@@ -1136,6 +1136,20 @@ fn convert_in<'r>(g: &Group, idx: usize, facts: &Facts, callee: &std::cell::RefC
             }
         }
     }
+    // a frame state hands each variable the loop carries back to the interpreter
+    // with the type the loop compiled it for (§16.5). A variable that holds
+    // another type where an op may stop (`b = x1` before a call, `b` a float
+    // around the loop) cannot be handed back so: converting it would change
+    // the program (an int would come back a float), so the loop is not taken
+    for b in &d.blocks {
+        for o in b.ops.iter().filter(|o| o.stops) {
+            for (i, v) in o.state.iter().enumerate() {
+                if d.results.get(i).is_some_and(|t| *t != d.values[*v as usize].ty) {
+                    return Err(no("a variable the loop carries holds another type where the loop may stop", o.line));
+                }
+            }
+        }
+    }
     let unit = d.finish().0;
     linear(&unit).map_err(|e| no(&e, 0))?;
     Ok(unit)

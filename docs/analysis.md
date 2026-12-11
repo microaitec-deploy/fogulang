@@ -1057,8 +1057,8 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   of the 92 KB it is was not measured. `worker_ends.fg` does not see any of this: it calls each worker's function
   once, below the default threshold. Until fixed, a program that creates and ends workers that run hot code
   grows by the size of their program each time.
-- **Found in 0.8.11, present in 0.8.10, not fixed: the JIT compiles a loop whose frame state gives a variable the
-  wrong type, and the process dies in Cranelift.** Found by `tests/stress/engines_diff.py` (one program in 2 000, seed
+- **Found in 0.8.11, present in 0.8.10, fixed in 0.8.11: the JIT compiled a loop whose frame state gives a variable
+  the wrong type, and the process died in Cranelift.** Found by `tests/stress/engines_diff.py` (one program in 2 000, seed
   125, with the JIT and with the VM, which uses it; the interpreter and the VM without the JIT run it). Reduced:
 
   ```fogu
@@ -1083,10 +1083,22 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   compiled for `b` a float, and at the call `nz(x1)`, after `b = x1`, `b` holds an int that the frame state
   records as a float. A release build does not run that verifier (`checks` in `crates/fogu-fir/src/runtime.rs`:
   only with `FOGU_FIR_CHECK`), and `tests/spec.rs` runs the JIT with it on, so there the unit is refused instead
-  of compiled: the suite cannot see this kind of defect. `engines_diff.py` now runs the JIT as a release build
-  does, and runs it a second time with the verifier to report every unit it refuses. Not measured: ARM64 (where
-  the register move may not fail, and the value would be read with the wrong type). To be fixed in FIR: the frame
-  state of a call must record the type the variable has there, or the loop must not be taken.
+  of compiled; its VM run has the verifier off and would have crashed, but no spec program had this pattern.
+  `engines_diff.py` now runs the JIT as a release build does, and runs it a second time with the verifier to report
+  every unit it refuses. Fixed in `crates/fogu-fir/src/num.rs` (`convert_in`): before a loop unit is finished, a
+  frame state that holds a variable with another type than the loop's makes the loop not taken ("a variable the
+  loop carries holds another type where the loop may stop"), the verifier's own rule applied always. Converting
+  the value instead would change the program: if the op stopped, the interpreter would get `1.0` where it has `1`.
+  Such a loop runs on the interpreter. `tests/spec/jit_state_types.fg` (in a function and at the top level): before
+  the fix it crashes with the JIT as a release build runs it and in the suite's VM run. Measured: the reduced
+  program, a variant with the default thresholds and the program of seed 125 run as on the interpreter (macOS;
+  the reduced program also on Linux in the Lima VM, where it crashed the same way before the fix); the full suite
+  as before (only `sync_worker.fg`, which pins a CPU, fails on macOS); `engines_diff.py`, 2 000 programs, none
+  differs; no loop or function of `bench/` is refused by the new rule (the same units compile), and
+  their times stay within the noise of two copies of one binary (2–3% on macOS); start-up, measured in the Linux
+  VM — macOS varied by up to 1 ms between two copies of the same binary —: 2.34 → 2.31 ms (`bench/startup.fg`,
+  minimum of 300 runs) and 2.32 → 2.39 ms (an empty program), copies of one binary 0.1 ms apart. Not measured:
+  ARM64 (where the register move may not fail, and the value would have been read with the wrong type).
 - **Found in 0.8.11, present in 0.8.10, fixed in 0.8.11: `cron.every` measured its intervals on the wall clock.**
   `fogu:cron` reads one clock for everything, `SystemTime` (`now_ms` in `crates/fogu-std/src/native/base/cron.rs`):
   when a job is made or restarted and at each tick. A cron expression (`cron.schedule`) needs the calendar, but

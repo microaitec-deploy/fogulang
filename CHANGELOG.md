@@ -83,6 +83,12 @@ note comes before any architectural change; nothing below is a capability until 
   default thresholds. `--no-jit` gave the right result. The arms were joined over the variables each one ended
   with, the arm's own binding included; they are now joined over the variables that outlive the arm.
   `tests/spec/fir_match_bind.fg`.
+- **A crash of the JIT, present in 0.8.10 and before:** a loop that carries a variable of one type, which holds
+  another type for a moment before a call (`b = x1` then `b = float(b) + f(x1)`, `b` a float around the loop), was
+  compiled with a frame state that gave the variable the wrong type, and the process stopped with a panic in
+  Cranelift (`isa/x64/inst/mod.rs`) — with the default thresholds once the loop ran long enough, with the JIT and
+  with `--engine=vm`. `--no-jit` gave the right result. Such a loop now runs on the interpreter. Found by
+  `tests/stress/engines_diff.py`; `tests/spec/jit_state_types.fg`.
 - `tests/stress/run.fg` stopped at its first program since 0.8.10 (it changed a list held by a `const`).
 - The FIR step verifier (`pass.effects`, run with `FOGU_FIR_CHECK=1` and by the spec suite) ordered the ops of
   merged blocks by the number of merges and the op id, which is not the order they run in when a block absorbs
