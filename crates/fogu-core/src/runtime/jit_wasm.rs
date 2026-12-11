@@ -30,6 +30,9 @@ pub fn stats_requested() -> bool {
 
 pub fn configure(_cfg: JitConfig) {}
 
+/// A global scope is being released: nothing is compiled here, nothing is kept.
+pub fn forget_scope(_env: &Rc<RefCell<Environment>>) {}
+
 #[allow(dead_code)]
 pub enum LoopKind<'a> {
     While { cond: &'a Expr, body: &'a Stmt },

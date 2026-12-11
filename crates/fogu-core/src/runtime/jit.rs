@@ -1398,6 +1398,27 @@ pub fn set_alt_compiler(c: AltFnCompiler) {
     let _ = ALT.set(c);
 }
 
+/// What the alternative compiler is told when a global scope is released.
+pub type AltForget = fn(*const RefCell<Environment>);
+
+static ALT_FORGET: OnceLock<AltForget> = OnceLock::new();
+
+/// Installs what the alternative compiler does when a global scope is released
+/// (once, before any program runs).
+pub fn set_alt_forget(c: AltForget) {
+    let _ = ALT_FORGET.set(c);
+}
+
+/// The global scope of an ended `sync.Worker` or of a dropped `fogu:vm` context is
+/// being released (`Environment::release_context`): the alternative compiler lets go
+/// of the functions defined in it, which it keeps alive while it may call their code.
+/// Held there, they are not the scope's alone, and the scope's cycle is not broken.
+pub fn forget_scope(env: &Rc<RefCell<Environment>>) {
+    if let Some(f) = ALT_FORGET.get() {
+        f(Rc::as_ptr(env));
+    }
+}
+
 /// The helpers compiled code calls (lists, maps, texts, printing): the name it
 /// is linked by, its address, its parameters and what it returns. For a code
 /// generator outside this module, so that it calls the very same functions.
@@ -1910,11 +1931,14 @@ impl Jit {
     #[inline(never)]
     fn count_new(&mut self, f: &FnValue) -> &mut u32 {
         if self.counts.len() >= self.prune_at {
-            // bodies that no longer exist: their counts, and their failed specializations
+            // bodies that no longer exist: their counts and their specializations. A
+            // compiled one goes too: the alternative compiler keeps the bodies it compiled
+            // alive, except those of a released scope (`forget_scope`), and once the
+            // count's weak reference is gone the address may be another body's
             self.counts.retain(|_, (_, body)| body.strong_count() > 0);
             if let Some(inner) = self.inner.as_mut() {
                 let alive = &self.counts;
-                inner.alt.retain(|k, code| code.is_some() || alive.contains_key(&k.ptr));
+                inner.alt.retain(|k, _| alive.contains_key(&k.ptr));
             }
             self.prune_at = (self.counts.len() * 2).max(4096);
         }

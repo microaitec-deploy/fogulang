@@ -314,8 +314,12 @@ impl Environment {
     /// context that ended (P07): a function defined there holds the scope, the scope
     /// holds it, and every context leaked them. The same count decides — a function
     /// or a task that escaped the context keeps everything as it is.
+    /// The JIT keeps the functions it compiled alive: it is told first to let go of
+    /// those defined in this scope (`jit::forget_scope`), else they would not be the
+    /// scope's alone, and an ended worker or context whose code was compiled kept it all.
     #[inline(never)]
     pub fn release_context(env: &Rc<RefCell<Self>>, holders: usize) -> bool {
+        crate::runtime::jit::forget_scope(env);
         Self::break_cycles_of(env, holders, true)
     }
 

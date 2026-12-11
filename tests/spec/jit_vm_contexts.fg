@@ -1,0 +1,15 @@
+// Contexts of `fogu:vm` that end after the JIT compiled their function: the JIT lets
+// go of the function, and its body's address may then be another context's. More
+// contexts than the JIT's cache holds before it prunes (4 096 bodies): a compiled
+// entry left for an address another body now has would run the wrong function.
+import vm from "fogu:vm"
+
+let total = 0
+let wrong = 0
+for i in 0..4500 {
+    let ctx = vm.createContext()
+    const r = ctx.run("fn f(x) { return x * 3 + " + str(i) + " }\nf(1) + f(2) + f(3)")?
+    if r != 18 + 3 * i { wrong = wrong + 1 }
+    total = total + r
+}
+print(wrong, total)

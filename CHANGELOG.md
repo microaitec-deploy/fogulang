@@ -77,6 +77,12 @@ note comes before any architectural change; nothing below is a capability until 
   when it ends, as `fogu:vm` does for an ended context. 4 000 workers: 131 MB → 8 MB (macOS).
   `tests/stress/worker_ends.fg`. Not fixed yet: a worker that ends with tasks still running keeps them, and
   through them its globals (`docs/analysis.md`).
+- **A worker or a `fogu:vm` context whose function the JIT had compiled was not freed when it ended:** the
+  JIT kept the compiled function, and with it the whole program and its globals — about 92 KB per worker with
+  a program of 50 functions (37 KB plus about 1 KB per top-level function), about 27 KB per context. The JIT
+  now lets go of the functions of a scope that ends: 1 000 such workers, 92 MB → 4.9 MB (macOS). About 5 KB of
+  machine code per worker and 10 KB per context is still left (`docs/analysis.md`). `tests/stress/worker_ends.fg`,
+  `tests/spec/jit_vm_contexts.fg`.
 - **A crash of the default engine, present in 0.8.9 and 0.8.10:** a function with a `match` in which one arm
   binds a name and another does not (`n if n > 0 => …` followed by `_ => …`) stopped the program with a panic
   in `crates/fogu-fir` (`index out of bounds`, `lower.rs`) when the JIT compiled it — at its third call with the

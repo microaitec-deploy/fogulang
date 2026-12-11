@@ -17,7 +17,7 @@ bytecode VM):
 | `closures_local` | 200 000 calls of a handler with local helpers and closures kept in its scope, then 10 000 calls each with a local list and map of 250, 260, 300 and 1000 items next to a helper: memory stays flat (the big ones grew by hundreds of MB before 0.8.10) |
 | `worker_wakeups` | 8 workers whose own tasks finish off-thread work at random moments, called by 8 tasks for `FOGU_STRESS_SECONDS` (20 by default; minutes for an FDE acceptance run): a watchdog worker ends the process with `STALL` if the slowest task stops moving for 10 s (a lost wake-up) |
 | `worker_lifecycle` | rounds of a worker called by 4 tasks and closed or dropped at a random moment (during a call, with calls queued, with its own tasks waiting on timers), 4 rounds at a time for `FOGU_STRESS_SECONDS`: every call must end exactly once, with its value or the "closed" error, and a watchdog ends the process with `STALL` if nothing ends for 10 s. Memory grows about 65 KB per worker created (a known gap: `docs/analysis.md`), about 4.5 GB in 300 s |
-| `worker_ends` | 3 000 workers created and ended one after another (closed, dropped, called or not), each with a program of 50 functions: memory stays flat (about 240 MB were kept before 0.8.11) |
+| `worker_ends` | 4 000 workers created and ended one after another (closed, dropped, called or not, with a function the JIT compiled or not), each with a program of 50 functions: memory stays flat (about 330 MB were kept before 0.8.11) |
 
 `scopes_diff.py` is apart: a differential test of scope-end emptying (random programs, the same
 output with `FOGU_SCOPES=load` and `FOGU_SCOPES=0`), to run after any change to `runtime/escape.rs`:

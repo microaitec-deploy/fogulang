@@ -130,6 +130,36 @@ fn checks() -> bool {
 pub fn install() {
     fogu_core::runtime::jit::set_alt_compiler(compile);
     fogu_core::runtime::jit::set_alt_loop_compiler(compile_loop);
+    fogu_core::runtime::jit::set_alt_forget(forget);
+}
+
+/// The global scope `env` is being released (an ended `sync.Worker`, a dropped
+/// `fogu:vm` context): this thread's session lets go of the functions defined in
+/// it, which `keep` held — else they are not the scope's alone and its cycle is not
+/// broken —, and of every entry keyed by their bodies, whose addresses may then be
+/// other bodies'. Their code stays in the module (other code of theirs may call it),
+/// unreachable once nothing names it. A session taken out for a compile is left as it is.
+fn forget(env: *const RefCell<fogu_core::runtime::environment::Environment>) {
+    SESSION.with(|s| {
+        let Ok(mut s) = s.try_borrow_mut() else { return };
+        let Some(sess) = s.as_mut() else { return };
+        let mut gone = HashSet::new();
+        sess.keep.retain(|f| {
+            let here = f.closure.as_ref().is_some_and(|c| Rc::as_ptr(c) == env);
+            if here {
+                gone.insert(Rc::as_ptr(&f.body) as usize);
+            }
+            !here
+        });
+        if gone.is_empty() {
+            return;
+        }
+        // (a key is the body's address, with its lowest bit telling a run with a deadline)
+        let dead = |k: &(usize, Vec<Ty>)| gone.contains(&(k.0 & !1));
+        sess.fns.retain(|k, _| !dead(k));
+        sess.prints.retain(|k, _| !dead(k));
+        sess.matched.retain(|k, _| !dead(k));
+    });
 }
 
 /// The natives a unit calls by name that are not the natives in this environment.
