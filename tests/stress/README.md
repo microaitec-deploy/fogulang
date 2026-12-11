@@ -23,6 +23,12 @@ bytecode VM):
 output with `FOGU_SCOPES=load` and `FOGU_SCOPES=0`), to run after any change to `runtime/escape.rs`:
 `python3 tests/stress/scopes_diff.py target/release/fogu 1 2000`.
 
+`engines_diff.py` is apart too: a differential test of the engines (random deterministic programs —
+numbers, strings, lists, maps, structs, closures, errors, `defer`, `match` — the same stdout, stderr
+and exit code on the interpreter, the JIT, the VM and the VM without the JIT), to run after any change
+to the JIT, FIR, the VM or the interpreter's semantics:
+`python3 tests/stress/engines_diff.py target/release/fogu 1 2000`.
+
 ```bash
 target/release/fogu tests/stress/run.fg          # all of them
 target/release/fogu tests/stress/run.fg tasks    # the ones whose name has "tasks"
