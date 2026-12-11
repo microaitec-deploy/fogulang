@@ -1,0 +1,7 @@
+ticks between calls: true
+consumed between calls: [10, 20, 30, 40, 50]
+tasks that saw their answers in order: 8 of 8; calls served: 10000
+the call in progress: finished
+after close: error: Worker.call: the worker is closed
+error: Worker.call stuck: deadlock: all tasks are blocked waiting on channels
+1

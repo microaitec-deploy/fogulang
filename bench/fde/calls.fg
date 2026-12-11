@@ -1,0 +1,46 @@
+// FDE baseline (docs/architecture/fde.md §7): the round trip of a call to a worker by
+// payload, flat and nested, and the start time of a worker. Prints one line per case:
+// the median and the minimum over rounds, in microseconds.
+import sync from "fogu:sync"
+import time from "fogu:time"
+
+const rounds = int(Fogu.env["FDE_ROUNDS"] ?? "7")
+
+fn median(xs) {
+    const s = xs.sort()
+    return s[s.len() / 2]
+}
+
+// a worker's start: thread, interpreter, its program's top level
+let starts = []
+for r in 0..rounds * 3 {
+    const t0 = time.monotonic()
+    const w = sync.Worker("fn echo(x) { return x }")?
+    w.call("echo", 0)?
+    starts.push((time.monotonic() - t0) * 1000000)
+    w.close()
+}
+print("start + first call", "·", int(median(starts)), "·", int(starts.sort()[0]))
+
+const w = sync.Worker("fn echo(x) { return x }")?
+fn flat(bytes) { return "x".repeat(bytes) }
+fn nested(bytes) {
+    // a list of maps of about 32 bytes of payload each
+    let out = []
+    for i in 0..(bytes / 32 + 1) { out.push({ id: i, name: "n" + str(i), ok: true }) }
+    return out
+}
+for size in [8, 1024, 65536, 1048576] {
+    for kind in ["flat", "nested"] {
+        const v = kind == "flat" ? flat(size) : nested(size)
+        // calls per round: about 50 ms of work at most
+        const n = size >= 1048576 ? 5 : size >= 65536 ? 50 : 1000
+        let per = []
+        for r in 0..rounds {
+            const t0 = time.monotonic()
+            for i in 0..n { w.call("echo", v)? }
+            per.push((time.monotonic() - t0) * 1000000 / n)
+        }
+        print(kind, size, "B", "·", int(median(per)), "·", int(per.sort()[0]))
+    }
+}

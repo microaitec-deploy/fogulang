@@ -1,0 +1,118 @@
+// Wake-ups across threads (FDE M1, docs/architecture/fde.md §6): 8 workers whose own
+// tasks finish off-thread work (file reads on the I/O pool) at random moments, while 8
+// tasks of this program call them, read files and sleep at random. A lost wake-up is a
+// thread that sleeps while its work is done: the program stops moving. A watchdog in a
+// worker of its own reads the progress this program writes down and ends the process
+// when it has not moved for 10 seconds.
+//
+// FOGU_STRESS_SECONDS sets how long it runs (default 20; the acceptance run is minutes).
+import sync from "fogu:sync"
+import fs from "fogu:fs"
+import math from "fogu:math"
+import time from "fogu:time"
+
+const seconds = int(Fogu.env["FOGU_STRESS_SECONDS"] ?? "20")
+const beat = "worker_wakeups.tmp.beat"
+const data = "worker_wakeups.tmp.data"
+fs.writeText(data, "x".repeat(512))?
+fs.writeText(beat, "0")?
+
+// the watchdog: one call that never returns while the program moves
+const watchdog = sync.Worker("
+import fs from \"fogu:fs\"
+import time from \"fogu:time\"
+import process from \"fogu:process\"
+fn watch(file) {
+    let last = \"\"
+    let still = 0
+    while true {
+        time.delay(500ms)
+        const [now, err] = fs.readText(file)
+        if err == nil && now == \"done\" { return \"stopped\" }
+        if err == nil && now != last {
+            last = now
+            still = 0
+        } else {
+            still = still + 1
+        }
+        if still >= 20 {
+            print(\"STALL: no progress for 10 s, last beat \" + last)
+            process.exit(3)
+        }
+    }
+}
+")?
+fg fn() { watchdog.call("watch", beat) }()
+
+// a worker: a background task reads a file at random moments; calls compute,
+// sometimes read, sometimes sleep
+const code = "
+import fs from \"fogu:fs\"
+import math from \"fogu:math\"
+import time from \"fogu:time\"
+let background = 0
+fg fn() {
+    while true {
+        if math.randomInt(0, 3) == 0 {
+            time.delay(math.randomInt(0, 2))
+        }
+        // (the program may remove the file while the worker is being closed)
+        const [text, err] = fs.readText(\"" + data + "\")
+        if err == nil { background = background + 1 }
+    }
+}()
+fn work(n) {
+    let s = 0
+    for i in 0..n { s = s + i }
+    const r = math.randomInt(0, 9)
+    if r == 0 { fs.readText(\"" + data + "\")? }
+    if r == 1 { time.delay(1) }
+    return s
+}
+fn count() { return background }
+"
+let workers = []
+for i in 0..8 { workers.push(sync.Worker(code)?) }
+
+let progress = [0, 0, 0, 0, 0, 0, 0, 0]
+let wrong = 0
+const until = time.monotonic() + seconds
+const wg = sync.WaitGroup()
+for t in 0..8 {
+    wg.add(1)
+    fg fn(t) {
+        while time.monotonic() < until {
+            const n = math.randomInt(1, 300)
+            const s = workers[math.randomInt(0, 7)].call("work", n)?
+            if s != n * (n - 1) / 2 { wrong = wrong + 1 }
+            const r = math.randomInt(0, 9)
+            if r == 0 { fs.readText(data)? }
+            if r == 1 { time.delay(math.randomInt(0, 2)) }
+            progress[t] = progress[t] + 1
+        }
+        wg.done()
+    }(t)
+}
+
+// the heartbeat: the slowest task's count, so one stuck task is seen too
+fg fn() {
+    while time.monotonic() < until {
+        time.delay(200ms)
+        let least = progress[0]
+        for p in progress { if p < least { least = p } }
+        fs.writeText(beat, str(least))?
+    }
+}()
+
+wg.wait()
+let moved = 0
+for w in workers {
+    if w.call("count")? > 0 { moved = moved + 1 }
+    w.close()
+}
+fs.writeText(beat, "done")?
+time.delay(600ms)
+fs.remove(beat)
+fs.remove(data)
+print("wrong answers:", wrong)
+print("workers whose own tasks moved:", moved, "of 8")

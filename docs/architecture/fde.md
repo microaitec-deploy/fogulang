@@ -102,6 +102,13 @@ A channel that two threads can hold, carrying copies.
   reference the new encoding is measured against, and `w.call` moves to the same encoding only if the
   measurement says so.
 - **Back-pressure**: a full shared channel parks the sending task, as a local one does. No unbounded queue.
+- **The call queue of a worker gets an explicit capacity policy.** Today `w.call` puts the call on an
+  unbounded queue; what keeps it small is that each calling task waits for its own call, so it grows to the
+  number of tasks calling at once — with many tasks and a slow worker, without limit. M2 must not leave this
+  implicit. Decided: the queue has a limit on pending calls, and while it is full the calling task parks,
+  as on a full channel. Still to design: the limit itself (an option of `sync.Worker`, its default);
+  closing a worker with calls pending; timeout and cancellation of a call; the ordering guarantees; and
+  the measures of the queue (occupancy, time waited). Measured under load before and after.
 - **Deadlocks**: a task parked on a shared channel is waiting for another thread, which the per-thread
   detector cannot judge. It is not reported as a deadlock; a deadlock between workers is not detected. This
   is a documented limit, with `timeout` as the tool — not a promise.
@@ -109,12 +116,30 @@ A channel that two threads can hold, carrying copies.
 ### M3 — Failure is a value, also when nobody is calling
 
 - A worker that ends (its program failed, native code panicked, it was closed) is observable by its creator
-  without a call: `w.done` (a channel that yields the reason once), usable in `select`.
+  without a call: `w.done` (a channel that yields the reason once), usable in `select`. Its guarantees, each
+  with a test, since supervision is built on them: the reason is delivered exactly once; a worker that ended
+  *before* anyone looked at `w.done` still delivers it (the end is kept, not missed); `w.done` works in
+  `select` beside local and shared channels; the reason tells a normal end, a failure and a requested close
+  (`w.close()`) apart; and no end goes unreported.
 - A shared channel whose every peer on the other side is gone: receive ends like a closed channel, send
   returns an error. "Gone" is defined by counting holders per thread, not by a timeout.
 - A call queued for a worker that then stops gets the error; none is left waiting.
 - Not in this milestone: restarting a worker (supervision). The program does it with `w.done` and a loop;
   whether the runtime should is decided after programs have used M3.
+- **Supervision comes first as an experimental library on M3**, written in Fogu, once M3 is implemented
+  and validated: a loop over `select` on the workers' `w.done`, with the strategies one-for-one,
+  one-for-all and rest-for-one, and a limit on restarts per interval. It supervises workers, not `fg`
+  tasks: restarting must discard the failed unit's state, and only a worker has state of its own (an `fg`
+  task shares its thread's heap). What a restart does about external resources, half-done operations and
+  side effects is defined with it. Three ideas stay apart: a *worker* is an isolated unit of execution, a
+  *monitor* (`w.done`) observes its life, a *supervisor* is a recovery policy built on both.
+- **How large a supervised tree can be is measured, not assumed.** A worker is an OS thread with its own
+  interpreter (start about 0.4 ms, about 0.25 MB idle, measured in M1 on macOS, with 1–8 workers). One
+  thread per worker suggests a structural limit, unlike processes that are not threads, but no limit is
+  fixed before the results are written down: 10, 100 and 1 000
+  workers — total and incremental memory, time to create and to close, the cost of watching them, and
+  simultaneous restarts. What programs learn from the library decides whether the runtime offers
+  supervision.
 
 ### M4 — Several workers as one thing
 

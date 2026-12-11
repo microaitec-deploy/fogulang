@@ -382,7 +382,9 @@ review; none is new in 0.7.4):
   left; a connection accepted in the same instant as `close()` can outlive it.
 - `sched::IN_FLIGHT` is process-wide: an operation in flight on one interpreter thread (a
   `sync.Worker`) can hide a deadlock on another until it finishes (the worker's own call is
-  discounted with `sched::set_served`).
+  discounted with `sched::set_served`). *Changed in 0.8.11 by FDE M1, which is in validation: the count
+  is per thread (`sched::Signal`) and `set_served` is gone. Its tests pass on macOS and Linux and under
+  ThreadSanitizer; until M1 is measured on Linux hardware (see "0.8.11 — FDE M1" below) this stays a known gap.*
 
 ## Nineteenth round (under 1.5× of Go on every benchmark, 0.7.5)
 
@@ -1013,7 +1015,101 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
 - **Found in 0.8.11 about `bench/compare.fg`:** on 30 ms programs the binary given second comes out up to
   about 2% behind an identical one, often with an interval that excludes 1 (`docs/architecture/vm-match.md`
   §7). Cause unknown. A difference of that size on a short program counts only if it survives swapping the two.
+- **Found in 0.8.11, present in 0.8.10 (before FDE M1 too), not fixed: a `sync.Worker` that ends leaves its
+  program's globals in memory.** The functions of the worker's program hold its global scope
+  (`FnValue::closure`) and the scope holds them; nothing breaks that cycle when the worker's thread ends, as
+  `Environment::release_context` does for a `fogu:vm` context (`crates/fogu-std/src/native/base/vm.rs`). Measured on
+  macOS, workers created and ended one after another: about 31 KB per worker for a program with one function, the
+  same whether the worker was called, closed or dropped, and about 1 KB more for each top-level function or closure
+  of its program (0.2 KB for each constant); the same on the binary before M1 and on the M1 candidate. The memory
+  is held by live objects of the ended threads (mimalloc's pages abandoned with blocks in use), not kept by the
+  allocator: purging options change nothing. A build outside the repository that calls `release_context` on the
+  globals at the end of the worker's thread brings 4 000 workers from 131 MB to 8 MB, with the same results on the
+  worker spec tests and `tests/stress/worker_lifecycle.fg` (30 s); about 1.6 KB per worker is still left by a
+  program of 200 functions, not explained. It does not help a worker that still has tasks (next entry).
+- **Found in 0.8.11, present in 0.8.10 (before FDE M1 too), not fixed: the tasks still suspended when a worker
+  ends are never freed.** `sched::shutdown` forgets them (`std::mem::forget`) instead of dropping them, on the
+  ground that the process is about to exit — true of the main program, not of a worker's thread. Each one leaves its
+  stack and what it holds, the worker's global scope included (so the fix above cannot free it). About 12 KB more per
+  worker with one task waiting on a timer. With M1 a worker's tasks live between calls, so the case is common:
+  `tests/stress/worker_lifecycle.fg` grows linearly, about 65 KB per worker created on both binaries (≈ 470 MB in
+  30 s, 4.5 GB in 300 s). Freeing them means unwinding suspended coroutines; it is a change to the scheduler, to
+  be designed with the end of a worker (FDE M3). Until then, a program that creates and ends workers continuously
+  grows; a pool of long-lived workers does not.
 - FNI beyond pointers (ABI and memory rules) and FDE are design or research, for 0.8.11: nothing of them is a
   capability of 0.8.10.
 - A const that takes a value another object holds freezes that object (the rule; `FOGU_CONST_TRACE`
   finds it). Programs written before 0.8.9 must be converted as `../libs` was.
+
+## 0.8.11 — FDE M1: a worker runs its scheduler (in validation)
+
+`docs/architecture/fde.md` §4. A `sync.Worker` no longer blocks in `for call in rx`: between calls it runs its
+scheduler (`sched::wait_for_work`), so its own `fg` tasks advance, and a call arrives as a wake-up. Each thread
+has its own wake signal (`sched::Signal`: a generation, the count of its work in flight, its condvar and, on
+Linux, its reactor's eventfd); the process-wide `sched::wake()` stays for work that does not know its thread.
+`IoGuard` counts against the thread that made it, and `sched::set_served` is gone. An idle worker does not spin
+before sleeping: a worker that spun while its caller serialized the next call cost that caller up to 17% more
+CPU on 64 KB calls (macOS; the measurements below are with this rule).
+
+The four states of `fde.md` §7, kept apart. A is the binary before M1 (commit 1e3302e), C the candidate (the
+working tree on 2026-12-11), both release builds of the same toolchain.
+
+| State | Where it stands |
+|---|---|
+| implemented | `crates/fogu-core/src/runtime/sched.rs`, `reactor.rs`, `crates/fogu-std/src/native/base/sync.rs`; not committed |
+| tested | yes on macOS x86-64 and on Linux x86-64 (Docker on macOS); details below |
+| measured | **provisional**: macOS x86-64, and Linux x86-64 in a VM on the same Mac; not on Linux hardware, not on ARM64 |
+| validated | no: no real program has used it on several cores |
+
+**Tested.** The acceptance tests of §6 (`tests/spec/sync_worker_tasks.fg`: a ticker between calls, a consumer
+fed by calls, 10 000 calls from 8 tasks to 4 workers in order, `close` during a call, a deadlock reported) pass
+on the three engines. Stress, 300 s per engine, three engines, on macOS and on Linux: `tests/stress/worker_wakeups.fg`
+(8 workers finishing background file reads while 8 tasks call them, a watchdog that fails on a 10 s stall) — 0
+wrong answers, every worker's own tasks moved; `tests/stress/worker_lifecycle.fg` (workers closed or dropped at
+random during calls, each call counted) — 0 wrong answers, every call ended with exactly one result. `cargo test
+--release`: everything passes on Linux; on macOS everything but `sync_worker.fg`, which pins a worker to a CPU
+(Linux only) and fails the same way on A. ThreadSanitizer (nightly, `-Zsanitizer=thread` with the standard
+library instrumented, the `base` and `io` areas, the system allocator, Linux): the worker spec tests on the
+three engines and both stress tests for 30 s, 0 reports; a deliberate data race built the same way is reported,
+so the build detects one. Code the JIT generates is not instrumented; the coroutine stack switches are not
+annotated (no report came from them).
+
+**Measured, provisional.** macOS: Intel i7-1068NG7 (4 cores, 8 threads), 2026-12-11, load 1.1–2.2 with Spotlight
+and Metal compiler services often at 50–150% of a CPU (recorded every 30 s); Linux: Ubuntu 26.10 in a Lima VM
+(vz, 8 vCPUs that hide which are SMT siblings) on the same Mac, load 0.1–1.7, OpenSSL 3 linked dynamically for
+both binaries. Interleaved runs (A C C A), medians.
+
+| | macOS A | macOS C | Linux VM A | Linux VM C |
+|---|---|---|---|---|
+| call round trip, 8 B (µs) | 5.99 | 1.65 | 49.6 | 1.78 |
+| call round trip, 64 KB (µs) | 195.7 | 206.0 (**1.05**) | 315.5 | 316.3 (1.003) |
+| call round trip, 1 MB (µs) | 3241 | 3251 (±15% spread) | 3791 | 3788 |
+| latency p50 / p99, one task (µs) | 5 / 8 | 1 / 7.5 | 46 / 138 | 1 / 126 |
+| latency p50 / p99, 8 tasks on 4 workers (µs) | 23 / 43 | 25 (**+2**) / 34 | 245.5 / 389.5 | 246 / 391.5 |
+| calls to an idle worker while 3 compute (count) | 254 k | 643 k | 38 k | 336 k |
+| idle CPU, 8 sleeping workers, 3 s | ≤ 0.01 s | ≤ 0.01 s | ≤ 0.02 s | ≤ 0.02 s |
+| programs of `bench/`, three engines, C / A | — | 0.966 – 1.049¹ | — | 0.967 – 1.011² |
+
+¹ Besides `orders` without the JIT, 0.908, where A's runs spread 1.6×. ² `records` on the default engine gave
+1.165 with runs spread 2.6×; repeated with 21 runs: 0.996.
+
+Linux VM only: a CPU kernel (`fib`) split over 1, 2, 4, 8 workers runs 1.96×, 3.4× and 3.6× faster than on one,
+the same on A and C (the gain stops near the 4 physical cores); TCP echo over workers (`bench/run_net.fg`
+scaling, server on n vCPUs, load on the others) gives C / A = 1.05, 1.00 and 0.995 on 1, 2 and 4 vCPUs, and C
+reaches 98% of Go's throughput on 4.
+
+Open before M1 is closed:
+- Two differences seen on macOS only: 64 KB calls cost C about 5% more than A, in time and user CPU, and with 8
+  tasks on 4 workers C's median latency is 25 µs against 23 (12 runs each: C 24–31, A 23–24; C's p99 is
+  lower). Neither appears in the Linux VM. The suspected cause is SMT: a hardware thread spinning or sleeping next to
+  the caller's. It is not verified — the VM hides the topology; it needs `taskset` on Linux hardware, sibling
+  against separate physical core. Decided on 2026-12-11: both are accepted provisionally, because they appear
+  on one platform only, are small next to the gains above (an 8-byte call 3.6 times faster on macOS, 28 times in
+  the Linux VM), and their cause is not known; they are to be confirmed or removed on Linux hardware before M1
+  is called measured.
+- In the Linux VM a thread woken from sleep answers about 50 µs late, on A and on C (the p95 of a single task's
+  calls, the median with 8 tasks): ten times macOS. Probably the cost of waking a halted vCPU; to be checked on
+  hardware.
+- The measurements of §7 on Linux hardware, x86-64 and ARM64, including servers on pinned cores.
+- Memory: a worker that ends leaves its globals and its suspended tasks behind (known gaps of 0.8.10, above);
+  both predate M1, and M1 makes the second common.

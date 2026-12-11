@@ -1,0 +1,133 @@
+// Workers ending while they are used (FDE M1, docs/architecture/fde.md §4): for
+// FOGU_STRESS_SECONDS (default 20), workers are created, called by several tasks at
+// once, and closed or dropped at random moments — during a call, with calls queued,
+// with their own tasks running and waiting on timers and file reads. Every call must
+// end: with its value, or with the error that says the worker is closed. A watchdog in
+// a worker of its own ends the process with STALL if nothing ends for 10 seconds.
+import sync from "fogu:sync"
+import fs from "fogu:fs"
+import math from "fogu:math"
+import time from "fogu:time"
+
+const seconds = int(Fogu.env["FOGU_STRESS_SECONDS"] ?? "20")
+const beat = "worker_lifecycle.tmp.beat"
+fs.writeText(beat, "0")?
+
+const watchdog = sync.Worker("
+import fs from \"fogu:fs\"
+import time from \"fogu:time\"
+import process from \"fogu:process\"
+fn watch(file) {
+    let last = \"\"
+    let still = 0
+    while true {
+        time.delay(500ms)
+        const [now, err] = fs.readText(file)
+        if err == nil && now == \"done\" { return \"stopped\" }
+        if err == nil && now != last {
+            last = now
+            still = 0
+        } else {
+            still = still + 1
+        }
+        if still >= 20 {
+            print(\"STALL: no call ended for 10 s, last beat \" + last)
+            process.exit(3)
+        }
+    }
+}
+")?
+fg fn() { watchdog.call("watch", beat) }()
+
+const code = "
+import math from \"fogu:math\"
+import time from \"fogu:time\"
+let n = 0
+fg fn() {
+    while true {
+        time.delay(math.randomInt(0, 3))
+        n = n + 1
+    }
+}()
+fn work(k) {
+    if math.randomInt(0, 4) == 0 { time.delay(math.randomInt(0, 5)) }
+    n = n + 1
+    return k * 2
+}
+"
+
+let ended = 0
+let wrong = 0
+// every call made must end exactly once: with its value, or refused because the worker closed
+let issued = 0
+let results = 0
+let unbalanced = 0
+let refused = 0
+let created = 0
+const until = time.monotonic() + seconds
+
+// each round: a worker, 4 tasks calling it, and its end at a random moment
+fn round() {
+    const w = sync.Worker(code)?
+    created = created + 1
+    const wg = sync.WaitGroup()
+    for t in 0..4 {
+        wg.add(1)
+        fg fn() {
+            let mine = 0
+            let back = 0
+            for i in 0..math.randomInt(1, 30) {
+                mine = mine + 1
+                const [v, err] = w.call("work", i)
+                back = back + 1
+                if err != nil {
+                    if err.message.contains("closed") || err.message.contains("stopped") {
+                        refused = refused + 1
+                    } else {
+                        wrong = wrong + 1
+                        print("unexpected:", err.message)
+                    }
+                    break
+                }
+                if v != i * 2 { wrong = wrong + 1 }
+                ended = ended + 1
+            }
+            issued = issued + mine
+            results = results + back
+            if mine != back { unbalanced = unbalanced + 1 }
+            wg.done()
+        }()
+    }
+    // close it now, a little later, or never (the value is dropped at the end of the round)
+    const how = math.randomInt(0, 2)
+    if how == 1 { w.close() }
+    if how == 2 {
+        time.delay(math.randomInt(0, 10))
+        w.close()
+    }
+    wg.wait()
+}
+
+fg fn() {
+    while time.monotonic() < until {
+        time.delay(200ms)
+        fs.writeText(beat, str(ended + refused))?
+    }
+}()
+
+// 4 rounds at a time
+const all = sync.WaitGroup()
+for r in 0..4 {
+    all.add(1)
+    fg fn() {
+        while time.monotonic() < until { round()? }
+        all.done()
+    }()
+}
+all.wait()
+fs.writeText(beat, "done")?
+time.delay(600ms)
+fs.remove(beat)
+print("wrong answers:", wrong)
+print("calls without exactly one result:", issued - results, "; tasks out of balance:", unbalanced)
+print("every call ended:", ended + refused > 0, "; workers created:", created > 10)

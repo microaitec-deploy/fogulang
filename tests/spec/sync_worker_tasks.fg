@@ -1,0 +1,99 @@
+// FDE M1 (docs/architecture/fde.md §4): a worker runs its scheduler, so its own
+// tasks advance between calls; calls still run one at a time, in order.
+import sync from "fogu:sync"
+import time from "fogu:time"
+
+// a ticker task of the worker counts while no call is made
+const ticker = sync.Worker("
+import time from \"fogu:time\"
+let ticks = 0
+fg fn() {
+    while true {
+        time.delay(2ms)
+        ticks = ticks + 1
+    }
+}()
+fn count() { return ticks }
+")?
+const before = ticker.call("count")?
+time.delay(150ms)
+const after = ticker.call("count")?
+print("ticks between calls:", after - before >= 10)
+
+// a task of the worker that waits on its channel is fed by later calls
+const queue = sync.Worker("
+let inbox = chan(4)
+let seen = []
+fg fn() {
+    for v in inbox { seen.push(v * 10) }
+}()
+fn put(v) { inbox <- v }
+fn total() { return seen }
+")?
+for i in 1..6 { queue.call("put", i)? }
+time.delay(50ms)
+print("consumed between calls:", queue.call("total")?)
+
+// 10 000 calls from 8 tasks to 4 workers: each worker answers in order
+const counter = "
+let n = 0
+fn next() {
+    n = n + 1
+    return n
+}
+fn served() { return n }
+"
+const workers = [sync.Worker(counter)?, sync.Worker(counter)?, sync.Worker(counter)?, sync.Worker(counter)?]
+const wg = sync.WaitGroup()
+let ordered = 0
+for t in 0..8 {
+    wg.add(1)
+    fg fn(t) {
+        const w = workers[t % 4]
+        let last = 0
+        let ok = true
+        for i in 0..1250 {
+            const n = w.call("next")?
+            if n <= last { ok = false }
+            last = n
+        }
+        if ok { ordered = ordered + 1 }
+        wg.done()
+    }(t)
+}
+wg.wait()
+let total = 0
+for w in workers { total = total + w.call("served")? }
+print("tasks that saw their answers in order:", ordered, "of 8; calls served:", total)
+
+// close during a call: the call in progress finishes, the next is refused
+const slow = sync.Worker("
+import time from \"fogu:time\"
+fn slow() {
+    time.delay(100ms)
+    return \"finished\"
+}
+")?
+let answer = nil
+const done = sync.WaitGroup()
+done.add(1)
+fg fn() {
+    answer = slow.call("slow")
+    done.done()
+}()
+time.delay(20ms)
+slow.close()
+done.wait()
+print("the call in progress:", answer)
+print("after close:", slow.call("slow"))
+
+// a worker's deadlock is still reported to the caller, and the worker goes on
+const stuck = sync.Worker("
+fn stuck() {
+    const c = chan()
+    return <-c
+}
+fn ok() { return 1 }
+")?
+print(stuck.call("stuck"))
+print(stuck.call("ok")?)

@@ -17,7 +17,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
@@ -442,59 +442,117 @@ pub fn add_timer(deadline: Instant) {
     TIMERS.with(|t| t.borrow_mut().insert(deadline));
 }
 
-/// Operations running off the interpreter thread (see [`IoGuard`]).
-static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
-/// Bumped by [`wake`]; the main task sleeps on `WAKE_CV` until it changes.
+/// Bumped by [`wake`], the wake-up of every thread (for work that does not
+/// know which thread waits for it). A thread's own wake-ups are its
+/// [`Signal`]'s; a sleeper watches both (see [`stamp`]).
 static WAKE_GEN: AtomicU64 = AtomicU64::new(0);
-static WAKE_LOCK: Mutex<()> = Mutex::new(());
-static WAKE_CV: Condvar = Condvar::new();
-/// How many threads are inside [`sleep_until_woken`]: [`wake`] only takes the
-/// lock and notifies when one is, so the common case (the interpreter is busy,
-/// e.g. a message per WebSocket frame) costs two atomics, not a lock and a
-/// futex call.
-static SLEEPERS: AtomicUsize = AtomicUsize::new(0);
+/// How many threads sleep on their condition variable; [`wake`] only looks
+/// for them (in `CV_ASLEEP`) when one does, so the common case (the
+/// interpreter is busy, e.g. a message per WebSocket frame) costs two atomics,
+/// not a lock and a futex call.
+static CV_SLEEPERS: AtomicUsize = AtomicUsize::new(0);
+/// The signals of the threads asleep on their condition variable, for [`wake`].
+static CV_ASLEEP: Mutex<Vec<std::sync::Arc<Signal>>> = Mutex::new(Vec::new());
+
+/// The wake-up of one interpreter thread (the main one, each `sync.Worker`):
+/// what another thread holds to wake *this* one only (FDE M1,
+/// `docs/architecture/fde.md`). Work started by a thread ([`IoGuard`]) counts
+/// as in flight for that thread alone, and its end wakes that thread alone.
+pub struct Signal {
+    /// Bumped by [`Signal::wake`].
+    generation: AtomicU64,
+    /// [`IoGuard`]s made on this thread and not yet dropped: while one exists,
+    /// making no progress is waiting, not a deadlock.
+    in_flight: AtomicUsize,
+    /// The thread waits on `cv` (under `lock`).
+    cv_asleep: AtomicBool,
+    lock: Mutex<()>,
+    cv: Condvar,
+    /// The thread sleeps in its reactor's `epoll_wait` (set by the reactor).
+    #[cfg(target_os = "linux")]
+    pub(crate) epoll_asleep: std::sync::Arc<AtomicBool>,
+    /// The reactor's eventfd, -1 when it has none (or it is gone).
+    #[cfg(target_os = "linux")]
+    pub(crate) epoll_event: Mutex<i32>,
+}
+
+impl Signal {
+    fn new() -> Signal {
+        Signal {
+            generation: AtomicU64::new(0),
+            in_flight: AtomicUsize::new(0),
+            cv_asleep: AtomicBool::new(false),
+            lock: Mutex::new(()),
+            cv: Condvar::new(),
+            #[cfg(target_os = "linux")]
+            epoll_asleep: std::sync::Arc::new(AtomicBool::new(false)),
+            #[cfg(target_os = "linux")]
+            epoll_event: Mutex::new(-1),
+        }
+    }
+
+    /// Wakes this thread (callable from any thread). No wake-up is lost: the
+    /// sleeper marks itself asleep *before* it reads the generation, and this
+    /// bumps the generation *before* it reads the marks (all `SeqCst`); the
+    /// notification is sent under the sleeper's lock, so after it waits.
+    pub fn wake(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        #[cfg(target_os = "linux")]
+        if self.epoll_asleep.load(Ordering::SeqCst) {
+            let fd = self.epoll_event.lock().unwrap_or_else(|p| p.into_inner());
+            if *fd >= 0 {
+                let one = 1u64;
+                // SAFETY: the reactor's own eventfd, kept open while `fd` is held
+                unsafe { libc::write(*fd, &one as *const u64 as *const libc::c_void, 8) };
+            }
+        }
+        if self.cv_asleep.load(Ordering::SeqCst) {
+            let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+            self.cv.notify_all();
+        }
+    }
+}
 
 thread_local! {
-    /// In-flight operations that are *this thread's own work*, seen from the
-    /// thread that asked for it (see [`set_served`]).
-    static SERVED: Cell<usize> = const { Cell::new(0) };
+    static SIGNAL: std::sync::Arc<Signal> = std::sync::Arc::new(Signal::new());
 }
 
-/// An interpreter that runs on behalf of another thread (a `sync.Worker`
-/// serving a call) is itself the in-flight operation its caller waits for:
-/// its caller's [`IoGuard`] must not make this thread believe something is
-/// still coming, or a deadlock of its own tasks would hang both forever
-/// instead of being reported. `n` is how many such guards are held for it.
-pub fn set_served(n: usize) {
-    SERVED.with(|s| s.set(n));
+/// This thread's [`Signal`]: give it to whoever must wake this thread.
+pub fn this_thread() -> std::sync::Arc<Signal> {
+    SIGNAL.with(std::sync::Arc::clone)
 }
 
-/// Wakes the interpreter thread: something it may be waiting for is ready.
-/// Callable from any thread.
-///
-/// No wake-up is lost: the sleeper registers in `SLEEPERS` *before* it reads
-/// `WAKE_GEN`, and `wake` bumps `WAKE_GEN` *before* it reads `SLEEPERS` (all
-/// `SeqCst`). So either `wake` sees the sleeper and notifies it (under the
-/// lock, so after it is waiting), or the sleeper sees the new generation and
-/// does not wait.
+/// What a sleeper compares to know whether it was woken since it looked:
+/// both counters only grow, so their sum changes when either does.
+fn stamp() -> u64 {
+    WAKE_GEN.load(Ordering::SeqCst).wrapping_add(SIGNAL.with(|s| s.generation.load(Ordering::SeqCst)))
+}
+
+/// Wakes every interpreter thread: something one of them may be waiting for
+/// is ready. For work that knows its thread, [`Signal::wake`] wakes only that
+/// one. Callable from any thread.
 pub fn wake() {
     WAKE_GEN.fetch_add(1, Ordering::SeqCst);
     #[cfg(target_os = "linux")]
     super::reactor::notify();
-    if SLEEPERS.load(Ordering::SeqCst) > 0 {
-        let _g = WAKE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        WAKE_CV.notify_all();
+    if CV_SLEEPERS.load(Ordering::SeqCst) > 0 {
+        for s in CV_ASLEEP.lock().unwrap_or_else(|p| p.into_inner()).iter() {
+            let _g = s.lock.lock().unwrap_or_else(|p| p.into_inner());
+            s.cv.notify_all();
+        }
     }
 }
 
 /// Marks an operation running off this thread: while one exists, making no
-/// progress is not a deadlock. Dropping it (on any thread) calls [`wake`].
-pub struct IoGuard(());
+/// progress is not a deadlock. Dropping it (on any thread) wakes the thread
+/// that made it.
+pub struct IoGuard(std::sync::Arc<Signal>);
 
 impl IoGuard {
     pub fn new() -> IoGuard {
-        IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
-        IoGuard(())
+        let s = this_thread();
+        s.in_flight.fetch_add(1, Ordering::SeqCst);
+        IoGuard(s)
     }
 }
 
@@ -507,20 +565,32 @@ impl Default for IoGuard {
 impl Drop for IoGuard {
     fn drop(&mut self) {
         // The order matters to the deadlock check of `wait_until`, which reads
-        // the wake generation, runs the tasks and then reads `IN_FLIGHT`:
+        // the wake stamp, runs the tasks and then reads the in-flight count:
         // the generation moves *before* the operation stops counting as in
         // flight (so a scheduler that polled the tasks too early sees a new
-        // generation and looks again instead of reporting a deadlock), and
-        // the real wake-up comes *after* (so a scheduler that went to sleep
-        // because the operation was still in flight is woken).
-        WAKE_GEN.fetch_add(1, Ordering::SeqCst);
-        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
-        wake();
+        // stamp and looks again instead of reporting a deadlock), and the real
+        // wake-up comes *after* (so a scheduler that went to sleep because the
+        // operation was still in flight is woken).
+        self.0.generation.fetch_add(1, Ordering::SeqCst);
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+        self.0.wake();
     }
 }
 
+/// Operations of this thread still running elsewhere.
+fn in_flight() -> usize {
+    SIGNAL.with(|s| s.in_flight.load(Ordering::SeqCst))
+}
+
 /// Sleeps until [`wake`] is called after `since` was read, or `deadline`.
-fn sleep_until_woken(since: u64, deadline: Option<Instant>) {
+/// `idle`: the thread waits for work from another thread (a `sync.Worker`
+/// between calls, [`wait_for_work`]) rather than for an answer: it does not
+/// spin first. A worker spinning while its caller serializes the next call's
+/// arguments cost that caller up to 17% more CPU on 64 KB calls (FDE M1,
+/// `docs/architecture/fde.md`): on a core shared by two hardware threads the
+/// spin takes the caller's execution units. Without the spin a worker still
+/// takes a call that arrives while it finishes the previous one.
+fn sleep_until_woken(since: u64, deadline: Option<Instant>, idle: bool) {
     // An answer that is about to arrive (a request–reply exchange with a
     // peer on this machine, an I/O thread finishing) is cheaper to wait for
     // awake than asleep: going to sleep and being woken costs tens of
@@ -530,10 +600,10 @@ fn sleep_until_woken(since: u64, deadline: Option<Instant>) {
     // requests). An idle program pays this once and then sleeps for good.
     let started = Instant::now();
     let hot = LAST_EVENT.with(|l| l.get()).is_some_and(|t| started.saturating_duration_since(t) < std::time::Duration::from_millis(1));
-    let spin_until = started + std::time::Duration::from_micros(if hot { 200 } else { 20 });
+    let spin_until = started + std::time::Duration::from_micros(if idle { 0 } else if hot { 200 } else { 20 });
     loop {
         for _ in 0..32 {
-            if WAKE_GEN.load(Ordering::Relaxed) != since {
+            if stamp() != since {
                 LAST_EVENT.with(|l| l.set(Some(Instant::now())));
                 return;
             }
@@ -555,26 +625,36 @@ fn sleep_until_woken(since: u64, deadline: Option<Instant>) {
     #[cfg(target_os = "linux")]
     if super::reactor::waiting() {
         let timeout = deadline.map(|d| d.saturating_duration_since(Instant::now()));
-        if super::reactor::sleep(timeout, || WAKE_GEN.load(Ordering::SeqCst) != since) {
+        if super::reactor::sleep(timeout, || stamp() != since) {
             return;
         }
     }
-    let mut g = WAKE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    SLEEPERS.fetch_add(1, Ordering::SeqCst);
-    while WAKE_GEN.load(Ordering::SeqCst) == since {
+    let me = this_thread();
+    // listed before taking its own lock: `wake` takes the list's lock, then
+    // each sleeper's — never the other way round
+    CV_ASLEEP.lock().unwrap_or_else(|p| p.into_inner()).push(std::sync::Arc::clone(&me));
+    let mut g = me.lock.lock().unwrap_or_else(|p| p.into_inner());
+    me.cv_asleep.store(true, Ordering::SeqCst);
+    CV_SLEEPERS.fetch_add(1, Ordering::SeqCst);
+    while stamp() == since {
         match deadline {
-            None => g = WAKE_CV.wait(g).unwrap_or_else(|p| p.into_inner()),
+            None => g = me.cv.wait(g).unwrap_or_else(|p| p.into_inner()),
             Some(d) => {
                 let now = Instant::now();
                 if d <= now {
                     break;
                 }
-                g = WAKE_CV.wait_timeout(g, d - now).unwrap_or_else(|p| p.into_inner()).0;
+                g = me.cv.wait_timeout(g, d - now).unwrap_or_else(|p| p.into_inner()).0;
             }
         }
     }
-    SLEEPERS.fetch_sub(1, Ordering::SeqCst);
+    CV_SLEEPERS.fetch_sub(1, Ordering::SeqCst);
+    me.cv_asleep.store(false, Ordering::SeqCst);
     drop(g);
+    let mut asleep = CV_ASLEEP.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(i) = asleep.iter().position(|s| std::sync::Arc::ptr_eq(s, &me)) {
+        asleep.swap_remove(i);
+    }
 }
 
 /// Restores what [`set_switch_hook`]'s capture saw.
@@ -777,17 +857,25 @@ pub fn wait_until(ready: impl FnMut() -> bool) -> Result<(), String> {
 /// [`wait_until`] for a condition that can only become true after `gate` is
 /// set: a task waiting this way is not resumed (to ask `ready`) before that.
 pub fn wait_until_on(gate: Option<&Gate>, ready: impl FnMut() -> bool) -> Result<(), String> {
-    wait_inner(gate, true, ready)
+    wait_inner(gate, true, false, ready)
+}
+
+/// [`wait_until`] for a thread that serves others (a `sync.Worker` waiting
+/// for its next call): its tasks run meanwhile, and when none can run it
+/// sleeps until woken instead of reporting a deadlock — the work it waits
+/// for comes from another thread, which wakes it through [`this_thread`].
+pub fn wait_for_work(ready: impl FnMut() -> bool) -> Result<(), String> {
+    wait_inner(None, true, true, ready)
 }
 
 /// [`wait_until_on`] for a caller that restores the interpreter's position
 /// itself after the wait (`Interpreter::poll_async`): the scheduler's
 /// capture of it at every switch would only repeat that work.
 pub fn wait_until_on_restored(gate: Option<&Gate>, ready: impl FnMut() -> bool) -> Result<(), String> {
-    wait_inner(gate, false, ready)
+    wait_inner(gate, false, false, ready)
 }
 
-fn wait_inner(gate: Option<&Gate>, keep: bool, mut ready: impl FnMut() -> bool) -> Result<(), String> {
+fn wait_inner(gate: Option<&Gate>, keep: bool, idle: bool, mut ready: impl FnMut() -> bool) -> Result<(), String> {
     let capture = || if keep { capture() } else { None };
     loop {
         if ready() {
@@ -808,7 +896,7 @@ fn wait_inner(gate: Option<&Gate>, keep: bool, mut ready: impl FnMut() -> bool) 
             continue;
         }
         // Main task: run the others.
-        let woken = WAKE_GEN.load(Ordering::SeqCst);
+        let woken = stamp();
         let before = progress();
         let state = capture();
         // sockets that became ready while tasks were running
@@ -824,22 +912,22 @@ fn wait_inner(gate: Option<&Gate>, keep: bool, mut ready: impl FnMut() -> bool) 
             return Ok(());
         }
         if progress() == before {
-            // operations of this thread's own caller do not count (see `set_served`)
-            let busy = IN_FLIGHT.load(Ordering::SeqCst) > SERVED.with(|s| s.get());
+            // work this thread started that is still running elsewhere
+            let busy = idle || in_flight() > 0;
             // a task waiting for a socket is waiting for the outside world
             #[cfg(target_os = "linux")]
             let busy = busy || super::reactor::waiting();
             if let Some(deadline) = take_next_timer() {
                 // a completion (wake) ends the sleep early; the deadline
                 // stays pending until it passes
-                sleep_until_woken(woken, Some(deadline));
+                sleep_until_woken(woken, Some(deadline), idle);
                 if Instant::now() < deadline {
                     add_timer(deadline);
                 }
                 continue;
             }
             if busy {
-                sleep_until_woken(woken, None);
+                sleep_until_woken(woken, None, idle);
                 continue;
             }
             // Work off this thread that finished *during* the pass above is no
@@ -847,7 +935,7 @@ fn wait_inner(gate: Option<&Gate>, keep: bool, mut ready: impl FnMut() -> bool) 
             // its result arrived: nothing progressed, yet it is not a
             // deadlock. Every completion bumps the wake generation, so a new
             // generation means "look again".
-            if WAKE_GEN.load(Ordering::SeqCst) != woken {
+            if stamp() != woken {
                 continue;
             }
             return Err(

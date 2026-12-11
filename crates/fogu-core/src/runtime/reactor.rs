@@ -60,6 +60,8 @@ struct Reactor {
     ep: RawFd,
     event: RawFd,
     sleeping: Arc<AtomicBool>,
+    /// This thread's wake-up, which knows the eventfd until the reactor goes.
+    signal: Arc<super::sched::Signal>,
     /// By descriptor number (small, dense integers): no hashing on the hot path.
     waits: Vec<Entry>,
     /// Entries with a gate still closed, or armed by [`notify_readable`].
@@ -96,10 +98,13 @@ impl Reactor {
                 libc::close(ep);
                 return None;
             }
-            let sleeping = Arc::new(AtomicBool::new(false));
+            // the thread's own wake-up (`sched::Signal::wake`) writes to this eventfd too
+            let signal = super::sched::this_thread();
+            let sleeping = Arc::clone(&signal.epoll_asleep);
+            *signal.epoll_event.lock().unwrap_or_else(|p| p.into_inner()) = event;
             WAKERS.lock().unwrap_or_else(|p| p.into_inner()).push((event, Arc::clone(&sleeping)));
             REACTORS.fetch_add(1, Ordering::SeqCst);
-            Some(Reactor { ep, event, sleeping, waits: Vec::new(), waiting: 0, ready: Vec::new(), ready_gate: None })
+            Some(Reactor { ep, event, sleeping, signal, waits: Vec::new(), waiting: 0, ready: Vec::new(), ready_gate: None })
         }
     }
 
@@ -257,6 +262,8 @@ impl Reactor {
 impl Drop for Reactor {
     fn drop(&mut self) {
         WAKERS.lock().unwrap_or_else(|p| p.into_inner()).retain(|(fd, _)| *fd != self.event);
+        // a thread holding this thread's signal must not write to a closed descriptor
+        *self.signal.epoll_event.lock().unwrap_or_else(|p| p.into_inner()) = -1;
         REACTORS.fetch_sub(1, Ordering::SeqCst);
         // SAFETY: closing descriptors this reactor owns
         unsafe {

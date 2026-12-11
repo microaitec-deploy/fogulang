@@ -50,6 +50,18 @@ note comes before any architectural change; nothing below is a capability until 
 - `bench/compare.fg` measures copies of the two binaries made at the same moment, and must be run by a third
   binary: on macOS a file just written started about 3 ms slower than an older one with the same bytes, and the
   binary running the script about 4 ms faster — enough to make two identical binaries differ by 24% on `startup`.
+- **`sync.Worker`: the worker's own `fg` tasks keep running between calls** (FDE M1, `docs/architecture/fde.md`;
+  **in validation**). The worker's thread runs its scheduler and a call arrives as a wake-up, so a ticker, a
+  listener or a queue started by the worker goes on while nobody calls it (before, they paused until the next
+  call). Calls still run one at a time, in order; `close` still ends the worker after the call in progress, and
+  its remaining tasks are discarded. Each thread has its own wake signal: work a thread started off-thread wakes
+  that thread alone, and an operation in flight on one thread no longer hides a deadlock on another. An 8-byte
+  call takes 1.65 µs instead of 5.99 on macOS x86-64 and 1.78 instead of 49.6 on Linux (a VM); a call to an idle
+  worker while three others compute, 2.5 to 9 times as many in the same time. Tested on macOS and Linux, the
+  three engines, 300-second stress runs and ThreadSanitizer; measured on macOS and in a Linux VM only, where
+  64 KB calls cost about 5% more on macOS (not in the VM; not explained yet). `docs/analysis.md` ("0.8.11 — FDE
+  M1") keeps the four states apart. `tests/spec/sync_worker_tasks.fg`, `tests/stress/worker_wakeups.fg`,
+  `tests/stress/worker_lifecycle.fg`, `bench/fde/`.
 
 ### Fixed
 

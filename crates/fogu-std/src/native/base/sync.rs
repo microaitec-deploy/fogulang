@@ -538,6 +538,9 @@ mod worker {
 
     pub struct WorkerValue {
         tx: Option<Sender<Call>>,
+        /// The worker thread's wake-up: a call, a close or this value's drop
+        /// wakes it, as its own tasks may have it asleep (FDE M1).
+        signal: Arc<sched::Signal>,
         core: Option<usize>,
         source: String,
         /// Made from a function (`sync.Worker(fn)`): the global of the worker
@@ -749,7 +752,7 @@ mod worker {
         let dir = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
 
         let (tx, rx) = channel::<Call>();
-        let (ready_tx, ready_rx) = channel::<Result<(), String>>();
+        let (ready_tx, ready_rx) = channel::<Result<Arc<sched::Signal>, String>>();
         // until it has started the worker is an operation in flight (it wakes this thread)
         let starting = IoGuard::new();
         let name = file.clone();
@@ -758,8 +761,6 @@ mod worker {
             .stack_size(MAIN_STACK)
             .spawn(move || {
                 sched::init_main_stack(MAIN_STACK);
-                // while it starts, the creator's guard is this thread's own work
-                sched::set_served(1);
                 if let Some(c) = core {
                     if let Err(e) = crate::native::rt::pin_current_thread(c) {
                         let _ = ready_tx.send(Err(e));
@@ -784,17 +785,30 @@ mod worker {
                         })
                     });
                 let ok = loaded.is_ok();
-                let _ = ready_tx.send(loaded);
+                let _ = ready_tx.send(loaded.map(|_| sched::this_thread()));
                 drop(starting); // wakes the creator, after the answer is there
-                sched::set_served(0);
                 if !ok {
                     return;
                 }
                 let globals = interp.globals_env();
-                // one call at a time, until the Worker value is dropped or closed
-                for call in rx {
-                    // this call's own guard is not "something still coming" for this thread
-                    sched::set_served(1);
+                // The thread runs its scheduler: its own tasks advance while no
+                // call is made, and a call (or the end) arrives as a wake-up.
+                // Calls run one at a time, in order, until the Worker value is
+                // dropped or closed; the tasks left then are discarded.
+                loop {
+                    let mut next: Option<Option<Call>> = None;
+                    let waited = sched::wait_for_work(|| {
+                        if next.is_none() {
+                            next = match rx.try_recv() {
+                                Ok(call) => Some(Some(call)),
+                                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+                            };
+                        }
+                        next.is_some()
+                    });
+                    let Ok(()) = waited else { break };
+                    let Some(Some(call)) = next else { break };
                     let run = std::panic::AssertUnwindSafe(|| {
                         let f = interp.global(&call.name).ok_or_else(|| format!("the worker has no function '{}'", call.name))?;
                         let args = match super::unpack(&call.args)? {
@@ -813,7 +827,6 @@ mod worker {
                     });
                     // a panic in native code must still answer the caller
                     let out = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("the worker panicked".to_string()));
-                    sched::set_served(0);
                     *call.slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(out);
                     drop(call.guard); // wakes the caller, after the result is in place
                 }
@@ -833,10 +846,21 @@ mod worker {
             }
             started.is_some()
         })?;
-        if let Some(Err(e)) = started {
-            return Err(io_err!("sync.Worker: {}", e));
+        let signal = match started {
+            Some(Ok(signal)) => signal,
+            Some(Err(e)) => return Err(io_err!("sync.Worker: {}", e)),
+            None => return Err(io_err!("sync.Worker: the worker thread stopped while starting")),
+        };
+        Ok(NativeObjectRef::new(WorkerValue { tx: Some(tx), signal, core, source: file, entry }).to_value())
+    }
+
+    impl Drop for WorkerValue {
+        /// No caller is left: the worker ends after the call it is running.
+        fn drop(&mut self) {
+            if self.tx.take().is_some() {
+                self.signal.wake();
+            }
         }
-        Ok(NativeObjectRef::new(WorkerValue { tx: Some(tx), core, source: file, entry }).to_value())
     }
 
     impl FoguObject for WorkerValue {
@@ -858,7 +882,9 @@ mod worker {
                 // close(): the worker ends after the call it is running
                 "close" => {
                     max_args(args, 0, "close")?;
-                    self.tx = None;
+                    if self.tx.take().is_some() {
+                        self.signal.wake();
+                    }
                     Ok(Value::Nil)
                 }
                 other => Err(format!("method '{}' does not exist on Worker (call close)", other)),
@@ -887,6 +913,7 @@ mod worker {
                     guard: IoGuard::new(),
                 };
                 tx.send(call).map_err(|_| io_err!("Worker.call: the worker stopped"))?;
+                self.signal.wake();
                 Ok(Box::new(move || {
                     let out = slot.lock().unwrap_or_else(|p| p.into_inner()).take()?;
                     Some(match out {

@@ -107,12 +107,26 @@ w.close()
 - **Sharing.** Nothing of the Fogu heap is shared. To share state, pass it in
   calls, or keep it outside: a database or `fogu:kv` file, Redis, NATS, a
   socket. Channels belong to one thread and cannot be sent to a worker.
-- **The worker's own tasks run while a call is in progress.** Between calls
-  the worker's thread waits for the next call and its tasks do not advance —
-  so a worker that serves (a listener, background tasks) does it inside a call
-  that lasts as long as the service, as `bench/net/tcp_workers.fg` does with
-  `serve()`. (Letting a worker's tasks run between calls is on the
-  roadmap, #12e.)
+- **The worker's own tasks keep running between calls** (0.8.11, FDE M1 — in
+  validation: its tests pass on macOS and Linux, 300-second stress runs and
+  ThreadSanitizer included; the measurements of `docs/architecture/fde.md` §7
+  are provisional, macOS and a Linux VM, until they are taken on Linux hardware;
+  see `docs/analysis.md`): the worker's thread runs its
+  scheduler, and a call arrives as a wake-up. A ticker, a
+  listener or a queue started by the worker's top level (or by a call) goes on
+  while nobody calls it. Calls still run one at a time, in order: a call starts
+  after the previous one has returned, and while one waits the worker's other
+  tasks run. `w.close()` (or dropping the last reference to the worker) ends
+  the worker after the call in progress; its remaining tasks are discarded, as
+  a program's are when its main task ends. A worker with nothing to do sleeps.
+  (Before 0.8.11 the tasks paused between calls, and a worker that served did
+  it inside one long call, as `bench/net/tcp_workers.fg` still does.)
+- **A worker that ends does not give all its memory back** (a known gap, in
+  0.8.10 too; `docs/analysis.md`): its program's globals stay, about 31 KB
+  plus about 1 KB per top-level function, and so do the tasks it still had,
+  about 12 KB each and what they hold. Keep long-lived workers — a pool made
+  at start — rather than creating and closing one per job: a program that does
+  the latter for hours grows without bound.
 - **From a function** (0.8.0): `sync.Worker(fn)` sends the function's
   *source* — a function value lives in its thread's heap with the environment
   it captured and cannot cross. `w.call(...args)` runs it with every
@@ -189,11 +203,15 @@ connections. All the reads and writes of a connection happen on one worker
 thread; the runtime's I/O threads only accept new connections (that goes
 through tokio, and is rare). The main thread does no socket work.
 
-One thing is still shared between threads: the wake-up signal for work that
-finishes off-thread (`sched::wake`) is process-wide, so a completion on one
-worker also wakes the others that are asleep, to look and find nothing. It
-costs no correctness, only some idle wake-ups — a candidate for the p99 rise
-from 4 to 8 workers, to measure next (roadmap #12g).
+Wake-ups (0.8.11, FDE M1 — in validation, as above): each interpreter thread
+has its own wake signal (`sched::Signal`). Work a thread starts off-thread (`sched::IoGuard`: a file
+read on the I/O pool, a request on the shared runtime, a call to a worker)
+counts as in flight for that thread alone, and its end wakes that thread alone.
+What does not know which thread waits for it (`sched::wake`: a server's
+accept loop, some clients' reader threads) still wakes every sleeping thread.
+Before 0.8.11 every completion did, and an operation in flight on one thread
+could hide a deadlock on another. Whether this moves the p99 rise from 4 to 8
+workers above is not measured yet (Linux, roadmap #12g).
 
 Next, the servers of the standard library (`http.serve`, `web`, `websocket`,
 `net`) take `{ workers }` and do this themselves (`docs/roadmap.md`, #12b).

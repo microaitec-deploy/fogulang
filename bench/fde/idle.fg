@@ -1,0 +1,12 @@
+// FDE baseline: a process with FDE_WORKERS idle workers, asleep for FDE_SECONDS.
+// Run it under /usr/bin/time: peak memory, and the CPU time spent while nothing happens.
+import sync from "fogu:sync"
+import time from "fogu:time"
+
+const n = int(Fogu.env["FDE_WORKERS"] ?? "8")
+const seconds = int(Fogu.env["FDE_SECONDS"] ?? "5")
+let ws = []
+for i in 0..n { ws.push(sync.Worker("fn ping() { return 1 }")?) }
+for w in ws { w.call("ping")? }
+time.delay(seconds * 1000)
+print(n, "workers idle for", seconds, "s")

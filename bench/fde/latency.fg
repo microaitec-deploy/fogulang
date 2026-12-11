@@ -1,0 +1,78 @@
+// FDE: the latency of single calls to a worker (8-byte payload), as a distribution:
+// p50, p95, p99 and the maximum, in microseconds, over FDE_CALLS calls.
+//   alone      one task calling one idle worker
+//   8 tasks    8 tasks of this program calling 4 workers at once
+//   isolation  one task calling an idle worker while 3 other workers compute
+//              (each in a call that lasts the whole measurement): a busy worker
+//              must not slow the calls to another
+import sync from "fogu:sync"
+import time from "fogu:time"
+
+const calls = int(Fogu.env["FDE_CALLS"] ?? "20000")
+
+fn report(name, xs) {
+    const s = xs.sort()
+    const at = fn(q) { return int(s[int(s.len() * q)]) }
+    print(name, "· p50", at(0.5), "· p95", at(0.95), "· p99", at(0.99), "· max", int(s[s.len() - 1]), "· n", s.len())
+}
+
+const code = "
+import time from \"fogu:time\"
+fn echo(x) { return x }
+fn spin(seconds) {
+    const until = time.monotonic() + seconds
+    let s = 0
+    while time.monotonic() < until { s = s + 1 }
+    return s
+}
+"
+
+// alone
+const w = sync.Worker(code)?
+for i in 0..1000 { w.call("echo", 1)? }
+let xs = []
+for i in 0..calls {
+    const t0 = time.monotonic()
+    w.call("echo", 1)?
+    xs.push((time.monotonic() - t0) * 1000000)
+}
+report("alone", xs)
+
+// 8 tasks, 4 workers
+const ws = [sync.Worker(code)?, sync.Worker(code)?, sync.Worker(code)?, sync.Worker(code)?]
+let many = []
+const wg = sync.WaitGroup()
+for t in 0..8 {
+    wg.add(1)
+    fg fn(t) {
+        const target = ws[t % 4]
+        for i in 0..calls / 8 {
+            const t0 = time.monotonic()
+            target.call("echo", 1)?
+            many.push((time.monotonic() - t0) * 1000000)
+        }
+        wg.done()
+    }(t)
+}
+wg.wait()
+report("8 tasks", many)
+
+// isolation: 3 workers busy computing, one idle one called
+let busy = sync.WaitGroup()
+for i in 1..4 {
+    busy.add(1)
+    fg fn(i) {
+        ws[i].call("spin", 3)?
+        busy.done()
+    }(i)
+}
+time.delay(50ms)
+let iso = []
+const until = time.monotonic() + 2.5
+while time.monotonic() < until {
+    const t0 = time.monotonic()
+    ws[0].call("echo", 1)?
+    iso.push((time.monotonic() - t0) * 1000000)
+}
+report("isolation", iso)
+busy.wait()
