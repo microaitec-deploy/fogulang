@@ -1039,6 +1039,15 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   30 s, 4.5 GB in 300 s). Freeing them means unwinding suspended coroutines; it is a change to the scheduler, to
   be designed with the end of a worker (FDE M3). Until then, a program that creates and ends workers continuously
   grows; a pool of long-lived workers does not.
+- **Found in 0.8.11, present in 0.8.10, not fixed: `cron.every` measures its intervals on the wall clock.**
+  `fogu:cron` reads one clock for everything, `SystemTime` (`now_ms` in `crates/fogu-std/src/native/base/cron.rs`):
+  when a job is made or restarted and at each tick. A cron expression (`cron.schedule`) needs the calendar, but
+  an interval does not: when the system clock is set back, `every` jobs run late by that much, and set forward
+  they run early, at once. Seen in `tests/spec/cron_load.fg` on Linux in a Lima VM during a long build: the clock
+  was set back 88 ms (chrony), and ten 100 ms jobs were not due 130 ms after `cron.start()` ("due after a full
+  interval: 0 0" instead of "10 10"); 60 runs on the quiet VM, the three engines, all passed, and the test passes
+  on macOS and in Docker. A fix would keep `every` on the monotonic clock and leave `schedule` on the wall clock;
+  until then a clock step (NTP correcting a drifted clock, a VM resuming) moves interval jobs.
 - FNI beyond pointers (ABI and memory rules) and FDE are design or research, for 0.8.11: nothing of them is a
   capability of 0.8.10.
 - A const that takes a value another object holds freezes that object (the rule; `FOGU_CONST_TRACE`
