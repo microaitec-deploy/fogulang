@@ -1057,6 +1057,36 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   of the 92 KB it is was not measured. `worker_ends.fg` does not see any of this: it calls each worker's function
   once, below the default threshold. Until fixed, a program that creates and ends workers that run hot code
   grows by the size of their program each time.
+- **Found in 0.8.11, present in 0.8.10, not fixed: the JIT compiles a loop whose frame state gives a variable the
+  wrong type, and the process dies in Cranelift.** Found by `tests/stress/engines_diff.py` (one program in 2 000, seed
+  125, with the JIT and with the VM, which uses it; the interpreter and the VM without the JIT run it). Reduced:
+
+  ```fogu
+  fn nz(x) { return x == 0 ? 1 : x }
+  fn u4(a, b) {
+      let x1 = b
+      let k1 = 0
+      while k1 < 3 {
+          k1 += 1
+          if (float(x1) > ((a - b) / nz(a))) { continue }
+          b = x1
+          b = (float(b) + nz(x1))
+      }
+  }
+  u4(-5, 1)
+  ```
+
+  With `FOGU_JIT_CALLS=1 FOGU_JIT_LOOPS=2`, and with the default thresholds when the loop runs 1 000 times (one
+  call, no variable set), the process panics in `cranelift-codegen` 0.136.2 (`isa/x64/inst/mod.rs:1380`, a move
+  from an integer register to a float one; exit 101), on the current binary and on 0.8.10, macOS x86-64. FIR's
+  verifier says why: `state.types: 'b' is a float, its value in the frame state (%3) a int` (line 9) — the loop is
+  compiled for `b` a float, and at the call `nz(x1)`, after `b = x1`, `b` holds an int that the frame state
+  records as a float. A release build does not run that verifier (`checks` in `crates/fogu-fir/src/runtime.rs`:
+  only with `FOGU_FIR_CHECK`), and `tests/spec.rs` runs the JIT with it on, so there the unit is refused instead
+  of compiled: the suite cannot see this kind of defect. `engines_diff.py` now runs the JIT as a release build
+  does, and runs it a second time with the verifier to report every unit it refuses. Not measured: ARM64 (where
+  the register move may not fail, and the value would be read with the wrong type). To be fixed in FIR: the frame
+  state of a call must record the type the variable has there, or the loop must not be taken.
 - **Found in 0.8.11, present in 0.8.10, fixed in 0.8.11: `cron.every` measured its intervals on the wall clock.**
   `fogu:cron` reads one clock for everything, `SystemTime` (`now_ms` in `crates/fogu-std/src/native/base/cron.rs`):
   when a job is made or restarted and at each tick. A cron expression (`cron.schedule`) needs the calendar, but

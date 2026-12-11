@@ -1,28 +1,44 @@
 """Differential test of the engines: a program keeps its meaning whatever engine runs
 it. Random deterministic programs run four times — the interpreter (`--no-jit`, the
 semantic reference), the JIT with the thresholds of tests/spec.rs (FOGU_JIT_CALLS=1,
-FOGU_JIT_LOOPS=2, FIR's verifier on), the bytecode VM (`--engine=vm`) and the VM
-without the JIT — and stdout, stderr and the exit code must be the same in all four.
+FOGU_JIT_LOOPS=2) as a release build runs it, the bytecode VM (`--engine=vm`) and the
+VM without the JIT — and stdout, stderr and the exit code must be the same in all four.
+A fifth run has FIR's verifier on (FOGU_FIR_CHECK=1, as tests/spec.rs runs the JIT): a
+unit it refuses runs on the interpreter there, so its stdout and exit code must still
+agree, and each such refusal is reported ("does not verify"): a release build, without
+the verifier, compiles that unit as it was built.
 
     python3 tests/stress/engines_diff.py target/release/fogu 1 2000
 
 Arguments: the fogu binary, the first seed, how many programs, then optionally the
 folder for the programs (default tests/stress/engines_diff.out). A program that
-differs is kept there as bad<seed>.fg, with the four outputs in bad<seed>.json. Not
-part of `cargo test` (about 0.35 s a program: 2 000 programs in 3 minutes as four
-seed ranges at once, macOS); run it after any change to the JIT, FIR, the VM or the
-interpreter's semantics. Several seed ranges can run at once, into the same folder.
+differs is kept there as bad<seed>.fg, with the five outputs in bad<seed>.json; the
+line printed for it names the runs that differ ("verify": a unit FIR's verifier
+refused). Not part of `cargo test` (about 0.25 s a program: 2 000 programs in about
+2 minutes as four seed ranges at once, macOS); run it after any change to the JIT, FIR,
+the VM or the interpreter's semantics. Several seed ranges can run at once, into the
+same folder.
 
 Each program is 5 to 10 units, each a function and the code that calls it and
 prints what it returns:
 - numeric functions of ints, of floats or of both: arithmetic, bit operators, `**`,
-  `if` / `while` / `loop` / `for` over a range, `match`, calls of earlier numeric
-  functions, called from a loop (so the JIT compiles the function and the loop);
-  some are then called with a float after being compiled for ints. About one
-  program in three has a function with large literals and unguarded division,
-  meant to overflow or divide by zero: the error, its line and the exit code are
-  compared too. The others keep their ints small (`% 1009`) so the program runs to
-  its end (about 17% of programs still end with a runtime error);
+  division and remainder by constants (the JIT's `div_const`), sized conversions
+  (`int8(x)` …), `math.*`, `if` / `while` / `loop` / `for` over a range, `match`,
+  calls of earlier numeric functions; some are annotated (`a: int32`, `: float`).
+  Each is called from a loop (so the JIT compiles the function and the loop); some
+  are then called with a float after being compiled for ints. About one program in
+  three has a function with large literals and unguarded division, meant to overflow
+  or divide by zero: the error, its line and the exit code are compared too. The
+  others keep their ints small (`% 1009`) so the program runs on;
+- loops at the top level, which the JIT compiles mid-run: `for x in xs`, `xs[i]`,
+  `push`, `m[k]`, `m[k] = v`, `break`, `continue`, over ints (half the lists have a
+  float among them, so the loop's speculation fails and it goes back to the
+  interpreter) or over texts;
+- recursion: direct, with an accumulator, mutual (`even` / `odd`), on floats;
+- in half the programs, a last unit of arithmetic the JIT may emit without its
+  overflow check because a condition, a `%`, a `&` or a loop bounds an operand,
+  called with values up to the extremes of int: the first overflow ends the program,
+  which is why about half the programs end with a runtime error;
 - strings (Unicode included), lists (plain and sized: `list<i64>`, `list<f64>`,
   `list<u8>`), maps (order, `?.`, `??`), structs with `embed`, `new`, methods and
   `equals`, closures, errors with `?` and `[v, err]`, `defer`, `match` with guards.
@@ -36,9 +52,14 @@ import json, os, random, subprocess, sys
 
 MODES = {
     "interp": (["--no-jit"], {}),
-    "jit": ([], {"FOGU_FIR_CHECK": "1"}),
+    "jit": ([], {}),
     "vm": (["--engine=vm"], {}),
     "vm-nojit": (["--engine=vm", "--no-jit"], {}),
+    # FIR's verifier on, as tests/spec.rs runs the JIT: a unit that does not verify is
+    # refused (and said on stderr), so only stdout and the exit code are compared, and
+    # every refusal of that kind is reported apart — it is a defect of FIR even when
+    # the outputs agree
+    "jit-check": ([], {"FOGU_FIR_CHECK": "1", "FOGU_FIR_DEBUG": "1"}),
 }
 
 HEAD = '''import math from "fogu:math"
@@ -46,7 +67,11 @@ fn nz(x) { return x == 0 ? 1 : x }
 '''
 
 SMALL = list(range(-9, 10))
-BIG = ["1000003", "65535", "2147483647", "-2147483648", "4294967296", "123456789", "9223372036854775807", "-9223372036854775807"]
+BIG = ["1000003", "65535", "2147483647", "-2147483648", "4294967296", "123456789", "9223372036854775807", "-9223372036854775807",
+       "(-9223372036854775807 - 1)"]
+# divisors the JIT turns into shifts and multiplications (`div_const`), and the ones it leaves alone
+DIVS = ["1", "-1", "2", "3", "7", "8", "16", "-8", "10", "1000", "1024", "-7", "4611686018427387904"]
+SIZED = ["int8", "int16", "int32", "uint8", "uint16", "uint32"]
 FLOATS = ["0.5", "1.5", "-2.25", "3.0", "0.1", "1e3", "-0.0", "2.5e-3", "1e300", "7.0"]
 STRS = ['"a"', '"abc"', '""', '"é"', '"日本"', '"a,b,c"', '" pad "', '"x😀y"', '"Hello"', '"aaa"']
 
@@ -93,6 +118,10 @@ class Num:
             if self.kind == "f":
                 return f"({a} {op} ({b} == 0.0 ? 1.0 : {b}))"
             return f"({a} {op} nz({b}))"
+        if c < 0.735 and self.kind == "i":
+            return f"({a} {r.choice(['/', '%'])} {r.choice(DIVS)})"
+        if c < 0.745 and self.kind == "i":
+            return f"{r.choice(SIZED)}({a})"
         if c < 0.76 and self.kind == "i":
             self.bits = True
             op = r.choice(["&", "|", "^", "<<", ">>"])
@@ -113,7 +142,8 @@ class Num:
             if self.kind == "i":
                 return r.choice([f"math.abs({a})", f"math.min({a}, {b})", f"math.max({a}, {b})", f"(-({a}))"])
             if self.kind == "f":
-                return r.choice([f"math.sqrt(math.abs({a}))", f"math.abs({a})", f"math.sin({a})", f"math.min({a}, {b})", f"(-({a}))"])
+                return r.choice([f"math.sqrt(math.abs({a}))", f"math.abs({a})", f"math.sin({a})", f"math.min({a}, {b})", f"(-({a}))",
+                                 f"float(math.floor({a}))", f"float(math.ceil({a}))", f"math.pow({a}, 2.0)", f"float32({a})"])
             return r.choice([f"math.sqrt(math.abs({a}))", f"math.floor({a})", f"math.abs({a})", f"math.sin({a})",
                              f"math.min({a}, {b})", f"float({a})", f"(-({a}))"])
         if c < 0.97:
@@ -213,7 +243,14 @@ class Num:
         self.scopes.pop()
 
     def build(self):
-        self.lines.append(f"fn {self.name}(a, b) {{")
+        self.typed = self.kind != "m" and self.r.random() < 0.3
+        if self.typed and self.kind == "i":
+            ta, tb = self.r.choice([("int", "int"), ("int32", "int32"), ("int", "int16")])
+            self.lines.append(f"fn {self.name}(a: {ta}, b: {tb}){self.r.choice(['', ': int'])} {{")
+        elif self.typed:
+            self.lines.append(f"fn {self.name}(a: float, b: float){self.r.choice(['', ': float'])} {{")
+        else:
+            self.lines.append(f"fn {self.name}(a, b) {{")
         for _ in range(self.r.randint(2, 7)):
             self.stmt(0)
         self.emit(f"return {self.expr()}")
@@ -221,7 +258,7 @@ class Num:
         return "\n".join(self.lines)
 
 
-def num_driver(r, name, kind, bits):
+def num_driver(r, name, kind, bits, typed):
     if kind == "f":
         args = r.choice(["float(i) * 0.5, 1.25", "float(i) - 3.5, float(i * i)", "0.1 * float(i), -2.0"])
         once = f"{name}(2.5, -1.5)"
@@ -229,9 +266,9 @@ def num_driver(r, name, kind, bits):
         args = r.choice(["i - 5, i * 3 + 1", "i, 7 - i", "i * i, i - 2", "-i, i"])
         once = f"{name}(7, -3)"
     other = ""
-    if kind != "f" and not bits and r.random() < 0.35:
+    if kind != "f" and not bits and not typed and r.random() < 0.35:
         other = f'\n    print("{name} float", {name}(1.5, 2))'   # compiled for ints, now a float
-    if kind == "f" and r.random() < 0.15:
+    if kind == "f" and not typed and r.random() < 0.15:
         other = f'\n    print("{name} int", {name}(3, 4))'
     n = r.choice([5, 20, 60])
     return (f"{{\n    let acc = 0\n    for i in 0..{n} {{\n        let r = {name}({args})\n        acc = acc + r\n    }}\n"
@@ -463,25 +500,107 @@ for v in [0, 1, -1, "s", nil, true, false, 3, 50, 2.5, "q", [1]] {{ print("{name
 }}'''
 
 
+def ranges_unit(r, name):
+    """Arithmetic the JIT may emit without its overflow check because a fact bounds
+    one operand (docs/jit.md, `Gen::ranges`, `Gen::facts`); called with values up to
+    the extremes of int. Always the last unit: the first overflow ends the program."""
+    terms = []
+    for _ in range(r.randint(2, 5)):
+        k = r.choice(["3", "1000", "65536", "2147483648", "1099511627776", "4611686018427387904"])
+        c = r.choice(["9", "100", "1000"])
+        terms.append(r.choice([
+            f"if a <= {c} {{ r = r ^ (a * {k}) }}",
+            f"if a >= -{c} && a <= {c} {{ r = r ^ (a * {k}) }}",
+            f"if a > -{c} {{ r = r ^ (a + {k}) }}",
+            f"r = r ^ ((a % {c}) * {k})",
+            f"r = r ^ ((b & {r.choice(['7', '255', '65535'])}) * {k})",
+            f"for i in 0..{c} {{ r = r ^ (i * {k}) }}",
+            f"{{ let n = 0\n        while n < {c} {{ n = n + 1; r = r ^ (n * {k}) }} }}",
+            f"r = r ^ (a / {r.choice(DIVS)})",
+            f"r = r ^ (a - {k})",
+        ]))
+    body = "\n    ".join(terms)
+    return (f"fn {name}(a, b) {{\n    let r = 0\n    {body}\n    return r\n}}\n"
+            f"for i in 0..20 {{ {name}(i - 10, i) }}\n"
+            f"for v in [0, 1, -1, 9, -9, 10, -10, 100, -100, 1000, -1000, 65536, -1000000, 2147483648, -2147483648, "
+            f"4611686018427387904, -4611686018427387904, 9223372036854775807, -9223372036854775807 - 1] {{\n"
+            f"    print(\"{name}\", v, {name}(v, 7), {name}(7, v))\n}}")
+
+
+def loops_unit(r, name):
+    """Loops at the top level, which the JIT compiles mid-run (OSR): lists and maps go
+    through its speculation, and a list that changes the type of its elements makes it
+    deoptimize (docs/jit.md)."""
+    if r.random() < 0.3:
+        words = r.sample(['"a"', '"bb"', '"é"', '"日本"', '"x😀"', '""', '"abc"'], r.randint(2, 6))
+        return (f'{{\n    let ps = [{", ".join(words)}]\n    let m = {{}}\n    let out = []\n    let n = 0\n'
+                f'    for p in ps {{\n        n = n + p.len()\n        m[p] = n\n        out.push("<" + p + ">")\n'
+                f'        {r.choice(["print(p)", "n = n + len(out)", "m[str(n)] = p"])}\n    }}\n'
+                f'    print("{name}", n, out, m)\n}}')
+    items = [str(r.randint(-20, 20)) for _ in range(r.randint(3, 12))]
+    if r.random() < 0.5:
+        items.insert(r.randrange(len(items) + 1), r.choice(["2.5", "-0.5", "1e3"]))
+    body = []
+    for _ in range(r.randint(1, 4)):
+        c = r.randint(-5, 9)
+        body.append(r.choice([
+            f"t = t + x * {r.randint(-3, 5)}",
+            f"if x > {c} {{ out.push(x) }}",
+            f'm["{r.choice("ab")}"] = t',
+            f't = t + m["{r.choice("ab")}"]',
+            "out.push([x, t])",
+            "out.push({ v: x })",
+            f'print("{name}", x)',
+            "t = t + out.len()",
+            f"if x == {c} {{ break }}",
+            f"if x < {c} {{ continue }}",
+        ]))
+    loop = r.choice([
+        "for x in xs {\n        BODY\n    }",
+        "for i in 0..len(xs) {\n        const x = xs[i]\n        BODY\n    }",
+        "let i = 0\n    while i < len(xs) {\n        const x = xs[i]\n        i = i + 1\n        BODY\n    }",
+    ]).replace("BODY", "\n        ".join(body))
+    return (f"{{\n    let xs = [{', '.join(items)}]\n    let m = {{ a: 1, b: 2 }}\n    let out = []\n    let t = 0\n"
+            f"    {loop}\n    print(\"{name}\", t, out, m)\n}}")
+
+
+def rec_unit(r, name):
+    k = r.randint(1, 9)
+    return f'''fn {name}fib(n) {{ if n <= 1 {{ return n }} return {name}fib(n - 1) + {name}fib(n - 2) }}
+fn {name}down(n, acc) {{ if n == 0 {{ return acc }} return {name}down(n - 1, acc + n * {k}) }}
+fn {name}even(n) {{ if n == 0 {{ return true }} return {name}odd(n - 1) }}
+fn {name}odd(n) {{ if n == 0 {{ return false }} return {name}even(n - 1) }}
+fn {name}half(x, n) {{ if n == 0 {{ return x }} return {name}half(x * 0.5 + {r.choice(["1.0", "0.25", "-3.0"])}, n - 1) }}
+print("{name}", {name}fib({r.randint(5, 20)}), {name}down({r.randint(10, 500)}, 0), {name}even({r.randint(0, 300)}), {name}odd({r.randint(0, 300)}), {name}half(100.0, {r.randint(1, 60)}))
+{{
+    let t = 0
+    for i in 0..{r.randint(5, 40)} {{ t = t + {name}fib(i % 15) + {name}down(i, 1) + ({name}even(i) ? 1 : 0) }}
+    print("{name} t", t)
+}}'''
+
+
 def program(seed):
     r = random.Random(seed)
     out = [HEAD]
     nums = []
     risky_left = 1 if r.random() < 0.3 else 0
     for u in range(r.randint(5, 10)):
-        kind = r.choice(["num", "num", "num", "str", "list", "map", "struct", "closure", "error", "defer", "match"])
+        kind = r.choice(["num", "num", "num", "str", "list", "map", "struct", "closure", "error", "defer", "match",
+                         "loops", "loops", "rec"])
         name = f"u{u}"
         if kind == "num":
             k = r.choice(["i", "i", "f", "m"])
             risky = False
             if risky_left and r.random() < 0.5:
                 risky, risky_left = True, 0
-            g = Num(r, name, k, [n for n, nk, nb in nums[-4:] if nk == k or (k == "m" and nk == "i" and not nb)], risky)
+            g = Num(r, name, k, [n for n, nk, nb, nt in nums[-4:] if nk == k or (k == "m" and nk == "i" and not nb and not nt)], risky)
             out.append(g.build())
-            out.append(num_driver(r, name, k, g.bits))
-            nums.append((name, k, g.bits))
+            out.append(num_driver(r, name, k, g.bits, g.typed))
+            nums.append((name, k, g.bits, g.typed))
         else:
             out.append(globals()[f"{kind}_unit"](r, name))
+    if r.random() < 0.5:
+        out.append(ranges_unit(r, "ur"))
     out.append('print("end")')
     return "\n".join(out) + "\n"
 
@@ -504,6 +623,7 @@ if __name__ == "__main__":
     outdir = os.path.abspath(sys.argv[4] if len(sys.argv) > 4 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "engines_diff.out"))
     os.makedirs(outdir, exist_ok=True)
     bad = errs = 0
+    seen = {}
     kinds = {}
     for seed in range(start, start + count):
         src = program(seed)
@@ -516,13 +636,20 @@ if __name__ == "__main__":
             first = (ref[2].strip().splitlines() or ["?"])[0]
             kind = "timeout" if ref[0] == "timeout" else ("runtime" if ("runtime error" in first or "[E02" in first or first.startswith("error: ")) else "static")
             kinds[kind] = kinds.get(kind, 0) + 1
-        differ = [m for m in MODES if res[m] != ref]
+        differ = [m for m in MODES if m != "jit-check" and res[m] != ref]
+        chk = res["jit-check"]
+        if [chk[0], chk[1]] != ref[:2]:
+            differ.append("jit-check")
+        if "does not verify" in chk[2]:
+            differ.append("verify")
         if differ:
             bad += 1
             os.rename(path, f"{outdir}/bad{seed}.fg")
             json.dump(res, open(f"{outdir}/bad{seed}.json", "w"), indent=1)
+            for m in differ:
+                seen[m] = seen.get(m, 0) + 1
             print("DIFF seed", seed, " ".join(differ), flush=True)
         else:
             os.remove(path)
-    print(f"{count} programs, {bad} differ, {errs} ended with an error {kinds}")
+    print(f"{count} programs, {bad} differ {seen}, {errs} ended with an error {kinds}")
     sys.exit(1 if bad else 0)
