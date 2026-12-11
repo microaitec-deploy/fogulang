@@ -1,0 +1,45 @@
+// A worker that ends gives its program back: the functions of the worker's program
+// hold its globals and the globals hold them, a cycle broken when the worker's thread
+// ends (before 0.8.11 every ended worker left about 31 KB, plus about 1 KB per
+// top-level function of its program). Workers are created and ended one after
+// another, closed or dropped, called or not: memory stays flat.
+// (Measured with /proc/self/statm where there is one, else with ps; -1: it only runs.)
+// A worker that still has tasks when it ends is not covered: those tasks are not
+// freed yet (docs/analysis.md).
+import fs from "fogu:fs"
+import process from "fogu:process"
+import sync from "fogu:sync"
+
+fn rss_kb() {
+    if fs.exists("/proc/self/statm") {
+        const fields = fs.readText("/proc/self/statm")?.split(" ")
+        return int(fields[1]) * 4
+    }
+    const r, err = process.run("ps", ["-o", "rss=", "-p", str(process.pid)])
+    if err != nil || !r.ok { return -1 }
+    return int(r.stdout.trim())
+}
+
+// a program of 50 functions, a closure and a constant list
+let code = "fn echo(x) { return x }\nconst g = fn(a) { return a + 1 }\nconst items = [1, 2, 3, \"abc\"]\n"
+for i in 0..50 { code = code + "fn f" + str(i) + "(a, b) { const c = a + b\n return c * 2 }\n" }
+
+fn round(n, how) {
+    let sum = 0
+    for i in 0..n {
+        const w = sync.Worker(code)?
+        if how != "nocall" { sum = sum + w.call("echo", i)? }
+        if how != "drop" { w.close() }
+    }
+    return sum
+}
+
+round(300, "close")
+const before = rss_kb()
+const a = round(1000, "close")
+const b = round(1000, "drop")
+const c = round(1000, "nocall")
+const after = rss_kb()
+print(a, b, c)
+// 3 000 workers used to keep about 240 MB
+print("flat", before < 0 || after - before < 20000)

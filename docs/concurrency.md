@@ -121,12 +121,13 @@ w.close()
   a program's are when its main task ends. A worker with nothing to do sleeps.
   (Before 0.8.11 the tasks paused between calls, and a worker that served did
   it inside one long call, as `bench/net/tcp_workers.fg` still does.)
-- **A worker that ends does not give all its memory back** (a known gap, in
-  0.8.10 too; `docs/analysis.md`): its program's globals stay, about 31 KB
-  plus about 1 KB per top-level function, and so do the tasks it still had,
-  about 12 KB each and what they hold. Keep long-lived workers — a pool made
-  at start — rather than creating and closing one per job: a program that does
-  the latter for hours grows without bound.
+- **A worker that ends with tasks still running does not give all its memory
+  back** (a known gap, in 0.8.10 too; `docs/analysis.md`): those tasks stay,
+  about 12 KB each and what they hold — the worker's globals included, about
+  31 KB plus about 1 KB per top-level function. (A worker without tasks gives
+  everything back since 0.8.11.) Keep long-lived workers — a pool made at start
+  — rather than creating and closing one per job: a program that does the
+  latter with workers that run tasks grows without bound.
 - **From a function** (0.8.0): `sync.Worker(fn)` sends the function's
   *source* — a function value lives in its thread's heap with the environment
   it captured and cannot cross. `w.call(...args)` runs it with every

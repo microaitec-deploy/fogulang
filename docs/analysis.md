@@ -1015,18 +1015,21 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
 - **Found in 0.8.11 about `bench/compare.fg`:** on 30 ms programs the binary given second comes out up to
   about 2% behind an identical one, often with an interval that excludes 1 (`docs/architecture/vm-match.md`
   §7). Cause unknown. A difference of that size on a short program counts only if it survives swapping the two.
-- **Found in 0.8.11, present in 0.8.10 (before FDE M1 too), not fixed: a `sync.Worker` that ends leaves its
+- **Found in 0.8.11, present in 0.8.10 (before FDE M1 too), fixed in 0.8.11: a `sync.Worker` that ended left its
   program's globals in memory.** The functions of the worker's program hold its global scope
-  (`FnValue::closure`) and the scope holds them; nothing breaks that cycle when the worker's thread ends, as
-  `Environment::release_context` does for a `fogu:vm` context (`crates/fogu-std/src/native/base/vm.rs`). Measured on
-  macOS, workers created and ended one after another: about 31 KB per worker for a program with one function, the
+  (`FnValue::closure`) and the scope holds them; nothing broke that cycle when the worker's thread ended. Measured
+  on macOS, workers created and ended one after another: about 31 KB per worker for a program with one function, the
   same whether the worker was called, closed or dropped, and about 1 KB more for each top-level function or closure
   of its program (0.2 KB for each constant); the same on the binary before M1 and on the M1 candidate. The memory
-  is held by live objects of the ended threads (mimalloc's pages abandoned with blocks in use), not kept by the
-  allocator: purging options change nothing. A build outside the repository that calls `release_context` on the
-  globals at the end of the worker's thread brings 4 000 workers from 131 MB to 8 MB, with the same results on the
-  worker spec tests and `tests/stress/worker_lifecycle.fg` (30 s); about 1.6 KB per worker is still left by a
-  program of 200 functions, not explained. It does not help a worker that still has tasks (next entry).
+  was held by live objects of the ended threads (mimalloc's pages abandoned with blocks in use), not kept by the
+  allocator: purging options changed nothing. The worker's thread now drops its interpreter and calls
+  `Environment::release_context` on the globals, as `fogu:vm` does for an ended context
+  (`crates/fogu-std/src/native/base/sync.rs`): 4 000 workers went from 131 MB to 8 MB.
+  `tests/stress/worker_ends.fg` creates and ends 3 000 workers with a program of 50 functions (about 240 MB kept
+  before) and checks that memory stays flat; it fails on the binaries without the fix. With the fix the full suite
+  and the worker stress programs pass on macOS and on Linux (a Lima VM), the three engines. About 1.6 KB per worker is
+  still left by a program of 200 functions, not explained. A worker that still has tasks when it ends is not
+  helped: they hold the globals (next entry).
 - **Found in 0.8.11, present in 0.8.10 (before FDE M1 too), not fixed: the tasks still suspended when a worker
   ends are never freed.** `sched::shutdown` forgets them (`std::mem::forget`) instead of dropping them, on the
   ground that the process is about to exit — true of the main program, not of a worker's thread. Each one leaves its
@@ -1111,5 +1114,6 @@ Open before M1 is closed:
   calls, the median with 8 tasks): ten times macOS. Probably the cost of waking a halted vCPU; to be checked on
   hardware.
 - The measurements of §7 on Linux hardware, x86-64 and ARM64, including servers on pinned cores.
-- Memory: a worker that ends leaves its globals and its suspended tasks behind (known gaps of 0.8.10, above);
-  both predate M1, and M1 makes the second common.
+- Memory: a worker that ends leaves its suspended tasks behind, and with them its globals (a known gap of
+  0.8.10, above). It predates M1, and M1 makes it common. The globals of a worker without tasks are freed since
+  the fix above (after M1, in its own commit).

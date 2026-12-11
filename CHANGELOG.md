@@ -65,6 +65,12 @@ note comes before any architectural change; nothing below is a capability until 
 
 ### Fixed
 
+- **A `sync.Worker` that ended left its program's globals in memory**, present in 0.8.10 and before: about
+  31 KB per worker, plus about 1 KB per top-level function or closure of its program, whether it was closed or
+  dropped. The program's functions and its globals hold each other; the worker's thread now breaks that cycle
+  when it ends, as `fogu:vm` does for an ended context. 4 000 workers: 131 MB → 8 MB (macOS).
+  `tests/stress/worker_ends.fg`. Not fixed yet: a worker that ends with tasks still running keeps them, and
+  through them its globals (`docs/analysis.md`).
 - **A crash of the default engine, present in 0.8.9 and 0.8.10:** a function with a `match` in which one arm
   binds a name and another does not (`n if n > 0 => …` followed by `_ => …`) stopped the program with a panic
   in `crates/fogu-fir` (`index out of bounds`, `lower.rs`) when the JIT compiled it — at its third call with the

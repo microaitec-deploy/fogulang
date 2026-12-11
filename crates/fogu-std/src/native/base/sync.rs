@@ -831,6 +831,13 @@ mod worker {
                     drop(call.guard); // wakes the caller, after the result is in place
                 }
                 sched::shutdown();
+                // The program's functions hold its globals and the globals hold them: with
+                // the interpreter gone nothing else can reach them, so the cycle is broken here,
+                // as `fogu:vm` frees an ended context (each ended worker left ~31 KB, plus ~1 KB
+                // per top-level function). A task the scheduler forgot still holds the globals,
+                // and then they stay (`docs/analysis.md`).
+                drop(interp);
+                crate::runtime::environment::Environment::release_context(&globals, 1);
             })
             .map_err(|e| io_err!("sync.Worker: cannot start the thread: {}", e))?;
         // the worker's top level may take a while (or need something this
