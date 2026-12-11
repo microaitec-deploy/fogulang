@@ -135,17 +135,19 @@ pub fn install() {
 
 /// The global scope `env` is being released (an ended `sync.Worker`, a dropped
 /// `fogu:vm` context): this thread's session lets go of the functions defined in
-/// it, which `keep` held — else they are not the scope's alone and its cycle is not
-/// broken —, and of every entry keyed by their bodies, whose addresses may then be
-/// other bodies'. Their code stays in the module (other code of theirs may call it),
-/// unreachable once nothing names it. A session taken out for a compile is left as it is.
+/// it, or in a scope inside it (a function literal of one of its functions), which
+/// `keep` held — else they are not the scope's alone, or hold it from a scope of
+/// their own, and its cycle is not broken —, and of every entry keyed by their
+/// bodies, whose addresses may then be other bodies'. Their code stays in the module
+/// (other code of theirs may call it), unreachable once nothing names it. A session
+/// taken out for a compile is left as it is.
 fn forget(env: *const RefCell<fogu_core::runtime::environment::Environment>) {
     SESSION.with(|s| {
         let Ok(mut s) = s.try_borrow_mut() else { return };
         let Some(sess) = s.as_mut() else { return };
         let mut gone = HashSet::new();
         sess.keep.retain(|f| {
-            let here = f.closure.as_ref().is_some_and(|c| Rc::as_ptr(c) == env);
+            let here = f.closure.as_ref().is_some_and(|c| inside(c, env));
             if here {
                 gone.insert(Rc::as_ptr(&f.body) as usize);
             }
@@ -160,6 +162,21 @@ fn forget(env: *const RefCell<fogu_core::runtime::environment::Environment>) {
         sess.prints.retain(|k, _| !dead(k));
         sess.matched.retain(|k, _| !dead(k));
     });
+}
+
+/// Is `scope` the scope `env`, or one inside it (`env` among its parents)?
+fn inside(scope: &Rc<RefCell<fogu_core::runtime::environment::Environment>>, env: *const RefCell<fogu_core::runtime::environment::Environment>) -> bool {
+    let mut cur = Some(Rc::clone(scope));
+    while let Some(s) = cur {
+        if Rc::as_ptr(&s) == env {
+            return true;
+        }
+        cur = match s.try_borrow() {
+            Ok(e) => e.parent(),
+            Err(_) => return false,
+        };
+    }
+    false
 }
 
 /// The natives a unit calls by name that are not the natives in this environment.

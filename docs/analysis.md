@@ -1069,11 +1069,11 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   0.136.2, `memory/system.rs`), and a context's code is never released from the module that holds it. Inferred
   from the pattern, not measured directly. Until fixed, a program that creates and ends workers or contexts that
   run hot code grows by a few KB each time.
-- **Found in 0.8.11, not fixed, not examined: with the JIT, a worker whose tasks call `map` with a function
-  literal is not freed whole when it ends.** Found while measuring the prototype of FDE M3
-  (`docs/architecture/fde-m3.md` §9.1). Each worker starts 4 `fg` tasks that build a list of 2 000 ints in a
-  local, run one statement, print the list's length and end normally; then it is closed. 300 workers,
-  resident memory read 3 s after the last one, macOS x86-64, the build of the fix above, default thresholds:
+- **Found in 0.8.11, fixed in 0.8.11: with the JIT, a worker whose functions use a function literal the JIT
+  compiled was not freed when it ended, nor was such a `fogu:vm` context.** Found while measuring the
+  prototype of FDE M3 (`docs/architecture/fde-m3.md` §9.1). Each worker starts 4 `fg` tasks that build a list
+  of 2 000 ints in a local, run one statement, print the list's length and end normally; then it is closed.
+  300 workers, resident memory read 3 s after the last one, macOS x86-64, default thresholds:
 
   | The statement | JIT | `--engine=vm` | `--no-jit` |
   | --- | --- | --- | --- |
@@ -1081,11 +1081,21 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   | `[1, 2].map(fn(x) { return x })` | 61 KB | 9 KB | 0 |
   | `[1, 2].map(fn(x) { return [x].map(fn(y) { return y }) })` (two runs) | 63 KB | 9 KB | 0 |
 
-  The 5 KB of the first row is the machine code of the entry above. The tasks are finished, so the M3 gap
-  (suspended tasks) is not involved. 56–58 KB more is about what four of those lists take, which suggests
-  that each task's scope is kept; that is not verified. Not known yet: whether one thread that runs the same
-  code repeatedly also grows (only ended workers were measured); whether Linux behaves the same; which
-  function the JIT compiled or refused here, and what keeps the scope.
+  One thread running the same code 20 000 times did not grow: the cost was per ended worker. It needed the
+  function JIT (with `FOGU_JIT_CALLS` at a million, 5 KB), and it grew with the worker's program: 62, 111 and
+  248 KB with 0, 50 and 200 more top-level functions — the pattern of a worker whose globals are not freed.
+  The cause is the one of the fix above, one level down. FIR's session keeps each compiled function
+  (`Session::keep`); the literal's closure is the scope of the call that made it, whose parent is the
+  worker's global scope. `jit::forget_scope` let go only of the functions whose closure *is* the global
+  scope, so the literal stayed, held the globals from outside through its scope, and
+  `Environment::release_context` refused to break their cycle. `forget` (`crates/fogu-fir/src/runtime.rs`)
+  now lets go of every function whose closure is the released scope or a scope inside it (its chain of
+  parents). After the fix: 9 KB per worker (11 KB with 200 more functions: it no longer grows with the
+  program); a `fogu:vm` context whose function maps with a literal, 146 KB → 6 KB per context. The VM's
+  9–10 KB did not change and does not grow with the program: the machine code of the entry above.
+  `tests/stress/worker_ends.fg` (a round whose worker function calls `map` with a literal; HEAD before the fix
+  printed "flat false" with the JIT) and `tests/stress/vm_context_ends.fg` (new; 2 000 contexts, 293 MB
+  before, 13 MB after with the JIT, 22 MB with the VM).
 - **Found in 0.8.11, present in 0.8.10, fixed in 0.8.11: the JIT compiled a loop whose frame state gives a variable
   the wrong type, and the process died in Cranelift.** Found by `tests/stress/engines_diff.py` (one program in 2 000, seed
   125, with the JIT and with the VM, which uses it; the interpreter and the VM without the JIT run it). Reduced:

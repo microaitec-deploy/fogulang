@@ -1,0 +1,42 @@
+// `fogu:vm` contexts created and dropped one after another, each running a program of
+// 100 functions, a list of 2 000 ints and a function that maps with a function literal,
+// called often enough for the JIT to compile both: memory stays bounded. Until a fix of
+// 0.8.11, the compiled literal kept the context's whole program (about 146 KB a
+// context). What is left is the machine code of each context's compiled functions,
+// about 10 KB a context (docs/analysis.md), hence a bound and not a flat line.
+// (Measured with /proc/self/statm where there is one, else with ps; -1: it only runs.)
+import vm from "fogu:vm"
+import fs from "fogu:fs"
+import process from "fogu:process"
+
+fn rss_kb() {
+    if fs.exists("/proc/self/statm") {
+        const fields = fs.readText("/proc/self/statm")?.split(" ")
+        return int(fields[1]) * 4
+    }
+    const r, err = process.run("ps", ["-o", "rss=", "-p", str(process.pid)])
+    if err != nil || !r.ok { return -1 }
+    return int(r.stdout.trim())
+}
+
+let code = "let big = []\nfor i in 0..2000 { big.push(i) }\n"
+code = code + "fn f(n) { return [n, 2].map(fn(x) { return x + len(big) })[0] }\n"
+for i in 0..100 { code = code + "fn p" + str(i) + "(a) { return a + 1 }\n" }
+code = code + "f(1) + f(2) + f(3)"
+
+fn round(n) {
+    let sum = 0
+    for i in 0..n {
+        let ctx = vm.createContext()
+        sum = sum + ctx.run(code)?
+    }
+    return sum
+}
+
+round(200)
+const before = rss_kb()
+const s = round(2000)
+const after = rss_kb()
+print(s)
+// 2 000 contexts used to keep about 290 MB
+print("bounded", before < 0 || after - before < 50000)

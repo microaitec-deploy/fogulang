@@ -83,6 +83,11 @@ note comes before any architectural change; nothing below is a capability until 
   now lets go of the functions of a scope that ends: 1 000 such workers, 92 MB → 4.9 MB (macOS). About 5 KB of
   machine code per worker and 10 KB per context is still left (`docs/analysis.md`). `tests/stress/worker_ends.fg`,
   `tests/spec/jit_vm_contexts.fg`.
+- **The same, when the compiled function was a function literal** (one passed to `map`, say): the literal
+  holds the scope of the call that made it, inside the program's globals, and kept them all — about 61 KB per
+  worker with a program of a few functions, plus about 1 KB per top-level function; 146 KB per `fogu:vm`
+  context. 9 KB and 6 KB after the fix (macOS, the machine code above). `tests/stress/worker_ends.fg`,
+  `tests/stress/vm_context_ends.fg`.
 - **A crash of the default engine, present in 0.8.9 and 0.8.10:** a function with a `match` in which one arm
   binds a name and another does not (`n if n > 0 => …` followed by `_ => …`) stopped the program with a panic
   in `crates/fogu-fir` (`index out of bounds`, `lower.rs`) when the JIT compiled it — at its third call with the

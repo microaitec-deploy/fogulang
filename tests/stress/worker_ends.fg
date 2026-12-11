@@ -3,8 +3,10 @@
 // ends (before 0.8.11 every ended worker left about 31 KB, plus about 1 KB per
 // top-level function of its program). Workers are created and ended one after
 // another, closed or dropped, called or not, with a function the JIT compiled or
-// not: memory stays flat. (Until a later fix of 0.8.11, a worker whose function was
-// compiled was not freed: about 37 KB, plus about 1 KB per top-level function.)
+// not, with a function literal the JIT compiled or not: memory stays flat. (Until
+// fixes of 0.8.11, a worker whose function, or a function literal of one of its
+// functions, was compiled was not freed: about 37 KB, plus about 1 KB per top-level
+// function.)
 // (Measured with /proc/self/statm where there is one, else with ps; -1: it only runs.)
 // A worker that still has tasks when it ends is not covered: those tasks are not
 // freed yet (docs/analysis.md).
@@ -23,7 +25,7 @@ fn rss_kb() {
 }
 
 // a program of 50 functions, a closure and a constant list
-let code = "fn echo(x) { return x }\nconst g = fn(a) { return a + 1 }\nconst items = [1, 2, 3, \"abc\"]\n"
+let code = "fn echo(x) { return x }\nfn lit(x) { return [x, 1].map(fn(y) { return y })[0] }\nconst g = fn(a) { return a + 1 }\nconst items = [1, 2, 3, \"abc\"]\n"
 for i in 0..50 { code = code + "fn f" + str(i) + "(a, b) { const c = a + b\n return c * 2 }\n" }
 
 fn round(n, how) {
@@ -33,6 +35,8 @@ fn round(n, how) {
         if how != "nocall" { sum = sum + w.call("echo", i)? }
         // called again: the JIT compiles `echo` at its default thresholds
         if how == "hot" { sum = sum + w.call("echo", i)? }
+        // a function literal compiled: its scope is inside the worker's globals
+        if how == "literal" { sum = sum + w.call("lit", i)? + w.call("lit", i)? }
         if how != "drop" { w.close() }
     }
     return sum
@@ -44,7 +48,8 @@ const a = round(1000, "close")
 const b = round(1000, "drop")
 const c = round(1000, "nocall")
 const d = round(1000, "hot")
+const e = round(1000, "literal")
 const after = rss_kb()
-print(a, b, c, d)
-// 4 000 workers used to keep about 330 MB
+print(a, b, c, d, e)
+// 5 000 workers used to keep about 420 MB
 print("flat", before < 0 || after - before < 20000)
