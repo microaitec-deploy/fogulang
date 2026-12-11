@@ -134,17 +134,22 @@ prototype and by a test:
    local `fn`, a function literal passed down) is freed by `Environment::release` on the normal return, which
    breaks that cycle. An unwind drops the scope without that step, and the cycle stays: in the prototype a
    task with a local closure left its scope behind (248 KB per worker against 6 KB without the closure, §9).
-   The call path needs a guard that does the same release when the frame is left by an unwind. It is on
-   every call, so its cost is measured on `bench/` before it is kept (`fde.md` §3: a program that starts no
-   worker pays nothing). If the guard costs, the alternative is to break those cycles by walking the scopes
-   reachable from the task before dropping it.
+   Blocks, loops and the VM already end their scopes in a `Drop` (`ScopeEnd`, `LoopScope`, the VM's
+   `Scopes`), which runs during an unwind. Only the tree-walker's call scope (`call_fn`, `call_struct_fn`)
+   is released by a statement after `run_body`. The guard moves that release into a `Drop` (`CallEnd`,
+   holding the scope in a `ManuallyDrop`). Prototyped (§9): it closes the leak on the three engines and
+   costs no instructions on `bench/`.
 6. **Ending costs time, on the worker's thread.** Unwinding is slow: on macOS, about 0.13 ms per suspended
    task with a shallow stack, and about 30 µs more per interpreter frame on it (25 ms for 4 tasks 200 calls
    deep, §9). It runs on the worker's own thread after its last call, so no caller waits for it. But a
    creator that starts and ends workers faster than that has more threads alive than it thinks, each
    holding its memory until it has finished. `w.done` is written after this step (§3.1), so a program that
-   waits for it waits for the memory to be freed too. Measured on Linux before the design is final
-   (its unwinder is a different one).
+   waits for it waits for the memory to be freed too. On Linux the unwind is about five times faster per
+   frame than on macOS (§9).
+7. **What a task holds outside memory is released too.** On Linux, after the drop, about one listening
+   socket in seven of the dropped tasks stayed open (§9); without the drop every one stays open. Why is not
+   known. A resource held by a task (a socket, a file, a child process) must be released by its value's
+   `Drop` when the task is dropped, and a test counts the process's descriptors.
 
 **B. Cancel them cooperatively.** Every wait of every task returns an error ("the worker ended"), and the
 scheduler runs until each task returns. Fogu code then runs after the end — error handlers, a loop that
@@ -218,8 +223,8 @@ On the three engines (the interpreter, the JIT, `--engine=vm`), macOS and Linux:
 
 ## 7. Order of the work
 
-1. **Prototype of §3.5 A, measured** — done on macOS (§9); A is kept, with A.5 and A.6. Still to measure
-   with it: the same programs on Linux, and the cost of A.5's guard.
+1. **Prototype of §3.5 A, measured** — done on macOS and Linux, with A.5's guard (§9); A is kept, with
+   A.5, A.6 and A.7. Still open: the sockets of A.7.
 2. §3.3 (calls are always answered): small, independent, testable alone.
 3. §3.1, §3.2 and §3.4 (reason, `w.done`, failures end the worker), with the decisions of §8.
 4. §3.6 (thread joined and counted).
@@ -265,3 +270,37 @@ wait, then closed; resident memory per worker, measured after the last worker.
   caught the unwind and `qsort` went on (A.1).
 - The macOS `leaks` tool sees none of this: Fogu allocates with mimalloc, whose memory `vmmap` labels by
   its tag (`IOAccelerator` here), not as `MALLOC`.
+
+### 9.1 Linux and the guard of A.5 (2026-12-11)
+
+Linux x86-64 in a Lima VM (4 vCPUs), the same programs; the binaries built in the VM from the same tree,
+with the guard of A.5 and the drop. Resident memory per worker after 3 s, 300 workers, the interpreter:
+
+| The tasks wait on | Forgotten (today) | Dropped, with the guard |
+| --- | --- | --- |
+| a timer, a channel receive, a lock | 277 KB | 4–5 KB |
+| a `fogu:vm` script waiting on a timer | 318 KB | 3 KB |
+| a channel, after a local closure that captures the task's scope | 279 KB | 4 KB |
+| a channel, inside `map` calling closures | 295 KB | 3 KB |
+| a channel, 200 calls deep | 1 634 KB | 17 KB |
+
+- On macOS, with the guard, the local-closure case went from 248 KB to 3–8 KB per worker on the three
+  engines.
+- Time of the drop on Linux (median over 70 workers): 0.44 ms for 4 tasks 0 calls deep, 1.5 ms 50 deep,
+  5 ms 200 deep, 10 ms 400 deep: about 6 µs per interpreter frame, against about 30 µs on macOS.
+- Sockets: 100 / 200 / 400 workers whose task waited in `accept`, then closed. The process kept 15–22, 24 and
+  51–55 more descriptors than at the start with the drop (two runs where two are given) (the same after 10 s), and 106 for 100 workers without
+  it. With 300 workers of 4 such tasks, the run without the drop stopped at the limit of 1 024 descriptors.
+  The run with it stopped there too, so on Linux that case was not measured (A.7).
+- Cost of the guard, instructions counted with callgrind, the build before against the build with the
+  guard: `callbacks` +0.002% (−0.12% without the JIT), `fib` without the JIT +281 instructions of 15.75 G,
+  `records`, `dispatch`, `sort`, `strings` within 0.01%; the outputs identical. On macOS, interleaved wall
+  time over every program of `bench/`, three engines: within the noise of that run, `callbacks` +2.1% on
+  the minimum, which the instruction count does not show.
+- The remainder 200 calls deep is not a leak of the drop. On macOS it ranged from 47 to 292 KB per worker
+  between identical runs. It followed the most worker threads alive at once (11 to 46, in mimalloc's
+  statistics at exit), and the memory mimalloc kept committed followed them (63 to 191 MB). Each of those
+  threads was still unwinding (A.6).
+- Found on the way, not part of M3: with the JIT, a worker whose task calls `map` with a function literal
+  that calls `map` with another leaks about 63 KB, also when the task ends normally. With the VM it leaks
+  9 KB, without the JIT nothing. It reproduces on the build before the prototype.
