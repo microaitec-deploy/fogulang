@@ -2640,7 +2640,7 @@ import cron from "fogu:cron"
 
 Jobs run when the program calls `cron.tick()` (typically in its main loop). `tick()` runs the jobs that are due one after the other and returns when they have ended: two runs of a job never overlap, and a job slower than its interval skips the runs it missed instead of queuing them. A `tick()` with nothing due costs one comparison, whatever the number of jobs.
 
-- `cron.every(interval, fn)` → CronJob — A job every `interval` (duration, ms or a str like `"2s"`; at least 1 ms). Returns the job (below).
+- `cron.every(interval, fn)` → CronJob — A job every `interval` (duration, ms or a str like `"2s"`; at least 1 ms). The interval is measured on the monotonic clock: setting the system clock does not make the job late or early, and on Linux and macOS time the machine spends asleep does not count (a `schedule` job follows the calendar instead). Returns the job (below).
 - `cron.schedule(expression, fn)` → CronJob — 5-field cron expression (`"*/5 * * * *"`), evaluated in UTC : each field is a list of `*`, `n` or `a-b`, each with an optional `/step`; month and weekday names (`JAN`, `MON-FRI`); weekday 7 is Sunday; the macros `@yearly @monthly @weekly @daily @hourly`. When both day of month and day of week are restricted, a day matches either (as in Vixie cron). An invalid expression, one that never matches a date (`0 0 31 2 *`) or `L W # ?` stops the program.
 - `cron.tick()` → int — Runs the jobs that are due; returns how many ran.
 - `cron.list()` → list — Job names (`every(10ms)`, the cron expression…).

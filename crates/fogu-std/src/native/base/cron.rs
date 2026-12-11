@@ -18,6 +18,12 @@
 //! the interval that is still ahead). A `tick()` with nothing due costs one
 //! comparison, whatever the number of jobs.
 //!
+//! Clocks: an interval (`every`) is measured on the monotonic clock, so setting
+//! the system clock (NTP correcting a drift, a VM resuming) does not make
+//! `every` jobs late or early; on Linux and macOS the time the machine spends
+//! asleep does not count toward an interval either. A cron expression
+//! (`schedule`) names times of the calendar and follows the wall clock.
+//!
 //! Since the runtime is synchronous and `Value` is not `Send`, the scheduler
 //! does **not** run in the background on its own: the Fogu program must call
 //! `cron.tick()` periodically (e.g. inside `while true { cron.tick(); time.delay(100ms) }`).
@@ -39,7 +45,7 @@
 use std::cell::RefCell;
 use ahash::AHashMap as HashMap;
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::runtime::value::{ModuleValue, Value};
 
@@ -54,22 +60,48 @@ thread_local! {
     /// `cron.stop()`: no job runs until `cron.start()`.
     static STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static NEXT_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
-    /// When the first running job is due, so that a `tick()` before it costs
-    /// one comparison whatever the number of jobs. `UNKNOWN` after anything
-    /// that may have changed it: the next `tick()` looks at every job.
-    static EARLIEST: std::cell::Cell<i64> = const { std::cell::Cell::new(UNKNOWN) };
+    /// When the first running `every` job is due (monotonic clock) and the
+    /// first running `schedule` job (wall clock), so that a `tick()` before
+    /// them costs one comparison whatever the number of jobs. `UNKNOWN` after
+    /// anything that may have changed them: the next `tick()` looks at every job.
+    static EARLIEST_MONO: std::cell::Cell<i64> = const { std::cell::Cell::new(UNKNOWN) };
+    static EARLIEST_WALL: std::cell::Cell<i64> = const { std::cell::Cell::new(UNKNOWN) };
 }
 
 const UNKNOWN: i64 = i64::MIN;
 
 /// A job was added, removed, stopped, started or given another time.
 fn changed() {
-    EARLIEST.with(|e| e.set(UNKNOWN));
+    EARLIEST_MONO.with(|e| e.set(UNKNOWN));
+    EARLIEST_WALL.with(|e| e.set(UNKNOWN));
+}
+
+/// The two clocks, in milliseconds: an `every` job's times are on `mono`, a
+/// `schedule` job's on `wall` (see the module's documentation).
+#[derive(Clone, Copy)]
+struct Now {
+    wall: i64,
+    mono: i64,
+}
+
+impl Now {
+    fn read() -> Now {
+        Now { wall: wall_ms(), mono: mono_ms() }
+    }
+
+    /// The clock `kind`'s times are on.
+    fn of(self, kind: &JobKind) -> i64 {
+        match kind {
+            JobKind::Every { .. } => self.mono,
+            JobKind::Schedule { .. } => self.wall,
+        }
+    }
 }
 
 pub struct Job {
     pub kind: JobKind,
     pub func: Value,           // Value::Fn or Value::NativeFn
+    /// on the job's clock: monotonic for `every`, wall for `schedule` (`Now::of`)
     pub next_run_ms: i64,
     pub name: String,
     /// what the handle `every` / `schedule` returned refers to
@@ -89,10 +121,10 @@ fn new_id() -> u64 {
 }
 
 /// When a job that starts waiting now runs for the first time.
-fn first_run(kind: &JobKind, now: i64) -> i64 {
+fn first_run(kind: &JobKind, now: Now) -> i64 {
     match kind {
-        JobKind::Every { interval_ms } => now.saturating_add(*interval_ms),
-        JobKind::Schedule { fields } => next_run_after(fields, now).unwrap_or(i64::MAX),
+        JobKind::Every { interval_ms } => now.mono.saturating_add(*interval_ms),
+        JobKind::Schedule { fields } => next_run_after(fields, now.wall).unwrap_or(i64::MAX),
     }
 }
 
@@ -118,7 +150,7 @@ impl Control {
 
     /// `start` only changes a job that is stopped: one that is running keeps
     /// its cadence. `restart` and `reset` start the wait over from now.
-    fn apply(self, job: &mut Job, now: i64) {
+    fn apply(self, job: &mut Job, now: Now) {
         match self {
             Control::Stop => job.running = false,
             Control::Start => {
@@ -143,7 +175,7 @@ impl Control {
 /// `cron.stop()` … `cron.reset()`: the scheduler and every job.
 fn control_all(c: Control) {
     changed();
-    let now = now_ms();
+    let now = Now::read();
     let was_stopped = STOPPED.with(|s| s.replace(c == Control::Stop));
     JOBS.with(|jobs| {
         for job in jobs.borrow_mut().iter_mut() {
@@ -219,7 +251,7 @@ impl FoguObject for JobHandle {
             return Err(format!("method '{}' does not exist on CronJob", method));
         };
         changed();
-        let now = now_ms();
+        let now = Now::read();
         match self.with(|j| c.apply(j, now)) {
             Some(()) => Ok(Value::Nil),
             None => Err(format!("CronJob.{}(): the job '{}' was removed", method, self.name)),
@@ -263,7 +295,7 @@ pub fn build() -> ModuleValue {
             let ms = as_ms(&args[0])?;
             let func = args[1].clone();
             ensure_callable(&func)?;
-            let now = now_ms();
+            let now = mono_ms();
             let name = format!("every({}ms)", ms);
             let id = new_id();
             let job = handle(id, &name);
@@ -298,7 +330,7 @@ pub fn build() -> ModuleValue {
             let func = args[1].clone();
             ensure_callable(&func)?;
             let fields = parse_cron(&expr)?;
-            let now = now_ms();
+            let now = wall_ms();
             let next = next_run_after(&fields, now).ok_or_else(|| format!("the cron expression '{}' never matches a date", expr))?;
             let name = format!("schedule({})", expr);
             let id = new_id();
@@ -371,32 +403,71 @@ pub fn build() -> ModuleValue {
 /// can run the Fogu functions itself (natives cannot call Fogu code).
 ///
 pub fn take_ready_jobs() -> Vec<Value> {
-    let mut ready_funcs = Vec::new();
     // `cron.stop()`: nothing runs, and nothing is rescheduled
     if STOPPED.with(|s| s.get()) {
-        return ready_funcs;
+        return Vec::new();
     }
-    let now = now_ms();
-    // nothing is due yet: no job is looked at
-    let earliest = EARLIEST.with(|e| e.get());
-    if earliest != UNKNOWN && now < earliest {
-        return ready_funcs;
+    // nothing is due yet: no job is looked at, and a clock is read only while a
+    // job on it waits
+    let (mono_due, wall_due) = (EARLIEST_MONO.with(|e| e.get()), EARLIEST_WALL.with(|e| e.get()));
+    if mono_due != UNKNOWN {
+        let idle = if mono_due == i64::MAX {
+            wall_due == i64::MAX || wall_ms() < wall_due
+        } else {
+            let mono = mono_ms();
+            // with both kinds waiting, the wall clock is read once per millisecond:
+            // a cron expression names minutes, and two clock reads per tick cost a
+            // tight loop of ticks 14% (macOS)
+            mono < mono_due && (wall_due == i64::MAX || wall_within_ms(mono) < wall_due)
+        };
+        if idle {
+            return Vec::new();
+        }
     }
-    let mut next = i64::MAX;
+    take_ready_at(Now::read())
+}
+
+/// The wall clock, read again only when the monotonic clock has moved on to
+/// another millisecond since the last reading.
+fn wall_within_ms(mono: i64) -> i64 {
+    thread_local! {
+        static SEEN: std::cell::Cell<(i64, i64)> = const { std::cell::Cell::new((i64::MIN, 0)) };
+    }
+    SEEN.with(|seen| {
+        let (at, wall) = seen.get();
+        if at == mono {
+            return wall;
+        }
+        let wall = wall_ms();
+        seen.set((mono, wall));
+        wall
+    })
+}
+
+/// The jobs due at `now`, rescheduled: what `take_ready_jobs` does once it
+/// has read the clocks (the tests give it their own).
+fn take_ready_at(now: Now) -> Vec<Value> {
+    let mut ready_funcs = Vec::new();
+    let (mut next_mono, mut next_wall) = (i64::MAX, i64::MAX);
     JOBS.with(|jobs| {
         for job in jobs.borrow_mut().iter_mut() {
             if !job.running {
                 continue;
             }
-            if job.next_run_ms <= now {
+            let t = now.of(&job.kind);
+            if job.next_run_ms <= t {
                 ready_funcs.push(job.func.clone());
-                job.next_run_ms = next_after(job, now);
+                job.next_run_ms = next_after(job, t);
                 job.runs += 1;
             }
-            next = next.min(job.next_run_ms);
+            match job.kind {
+                JobKind::Every { .. } => next_mono = next_mono.min(job.next_run_ms),
+                JobKind::Schedule { .. } => next_wall = next_wall.min(job.next_run_ms),
+            }
         }
     });
-    EARLIEST.with(|e| e.set(next));
+    EARLIEST_MONO.with(|e| e.set(next_mono));
+    EARLIEST_WALL.with(|e| e.set(next_wall));
     ready_funcs
 }
 
@@ -406,11 +477,19 @@ pub fn _unused_marker() {}
 
 // ---------- Helpers ----------
 
-fn now_ms() -> i64 {
+/// The calendar's time: what a cron expression is matched against.
+fn wall_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Milliseconds on the monotonic clock since its first reading in the
+/// process: what intervals are measured on.
+fn mono_ms() -> i64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as i64
 }
 
 /// Parses a duration: accepts `Value::Duration`, `Value::Int` (ms) or a
@@ -660,7 +739,8 @@ fn _unused(_: NativeObjectRef) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{next_run_after, parse_cron};
+    use super::{changed, first_run, next_run_after, parse_cron, take_ready_at, Job, JobKind, Now, JOBS};
+    use crate::runtime::value::Value;
 
     const DAY: i64 = 86_400_000;
 
@@ -697,5 +777,36 @@ mod tests {
         let f = parse_cron("* * * * *").unwrap();
         assert_eq!(next_run_after(&f, 59_999), Some(60_000));
         assert_eq!(next_run_after(&f, 60_000), Some(120_000));
+    }
+
+    fn job(kind: JobKind, tag: i64, now: Now) -> Job {
+        let next_run_ms = first_run(&kind, now);
+        Job { kind, func: Value::Int(tag), next_run_ms, name: String::new(), id: tag as u64, running: true, runs: 0 }
+    }
+
+    fn tags(v: Vec<Value>) -> Vec<i64> {
+        v.into_iter().map(|f| if let Value::Int(n) = f { n } else { -1 }).collect()
+    }
+
+    #[test]
+    fn every_ignores_the_system_clock_and_schedule_follows_it() {
+        // 2026-12-12 12:00:00 UTC on the wall clock; the monotonic clock at 0
+        let start = Now { wall: 1_797_076_800_000, mono: 0 };
+        JOBS.with(|j| {
+            let mut j = j.borrow_mut();
+            j.clear();
+            j.push(job(JobKind::Every { interval_ms: 100 }, 1, start));
+            j.push(job(JobKind::Schedule { fields: parse_cron("0 * * * *").unwrap() }, 2, start));
+        });
+        changed();
+        // the system clock is set back 88 ms while 130 ms pass: the interval is due
+        assert_eq!(tags(take_ready_at(Now { wall: start.wall - 88 + 130, mono: 130 })), vec![1]);
+        // set forward an hour while 50 ms pass: the expression's hour has come, the interval's has not
+        assert_eq!(tags(take_ready_at(Now { wall: start.wall + 3_600_000, mono: 180 })), vec![2]);
+        // the interval keeps its cadence on its own clock: 200, then 300
+        assert_eq!(tags(take_ready_at(Now { wall: start.wall - 7_200_000, mono: 200 })), vec![1]);
+        assert_eq!(tags(take_ready_at(Now { wall: start.wall - 7_200_000, mono: 299 })), Vec::<i64>::new());
+        assert_eq!(tags(take_ready_at(Now { wall: start.wall - 7_200_000, mono: 300 })), vec![1]);
+        JOBS.with(|j| j.borrow_mut().clear());
     }
 }

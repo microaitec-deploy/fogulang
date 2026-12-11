@@ -3472,7 +3472,7 @@ export const REFERENCE: Record<string, RefData> = {
      [
       "cron.every(interval, fn)",
       "CronJob",
-      "A job every <code>interval</code> (duration, ms or a str like <code>\"2s\"</code>; at least 1 ms). Returns the job (below)."
+      "A job every <code>interval</code> (duration, ms or a str like <code>\"2s\"</code>; at least 1 ms). The interval is measured on the monotonic clock: setting the system clock does not make the job late or early, and on Linux and macOS time the machine spends asleep does not count (a <code>schedule</code> job follows the calendar instead). Returns the job (below)."
      ],
      [
       "cron.schedule(expression, fn)",

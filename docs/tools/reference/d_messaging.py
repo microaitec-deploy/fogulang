@@ -39,7 +39,7 @@ print(bus.emit("nobody-listens"), bus.eventNames())
         "blocks": [
             {
                 "api": [
-                    ("cron.every(interval, fn)", "CronJob", "A job every <code>interval</code> (duration, ms or a str like <code>\"2s\"</code>; at least 1 ms). Returns the job (below)."),
+                    ("cron.every(interval, fn)", "CronJob", "A job every <code>interval</code> (duration, ms or a str like <code>\"2s\"</code>; at least 1 ms). The interval is measured on the monotonic clock: setting the system clock does not make the job late or early, and on Linux and macOS time the machine spends asleep does not count (a <code>schedule</code> job follows the calendar instead). Returns the job (below)."),
                     ("cron.schedule(expression, fn)", "CronJob", "5-field cron expression (<code>\"*/5 * * * *\"</code>), evaluated in <b>UTC</b>: each field is a list of <code>*</code>, <code>n</code> or <code>a-b</code>, each with an optional <code>/step</code>; month and weekday names (<code>JAN</code>, <code>MON-FRI</code>); weekday 7 is Sunday; the macros <code>@yearly @monthly @weekly @daily @hourly</code>. When both day of month and day of week are restricted, a day matches either (as in Vixie cron). An invalid expression, one that never matches a date (<code>0 0 31 2 *</code>) or <code>L W # ?</code> stops the program."),
                     ("cron.tick()", "int", "Runs the jobs that are due; returns how many ran."),
                     ("cron.list()", "list", "Job names (<code>every(10ms)</code>, the cron expression…)."),

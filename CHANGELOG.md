@@ -65,6 +65,12 @@ note comes before any architectural change; nothing below is a capability until 
 
 ### Fixed
 
+- **`cron.every` measured its intervals on the wall clock**, present in 0.8.10 and before: setting the system clock
+  back (NTP correcting a drift, a VM resuming) made `every` jobs late by that much, and forward ran them at once.
+  Intervals are now measured on the monotonic clock; `cron.schedule` keeps following the calendar. On Linux and
+  macOS the time the machine spends asleep no longer counts toward an interval: on waking, an `every` job waits the
+  rest of its interval instead of running at once. An idle `tick()` still looks at no job. Unit test in
+  `crates/fogu-std/src/native/base/cron.rs`.
 - **A `sync.Worker` that ended left its program's globals in memory**, present in 0.8.10 and before: about
   31 KB per worker, plus about 1 KB per top-level function or closure of its program, whether it was closed or
   dropped. The program's functions and its globals hold each other; the worker's thread now breaks that cycle
