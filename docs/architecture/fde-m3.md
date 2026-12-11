@@ -1,0 +1,267 @@
+# FDE M3 — The end of a worker
+
+| | |
+| --- | --- |
+| **Purpose** | Design of FDE's milestone M3 (`fde.md` §4: "failure is a value, also when nobody is calling"), and of the end of a worker it rests on: what ends a worker, how its creator learns it, what happens to calls still waiting and to the tasks the worker still had |
+| **Kind of change** | Architectural: the worker's thread loop, the end of a thread's scheduler, a channel fed from another thread (`engineering-principles.md`: this note, acceptance tests written first, measurements before and after, the full suite) |
+| **Status** | **Design. Nothing in this note is implemented.** A prototype of §3.5 A was measured (§9) and set aside. The decisions of §8 are open |
+| **Builds on** | M1 (a worker runs its scheduler; its tasks live between calls), `fde.md` §3 (invariants) |
+
+## 1. Scope
+
+In: the ways a worker ends (§3.1); `w.done` (§3.2); calls that were waiting when it ended (§3.3); what a
+failure inside the worker does to it (§3.4); freeing the tasks a worker still has when it ends (§3.5), the
+known gap of `docs/analysis.md` that M1 made common; the worker's thread after the end (§3.6).
+
+Out: restarting a worker (the supervision library, after M3); a shared channel whose peers are gone — the
+second bullet of M3 in `fde.md` — needs M2's `sync.Channel`, which does not exist yet (§3.7, decision Q6).
+
+## 2. What happens today (0.8.11 with M1)
+
+From `crates/fogu-std/src/native/base/sync.rs` and `crates/fogu-core/src/runtime/sched.rs`; the rows marked
+*run* were reproduced on macOS with the current build, the others are read from the code.
+
+| What happens | What the creator sees | The worker afterwards |
+| --- | --- | --- |
+| `w.close()`, or the `Worker` value dropped | nothing (`w.closed` is true after `close`) | runs the calls already queued, then ends; its remaining tasks are forgotten (`sched::shutdown`, `std::mem::forget`): their stacks and everything they hold stay, the program's globals included — about 65 KB per worker in `tests/stress/worker_lifecycle.fg` |
+| its top level fails | `sync.Worker(...)` returns the error | never started |
+| a called function returns an error or raises one | that call's error | goes on (correct: a call's error is not the worker's) |
+| native code panics during a call | that call: "the worker panicked" | **goes on**, with whatever state the panic left half-changed |
+| one of its `fg` tasks fails between calls (*run*) | nothing: the error goes to stderr, from the worker's thread | goes on |
+| the same under `--strict` (*run*) | the **whole process** ends (exit 1) | — |
+| it calls `process.exit(n)` (*run*) | the **whole process** ends with `n` | — |
+| native code panics in one of its tasks, between calls | nothing | the panic leaves the scheduler (corosensei passes a coroutine's panic to its resumer) and ends the thread; the calls queued are dropped unanswered, so a caller waiting for one is never answered — it waits, or the deadlock check reports it if nothing else can wake its thread. Read from the code, not reproduced |
+| the program's main task ends | — | the thread is detached (its handle is dropped at creation); the process exit ends it wherever it is |
+
+Two things in this table go against `fde.md` §1 rule 2, the reason M3 exists. A failure the creator was not
+calling for cannot be seen. Two failures inside a worker end the peer that asked, the whole process.
+
+## 3. Design
+
+### 3.1 How a worker ends
+
+A worker ends in exactly one of three ways, and the way is its **reason**:
+
+| Reason | When |
+| --- | --- |
+| `closed` | `w.close()`, or the last `Worker` value dropped: the calls already queued run, then it ends (as today) |
+| `failed` | native code panicked (in a call or in a task); an `fg` task of the worker failed under `--strict` (Q3); its scheduler could not go on |
+| `exited` | the worker's program asked to end: `process.exit(n)` inside a worker ends that worker, with `n`, not the process (Q2) |
+
+A failure ends the worker. Today a panic in a call answers that call and the worker goes on (§2), but the
+state the panic interrupted — a global half-updated, a `RefCell` left borrowed — cannot be trusted. Ending
+is the only answer that does not guess (Q1). An ordinary error in a call, or a task's error without
+`--strict`, is not a failure of the worker: the first goes to its caller, the second to stderr, as today.
+
+The reason is kept in a slot both threads see (`Arc`), written once by the worker's thread as its last act,
+after the steps of §3.5 and before the thread ends.
+
+### 3.2 `w.done`
+
+`w.done` is a channel of the creator's thread, the same `Value::Chan` that `select` and `for v in ch`
+already take. It yields the reason once, then reads as closed. The guarantees are the ones `fde.md` lists,
+each with a test (§5):
+
+- **Exactly once.** One value, then closed: a second receive returns what a closed channel returns.
+- **Kept, not missed.** A worker that ended before anyone looked still delivers: the reason waits in the
+  slot until the channel is read.
+- **In `select`** beside local channels (and, with M2, shared ones), and with `timeout(d)`.
+- **The reason tells `closed`, `failed` and `exited` apart** (its form: Q4).
+- **No end goes unreported.** Every path that ends the thread writes the slot, a panic that escapes the
+  scheduler included (the thread's body runs inside one `catch_unwind`, whose handler writes `failed`).
+
+Delivery works like `timeout(d)`, whose value is delivered when the channel is looked at
+(`ChanValue::poll_timer`). The channel holds the slot; a receive, or a `select`, looks at it first. The
+worker's thread, after writing the slot, wakes the creator's thread through that thread's `Signal`, so a task
+parked on `w.done` is woken by its gate.
+
+`w.done` is made the first time it is read: a worker nobody watches pays for one `Arc` slot, nothing else.
+
+Waiting on `w.done` is waiting for another thread, so it is not a deadlock while the worker lives. While a
+`w.done` is being waited on, it counts as work in flight, as an `IoGuard` does, and the creator's deadlock
+check sleeps instead of reporting.
+
+### 3.3 Calls that were waiting
+
+- A call queued before `close` still runs (compatibility with M1).
+- A call queued when the worker **fails or exits** is not run. Its caller gets
+  `Worker.call <name>: the worker stopped (<reason>)`.
+- A call made after the end gets the same error at once: the queue's receiver is gone.
+- No caller is left waiting: `Call` gets a `Drop` that answers its slot with that error if nothing answered
+  it, so a call dropped on any path (the thread unwinding, the queue dropped) is still answered.
+
+### 3.4 Failures inside the worker
+
+- A panic of native code in a call ends the worker as `failed` (Q1). The call that hit it gets "the worker
+  panicked", as today; the calls behind it get §3.3's error.
+- A panic of native code in a task: the same, through the `catch_unwind` of §3.2.
+- `--strict` in a worker ends the worker (`failed`), not the process (Q3). In the main program it still
+  ends the process.
+- `process.exit(n)` in a worker ends the worker (`exited`, `n`), not the process (Q2). `process.exit` in the
+  main program is unchanged.
+
+### 3.5 Freeing the tasks a worker still has
+
+`sched::shutdown` forgets each suspended task because dropping one means unwinding its stack, and for the main
+program the process is about to exit anyway. A worker's thread is not about to exit the process: what the
+task holds stays forever. Three ways out:
+
+**A. Unwind them (recommended; the prototype of §9 supports it, with A.5 and A.6 added).** Dropping a corosensei `Coroutine` unwinds its
+stack (the `unwind` feature, on by default in 0.3.4; Fogu builds with `panic = unwind`). The coroutine is
+resumed with a forced-unwind panic, every frame's `Drop` runs, and no Fogu code runs: the tasks are
+*discarded*, as M1 says and as a program's tasks are at its end. What must hold, each checked by the
+prototype and by a test:
+
+1. **Every kind of frame a suspended task can have is unwindable.** The prototype unwound the interpreter's,
+   the VM's, the JIT's (thresholds lowered), native Rust frames (`map` calling back, `select`, a lock, a
+   socket's `accept`) and a `fogu:vm` script: no abort (§9). A callback of `fogu:ffi` is the exception.
+   It is entered from C, and `ffi.rs` catches every unwind at that boundary (unwinding into C would abort),
+   so the forced unwind is caught there and the C code goes on: in the prototype `qsort` returned normally
+   after the discard. Fogu code can then run, if C calls back again. So a task enters a marked state
+   while a `fogu:ffi` callback is on its stack (a counter around the entry). A marked task is forgotten,
+   as today, and counted (§6), never unwound.
+2. **No `catch_unwind` swallows the forced unwind.** Three sites can run inside a task: `ffi.rs` (callbacks),
+   `http.rs` (handlers) and `rt.rs` (jobs). `http.rs` and `rt.rs` must recognise it and `resume_unwind` it.
+   `ffi.rs` cannot (A.1): its tasks are never unwound.
+3. **No `Drop` waits or panics.** A `Drop` that parks on the scheduler, or panics, during the unwind aborts
+   the process (a panic while panicking). Any `Drop` reached this way must not call the scheduler. The
+   scheduler is put in an "ending" state, and a wait asked for in it panics with a clear message in debug
+   builds.
+4. **The order is the reverse of the scheduler's.** Parked tasks first, then queued ones, one at a time,
+   each on its own stack. The values a task held are freed while the globals still exist; the globals go
+   last, by `release_context`, as today.
+5. **The cycles of the unwound frames are broken too.** A call's scope that a closure of its own holds (a
+   local `fn`, a function literal passed down) is freed by `Environment::release` on the normal return, which
+   breaks that cycle. An unwind drops the scope without that step, and the cycle stays: in the prototype a
+   task with a local closure left its scope behind (248 KB per worker against 6 KB without the closure, §9).
+   The call path needs a guard that does the same release when the frame is left by an unwind. It is on
+   every call, so its cost is measured on `bench/` before it is kept (`fde.md` §3: a program that starts no
+   worker pays nothing). If the guard costs, the alternative is to break those cycles by walking the scopes
+   reachable from the task before dropping it.
+6. **Ending costs time, on the worker's thread.** Unwinding is slow: on macOS, about 0.13 ms per suspended
+   task with a shallow stack, and about 30 µs more per interpreter frame on it (25 ms for 4 tasks 200 calls
+   deep, §9). It runs on the worker's own thread after its last call, so no caller waits for it. But a
+   creator that starts and ends workers faster than that has more threads alive than it thinks, each
+   holding its memory until it has finished. `w.done` is written after this step (§3.1), so a program that
+   waits for it waits for the memory to be freed too. Measured on Linux before the design is final
+   (its unwinder is a different one).
+
+**B. Cancel them cooperatively.** Every wait of every task returns an error ("the worker ended"), and the
+scheduler runs until each task returns. Fogu code then runs after the end — error handlers, a loop that
+retries its receive — and the end of the worker would print one error per task. Bounding it needs a budget,
+and a task still alive past it is forgotten anyway. Rejected as the default: "discarded" would mean "run a
+little more".
+
+**C. Keep forgetting.** The gap stays, and grows with M1: about 65 KB per worker that had a waiting task.
+Not acceptable for supervision, which restarts workers.
+
+The main program's end is not changed: its tasks are still forgotten (the process exits).
+
+### 3.6 The thread
+
+- The worker keeps its thread's `JoinHandle`. `close` does not join (it never blocked, and must not start
+  to): the handle is joined by the next creation or by the end of the program, whichever comes first, once
+  the reason has been written.
+- At the main program's end the process still exits without waiting for a worker in the middle of a call
+  (as now, as Go). A worker whose end was asked for (`closed`) and whose reason is written has no thread
+  left.
+- A count of live worker threads is kept for tests (`fde.md` §6: "no thread left running after the program
+  ends (counted)"). How it is read is Q5.
+
+### 3.7 Shared channels (with M2)
+
+The second bullet of M3: a shared channel whose every peer on the other side is gone — a receive ends as on a
+closed channel, a send returns an error, "gone" counted per thread. It needs `sync.Channel` (M2). This note
+fixes only what M2 must keep: a worker that ends releases its holds on shared channels in §3.5's step, and
+the reason is written after, so a creator that sees `w.done` can rely on the peers' count being final.
+
+## 4. Compatibility
+
+| Change | Who could notice |
+| --- | --- |
+| a panic in a call ends the worker (Q1) | a program that went on calling a worker after "the worker panicked": its next calls get §3.3's error |
+| `process.exit` in a worker ends the worker (Q2) | a program that used a worker's `process.exit` to end the whole process |
+| `--strict` in a worker ends the worker (Q3) | a program run with `--strict` that relied on a worker's task error ending the process |
+| tasks unwound at the end (§3.5 A) | nobody, if correct: their `Drop`s run where they never ran; memory stops growing |
+| `w.done` (new field), `Worker.call` error after an end | nobody: new |
+
+## 5. Acceptance tests (written before the code)
+
+On the three engines (the interpreter, the JIT, `--engine=vm`), macOS and Linux:
+
+- **Each way to end, each way to see it.** `closed` (close, drop), `failed` (a panic in a call, in a task —
+  through a test-only native that panics, Q5 —; `--strict`), `exited` (`process.exit(n)`). Each one is
+  observed by `w.done`, by a call pending at the end, and by a call made after it.
+- **`w.done` guarantees.** Exactly once (a second receive is closed); read after the end (the worker ended,
+  then the creator waited 100 ms, then read); in `select` with a local channel and with `timeout`; three
+  workers ending in an order the test chooses, read through one `select` loop, every reason once.
+- **No caller left waiting.** 8 tasks with calls queued on a worker that fails: each gets the error.
+- **Memory.** `tests/stress/worker_lifecycle.fg` — today about 65 KB per worker, linear — flat on the three
+  engines, with tasks waiting on a timer, on a channel, on a lock and on I/O at the end. The same with tasks
+  inside a JIT-compiled function and inside a VM function. `worker_ends.fg` unchanged.
+- **Frames that cannot unwind.** A task waiting inside a `fogu:ffi` callback when its worker ends: the
+  process does not abort, the task is forgotten and counted.
+- **Threads.** After 1 000 workers created, closed and their `w.done` read: zero live worker threads.
+- **Unchanged.** The spec suite, `tests/stress`, `engines_diff.py`.
+
+## 6. Measurements
+
+- Every program of `bench/`, three engines, against the build before M3, with an A/A control (`fde.md` §3: a
+  program without workers pays nothing). The hot paths are not touched by the design, so a difference must be
+  explained (instruction counts if it is a layout effect).
+- The time to end a worker with 0, 10, 1 000 and 100 000 suspended tasks, and its memory after.
+- Memory of `worker_lifecycle.fg` over 300 s (before: 4.5 GB).
+- The cost of a worker nobody watches, and of one whose `w.done` is waited on in a `select` with 1, 10, 100
+  workers.
+- Tasks forgotten instead of unwound (§3.5 A.1): counted, and reported in `docs/analysis.md` with what held
+  them.
+
+## 7. Order of the work
+
+1. **Prototype of §3.5 A, measured** — done on macOS (§9); A is kept, with A.5 and A.6. Still to measure
+   with it: the same programs on Linux, and the cost of A.5's guard.
+2. §3.3 (calls are always answered): small, independent, testable alone.
+3. §3.1, §3.2 and §3.4 (reason, `w.done`, failures end the worker), with the decisions of §8.
+4. §3.6 (thread joined and counted).
+5. The tests of §5 and the measurements of §6, then the record in `docs/analysis.md` with the four states
+   kept apart.
+
+## 8. Open decisions
+
+| | Question | Recommended |
+| --- | --- | --- |
+| Q1 | A panic of native code in a call: end the worker, or answer the call and go on (today)? | End it: its state cannot be trusted after a panic |
+| Q2 | `process.exit(n)` in a worker: end the worker, or the process (today)? | The worker (`exited`, `n`): a worker is an isolated unit; ending the process is the creator's choice, which it can make on `w.done`. One program of this repository relies on today's behaviour: the watchdog of `tests/stress/worker_lifecycle.fg` ends the process from a worker with `process.exit`; it would wait on `w.done` instead |
+| Q3 | `--strict` in a worker: end the worker, or the process (today)? | The worker (`failed`): the creator decides, as for Q2 |
+| Q4 | The form of the reason `w.done` yields | A map `{ reason: "closed" \| "failed" \| "exited", message: str, code: int }`: a program can match on `reason`; an error value would make "closed" look like a failure |
+| Q5 | How tests reach what a program should not: a native that panics, the count of live worker threads | Behind an environment variable that only the test suite sets (as `FOGU_FIR_CHECK`), not in `fogu:sync` |
+| Q6 | M3's second bullet needs M2's `sync.Channel` | Deliver it with M2, and record M3 as implemented without it, saying so |
+
+## 9. Prototype of §3.5 A (2026-12-11, macOS x86-64, not kept in the code)
+
+At a worker's end, `sched::discard()` dropped the worker's suspended tasks instead of forgetting them, behind
+an environment variable, so that one binary ran both ways. The patch and the programs are outside the repository.
+Each case: 500 workers (300 or 150 for some), each starting 4 tasks that hold a list of 2 000 ints and
+wait, then closed; resident memory per worker, measured after the last worker.
+
+| The tasks wait on | Forgotten (today) | Dropped |
+| --- | --- | --- |
+| a timer, a channel receive, a full channel, a lock, `select` | 350–359 KB | 5–8 KB |
+| a socket's `accept` | 366 KB | 12 KB |
+| a `fogu:vm` script waiting on a timer | 402 KB | 9 KB |
+| a channel, after a 200-call recursion that returned | 1 412 KB | 4 KB |
+| a channel, 200 calls deep (after 3 s, see A.6) | 1 642 KB | 48 KB |
+| a channel, after a local closure that captures the task's scope (A.5) | 281 KB | 248 KB |
+
+- The same cases with the JIT's thresholds lowered and with `--engine=vm`: every task of every worker
+  dropped (150 workers × 4 tasks per case), no abort, the same memory within a few KB.
+- Frames 20 calls deep, each holding its own list of 2 000 ints: 4 492 KB forgotten, 5 KB dropped. The
+  locals of the unwound frames are freed; only the cycles of A.5 are not.
+- Time of the drop (median over 70 workers): 0.5 ms for 4 tasks 0 calls deep, 5 ms 50 deep, 25 ms 200 deep,
+  55 ms 400 deep. Measured right after the last worker, memory 200 deep read 308 KB per worker: about 20
+  worker threads were still unwinding (mimalloc's statistics at exit: 19 threads alive). After 3 s, 48 KB.
+  What is left then is not explained.
+- A task waiting inside a `fogu:ffi` callback (`qsort` calling a Fogu comparator): no abort, but `ffi.rs`
+  caught the unwind and `qsort` went on (A.1).
+- The macOS `leaks` tool sees none of this: Fogu allocates with mimalloc, whose memory `vmmap` labels by
+  its tag (`IOAccelerator` here), not as `MALLOC`.
