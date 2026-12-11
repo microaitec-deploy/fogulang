@@ -301,6 +301,7 @@ with the guard of A.5 and the drop. Resident memory per worker after 3 s, 300 wo
   between identical runs. It followed the most worker threads alive at once (11 to 46, in mimalloc's
   statistics at exit), and the memory mimalloc kept committed followed them (63 to 191 MB). Each of those
   threads was still unwinding (A.6).
-- Found on the way, not part of M3: with the JIT, a worker whose task calls `map` with a function literal
-  that calls `map` with another leaks about 63 KB, also when the task ends normally. With the VM it leaks
-  9 KB, without the JIT nothing. It reproduces on the build before the prototype.
+- Found on the way, not part of M3: with the JIT, a worker whose tasks call `map` with a function literal
+  leaks about 61 KB (63 KB with a second `map` nested in the literal), also when the tasks end normally.
+  With the VM it leaks 9 KB, without the JIT nothing. It reproduces on the build before the prototype;
+  recorded in `docs/analysis.md`.

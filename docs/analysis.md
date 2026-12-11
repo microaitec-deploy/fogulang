@@ -1069,6 +1069,23 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   0.136.2, `memory/system.rs`), and a context's code is never released from the module that holds it. Inferred
   from the pattern, not measured directly. Until fixed, a program that creates and ends workers or contexts that
   run hot code grows by a few KB each time.
+- **Found in 0.8.11, not fixed, not examined: with the JIT, a worker whose tasks call `map` with a function
+  literal is not freed whole when it ends.** Found while measuring the prototype of FDE M3
+  (`docs/architecture/fde-m3.md` §9.1). Each worker starts 4 `fg` tasks that build a list of 2 000 ints in a
+  local, run one statement, print the list's length and end normally; then it is closed. 300 workers,
+  resident memory read 3 s after the last one, macOS x86-64, the build of the fix above, default thresholds:
+
+  | The statement | JIT | `--engine=vm` | `--no-jit` |
+  | --- | --- | --- | --- |
+  | `const z = 1` | 5 KB | 5 KB | 0 |
+  | `[1, 2].map(fn(x) { return x })` | 61 KB | 9 KB | 0 |
+  | `[1, 2].map(fn(x) { return [x].map(fn(y) { return y }) })` (two runs) | 63 KB | 9 KB | 0 |
+
+  The 5 KB of the first row is the machine code of the entry above. The tasks are finished, so the M3 gap
+  (suspended tasks) is not involved. 56–58 KB more is about what four of those lists take, which suggests
+  that each task's scope is kept; that is not verified. Not known yet: whether one thread that runs the same
+  code repeatedly also grows (only ended workers were measured); whether Linux behaves the same; which
+  function the JIT compiled or refused here, and what keeps the scope.
 - **Found in 0.8.11, present in 0.8.10, fixed in 0.8.11: the JIT compiled a loop whose frame state gives a variable
   the wrong type, and the process died in Cranelift.** Found by `tests/stress/engines_diff.py` (one program in 2 000, seed
   125, with the JIT and with the VM, which uses it; the interpreter and the VM without the JIT run it). Reduced:
