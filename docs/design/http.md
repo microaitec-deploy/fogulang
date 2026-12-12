@@ -7,7 +7,6 @@ Sources: [`src/native/http.rs`](../../src/native/http.rs),
 
 ```fogu
 import http from "fogu:http"
-import time from "fogu:time"
 
 http.serve(3000, fn(req) {          // req: method, path, query, headers, body, header(name), json()
     if req.path == "/health" {
@@ -15,7 +14,7 @@ http.serve(3000, fn(req) {          // req: method, path, query, headers, body, 
     }
     return http.text("not found", { status: 404, headers: { "X-App": "fogu" } })
 })
-while true { time.delay(100ms) }
+Fogu.signal.wait()
 
 // client
 const r = http.get("http://127.0.0.1:3000/health")?   // also post/put/delete(url, body)
