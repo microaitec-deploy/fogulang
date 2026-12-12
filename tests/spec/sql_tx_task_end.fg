@@ -1,0 +1,111 @@
+// A task that ends with a SQL transaction open: the transaction is rolled back and its
+// connection goes back to the pool. Before, the connection stayed out for ever: with a pool
+// of two, two failed requests left every later statement waiting until "pool timed out"
+// (found by two applications: an HTTP handler failing after begin(), tasks doing the same).
+import sql from "fogu:sql"
+import orm from "fogu:orm"
+import http from "fogu:http"
+import time from "fogu:time"
+
+const db = sql.open("sqlite://sql_tx_task_end.tmp.db?mode=rwc", { pool: 2 })?
+db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")?
+
+fn count() {
+    const t0 = time.monotonic()
+    const [rows, err] = db.query("SELECT count(*) AS n FROM t")
+    if err != nil { return str(err) }
+    return [rows[0].n, time.monotonic() - t0 < 5]
+}
+
+// --- a runtime error after begin(), in more tasks than the pool has connections
+const done = chan(8)
+fn broken(i) {
+    defer { done <- i }
+    db.begin()?
+    db.run("INSERT INTO t (v) VALUES (?)", ["task " + str(i)])?
+    const row = nil
+    return row.field
+}
+for i in 0..4 { fg broken(i) }
+for _i in 0..4 { <-done }
+print("after 4 failed tasks:", count())
+
+// --- an error propagated by `?`, and a task that simply returns without ending it
+fn refused() {
+    defer { done <- 0 }
+    db.begin()?
+    db.exec("INSERT INTO nowhere (v) VALUES (1)")?
+    db.commit()?
+}
+fn forgot() {
+    defer { done <- 0 }
+    db.begin()?
+    db.exec("INSERT INTO t (v) VALUES ('forgotten')")?
+}
+for _i in 0..3 { fg refused() }
+for _i in 0..3 { fg forgot() }
+for _i in 0..6 { <-done }
+print("after 3 refused and 3 forgotten:", count())
+
+// --- the pool is whole: two transactions at once, and what is committed stays
+fn good(i) {
+    defer { done <- i }
+    db.begin()?
+    db.run("INSERT INTO t (v) VALUES (?)", ["kept " + str(i)])?
+    time.delay(20ms)
+    db.commit()?
+}
+for i in 0..4 { fg good(i) }
+for _i in 0..4 { <-done }
+print("after 4 committed:", count())
+
+// --- an HTTP handler that fails after begin(): the request gets 500, the pool recovers
+http.serve(18561, (req) => {
+    db.begin()?
+    db.exec("INSERT INTO t (v) VALUES ('request')")?
+    if req.path == "/ok" {
+        db.commit()?
+        return http.text("stored")
+    }
+    const user = nil
+    return http.text(user.name)
+}, { quiet: true })?
+let codes = []
+for _i in 0..4 { codes.push(http.get("http://127.0.0.1:18561/broken").status) }
+codes.push(http.get("http://127.0.0.1:18561/ok").status)
+print("requests:", codes)
+print("after 4 failed requests and 1 good:", count())
+
+// --- one connection: the next task's begin() gets it
+const one = sql.open("sqlite::memory:")?
+one.exec("CREATE TABLE t (v TEXT)")?
+fg fn() {
+    defer { done <- 0 }
+    one.begin()?
+    one.exec("INSERT INTO t VALUES ('lost')")?
+    const row = nil
+    row.field
+}()
+<-done
+one.begin()?
+one.exec("INSERT INTO t VALUES ('kept')")?
+one.commit()?
+print("one connection:", one.query("SELECT v FROM t")?)
+
+// --- fogu:orm transactions belong to their task the same way
+const client = orm.create_client({ schema: { provider: "sqlite", url: "sqlite://sql_tx_task_end_orm.tmp.db",
+    models: { Note: { fields: { id: { type: "Int", primary: true, autoincrement: true }, text: { type: "String" } } } } },
+    migrate: "auto" })
+fg fn() {
+    defer { done <- 0 }
+    client.begin()
+    client.note.create({ data: { text: "lost" } })
+    const row = nil
+    row.field
+}()
+<-done
+client.note.create({ data: { text: "kept" } })
+print("orm:", client.note.count())
+client.disconnect()
+one.close()
+db.close()

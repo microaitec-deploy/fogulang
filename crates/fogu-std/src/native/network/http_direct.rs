@@ -915,6 +915,8 @@ impl Conn {
             };
             self.shared.arm(Phase::Handler, self.opts.handler_timeout);
             let resp = http::answer(it, handler, req, Rc::clone(env));
+            // this task serves the next request too: what the handler left open ends here
+            sched::end_task_scope();
             // too late: the sweeper answered 504 and ended the connection
             if self.shared.expired.get() {
                 return Ok(());

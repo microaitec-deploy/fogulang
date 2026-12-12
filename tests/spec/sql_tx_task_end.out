@@ -1,0 +1,7 @@
+after 4 failed tasks: [0, true]
+after 3 refused and 3 forgotten: [0, true]
+after 4 committed: [4, true]
+requests: [500, 500, 500, 500, 200]
+after 4 failed requests and 1 good: [5, true]
+one connection: [{v: kept}]
+orm: 1

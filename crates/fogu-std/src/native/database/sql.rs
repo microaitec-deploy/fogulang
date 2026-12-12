@@ -623,11 +623,40 @@ async fn end_tx(tx: Tx, sql: String) -> Result<(), sqlx::Error> {
     raw_on(&mut g, &sql).await
 }
 
+/// A transaction nobody will end (its task is over): rolled back, and the connection goes
+/// back to the pool — or is closed, when the rollback fails, never returned inside a
+/// transaction. Nobody waits for it: whoever needs the connection waits in the pool.
+fn abandon(tx: Tx) {
+    rt::tokio().spawn(async move {
+        let mut held = tx.lock().await;
+        if raw_on(&mut held, "ROLLBACK").await.is_err() {
+            let _ = match &mut *held {
+                Held::Sqlite(c) => c.0.take().map(|c| drop(c.detach())),
+                Held::Pg(c) => c.0.take().map(|c| drop(c.detach())),
+                Held::Any(c) => c.0.take().map(|c| drop(c.detach())),
+            };
+        }
+    });
+}
+
 /// The open transactions of a database, by task (`sched::task_id`).
 #[derive(Clone, Default)]
 pub(crate) struct Txs(Rc<RefCell<HashMap<usize, Tx>>>);
 
 impl Txs {
+    /// `task` (the running one) began `tx`. A task that ends without `commit()` or
+    /// `rollback()` — an error after `begin()` — would keep the connection for ever.
+    fn open(&self, task: usize, tx: Tx) {
+        self.0.borrow_mut().insert(task, tx);
+        let txs = Rc::downgrade(&self.0);
+        sched::at_task_end(Rc::as_ptr(&self.0) as usize, move || {
+            let left = txs.upgrade().and_then(|t| t.borrow_mut().remove(&task));
+            if let Some(tx) = left {
+                abandon(tx);
+            }
+        });
+    }
+
     fn mine(&self) -> Option<Tx> {
         let txs = self.0.borrow();
         if txs.is_empty() {
@@ -718,7 +747,7 @@ impl SqlConn {
         }
         let task = sched::task_id();
         let tx = rt::block_on(begin_tx(pool, sql.to_string()))?.map_err(sql_err)?;
-        self.txs.0.borrow_mut().insert(task, tx);
+        self.txs.open(task, tx);
         Ok(())
     }
 
@@ -840,7 +869,7 @@ fn finish(method: &str, r: Result<Out, sqlx::Error>) -> Result<Value, String> {
 fn finish_tx(method: &str, caller: &str, txs: &Txs, task: usize, r: Result<Option<Tx>, sqlx::Error>) -> Result<Value, String> {
     let what = if caller == method { method } else { caller };
     if let Some(tx) = r.map_err(|e| io_err!("sql.{}: {}", what, e))? {
-        txs.0.borrow_mut().insert(task, tx);
+        txs.open(task, tx);
     }
     Ok(match caller {
         "run" | "execute" => Value::Int(0),

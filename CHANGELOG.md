@@ -16,6 +16,14 @@ Maturation, not features ([docs/maturation-post-0.8.11.md](docs/maturation-post-
   three now report the `return` statement. Found by the inventory for the semantic contract
   ([docs/semantic-contract.md](docs/semantic-contract.md), D-01). Tests `return_annotation_line`,
   `return_annotation_range`.
+- **A task that ended with a SQL transaction open kept the connection for ever.** An error after `db.begin()` in an
+  HTTP handler or an `fg` task (a `nil.field`, a `?`), or a task that returned without `commit()` / `rollback()`:
+  the connection never went back to the pool, and with a pool of two, two such requests left every later statement
+  waiting until `pool timed out while waiting for an open connection`. A transaction now belongs to the task that
+  began it and is rolled back when that task ends; the connection goes back to the pool (it is closed if the
+  rollback fails). `fogu:orm` is covered, and so is the direct HTTP server of Linux, where one task serves many
+  requests. Reported by two applications ([docs/field-reports.md](docs/field-reports.md) §3.2). Test
+  `sql_tx_task_end`.
 
 ### Added
 

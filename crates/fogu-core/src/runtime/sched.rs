@@ -775,6 +775,59 @@ fn progress() -> u64 {
     PROGRESS.with(|p| p.get())
 }
 
+/// What must not outlive the task that took it (a SQL transaction's connection), by task.
+type TaskEnds = rustc_hash::FxHashMap<usize, Vec<(usize, Box<dyn FnOnce()>)>>;
+
+thread_local! {
+    static TASK_ENDS: RefCell<TaskEnds> = RefCell::new(TaskEnds::default());
+}
+
+/// How many tasks, on any thread, have something in `TASK_ENDS`. The end of a task reads
+/// only this (a plain load: a thread-local read costs several times more, on every task).
+static TASK_ENDS_LEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Runs `f` when the running task ends, however it ends (returned, failed) — or at
+/// [`end_task_scope`]. One `f` per `key` and task: asking again while it waits does nothing.
+/// The main program is no task: nothing is kept for it (the process ends with it).
+pub fn at_task_end(key: usize, f: impl FnOnce() + 'static) {
+    if !in_task() {
+        return;
+    }
+    let id = task_id();
+    TASK_ENDS.with(|t| {
+        let mut t = t.borrow_mut();
+        let ends = t.entry(id).or_insert_with(|| {
+            TASK_ENDS_LEN.fetch_add(1, Ordering::Relaxed);
+            Vec::new()
+        });
+        if ends.iter().all(|(k, _)| *k != key) {
+            ends.push((key, Box::new(f)));
+        }
+    });
+}
+
+/// The running task finished one unit of work for somebody else: what [`at_task_end`] kept
+/// for it runs now. For a task that serves many requests (the direct HTTP server calls each
+/// handler inline), so that a request ends like a task of its own would.
+pub fn end_task_scope() {
+    if TASK_ENDS_LEN.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    run_task_ends();
+}
+
+#[cold]
+fn run_task_ends() {
+    let id = task_id();
+    let ends = TASK_ENDS.with(|t| t.borrow_mut().remove(&id));
+    if ends.is_some() {
+        TASK_ENDS_LEN.fetch_sub(1, Ordering::Relaxed);
+    }
+    for (_, f) in ends.into_iter().flatten() {
+        f();
+    }
+}
+
 /// Creates a task and runs it right away until it blocks/finishes.
 pub fn spawn(f: Box<dyn FnOnce() -> Result<(), String>>) -> Result<(), String> {
     let stack = take_stack()?;
@@ -787,7 +840,9 @@ pub fn spawn(f: Box<dyn FnOnce() -> Result<(), String>>) -> Result<(), String> {
             id,
         };
         CTX.with(|c| c.set(mine));
-        f()
+        let r = f();
+        end_task_scope();
+        r
     });
     note_progress();
     let finished = step(&mut task);
