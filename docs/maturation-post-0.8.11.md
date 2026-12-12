@@ -1,0 +1,168 @@
+# Maturation after 0.8.11
+
+How Fogu's work is governed from 0.8.12 on: what a capability must show before it is
+called validated or mature, in what order the evidence is produced, and when the project
+may go from consolidation back to expansion. Decided on 2026-12-12.
+
+This page changes nothing in 0.8.11, which stays as the closed baseline, and nothing in
+[architecture/fde.md](architecture/fde.md). It sits beside
+[production-readiness.md](production-readiness.md), which classifies Fogu as a whole for
+production use; this page classifies each capability and orders the work.
+
+## 1. Principle
+
+**The cycles after 0.8.11 are measured by the technical uncertainty they remove, not by the
+features they add.** The question is no longer "can this be implemented?" but:
+
+- does it work on the three engines?
+- does it keep its behaviour under long load?
+- is it predictable when something fails?
+- does it work on the platforms Fogu names?
+- can a real application use it without special workarounds?
+- is there evidence for what is claimed?
+
+Every capability has a contract, an implementation, tests and evidence of use. None is
+presented at a level of maturity above the one demonstrated. The ambition (one language,
+from software to hardware; easy, fast, safe, predictable, efficient) is kept as it is; what
+rises is the level of evidence.
+
+A new feature enters a maturation cycle only when a real application shows the need for it.
+Priorities come from the problems real applications find.
+
+## 2. Levels of evidence
+
+| Level | Name | Means |
+|---|---|---|
+| **N1** | Implementation proven | It exists and passes the tests defined for it. |
+| **N2** | Behaviour validated | It was tested in representative conditions, load and failures included. |
+| **N3** | Operational maturity shown | Real use, reproducible results and enough history to support what is promised. |
+
+Rules:
+
+- A level is given to **one concrete capability**, and where it matters to one platform or
+  one engine, with evidence that can be pointed at (a test, a run, a document). Never to an
+  area as a whole: an application may use M1 and M2 all day and never make M3 work.
+- Tests alone do not move a capability from N1 to N2.
+- N3 does not mean "no regression ever". It means operational evidence with its incidents
+  known, its limits written down and its behaviour reproducible.
+- The levels named as targets below are targets, not classifications already reached.
+
+## 3. Principles added for this phase
+
+### 3.1 Three engines are a permanent cost
+
+Keeping the interpreter, the VM and the JIT means keeping one semantic contract in three
+places.
+
+1. The interpreter defines the reference semantics.
+2. The VM and the JIT respect it on the paths they support.
+3. When the JIT does not support an operation, the fallback keeps every observable effect:
+   output, errors, their text and line, and state.
+4. **No engine may silently change the observable behaviour of a program to run it faster.**
+5. The JIT gains support only for what can be shown equivalent, not to keep up with the VM.
+
+The contract is written and tested around: values, types and conversions; numeric limits
+and overflow; errors and their propagation; panics and the end of execution; mutability and
+`const`; concurrency, termination and cancellation; what the JIT does with what it does not
+support. Each behaviour is classified as one of:
+
+| Category | Means |
+|---|---|
+| Language | Guaranteed by the language, whatever runs it. |
+| Runtime | Guaranteed by the official implementation. |
+| Platform | Depends on the system or the hardware. |
+| Unspecified | No decision has been taken yet. |
+
+The last category matters: equivalence is not invented where no decision exists. That the
+interpreter is the reference does not make all of its present behaviour specified. The
+contract is its own piece of work ([§6](#6-order-of-work), step 1) and starts as an
+inventory of what the implementation does, not as rules written from what is wished.
+
+### 3.2 Hardware and native boundaries are tested by failure, not only by speed
+
+An interface can pass every functional test and still break on what really happens. For
+the `hardware` library (`serial`, `modbus`, `usb`, HDMI CEC) and `fogu:ffi` the criterion is not only that the
+program talks to the device or the library, but that it recovers from adverse situations
+without harming the runtime: unexpected disconnections, timeouts, incomplete answers,
+malformed data, reconnections, a device that stops answering, and resources released after
+each failure.
+
+## 4. Preparation: the fault harness
+
+Before the integration campaigns, a harness that makes failures repeatable and automatic:
+
+- simulated devices; mocks of serial and Modbus;
+- disconnections and timeouts on demand;
+- malformed payloads;
+- failures at the FNI boundary;
+- one uniform record of events, errors, memory and latencies.
+
+It does not replace tests on physical hardware. It lets a reference application exercise
+concurrency and the containment of failures at the same time, and keeps a fault found late
+in an interface from forcing the M1–M3 runs to be repeated.
+
+## 5. Exit criteria
+
+| Area | Accepted when | Evidence | Target |
+|---|---|---|---|
+| Interpreter, VM, JIT | the same meaning on the supported paths | differential tests | N2 |
+| Runtime | no regression and no known leak in the covered scenarios | stress tests, memory over time | N2 |
+| FDE (M1, M2) | predictable life cycle and communication | long runs with induced failures | N2 |
+| Supervision (M3, the `supervisor` library) | controlled restarts and endings | recovery tests, p99 of recovery | N2 |
+| FNI | native boundaries under control | negative tests, fuzzing | N2 |
+| Hardware interfaces | recovery when a device fails | soak tests, disconnections | N2 |
+| Portability | reproducible behaviour on the named targets | automated builds and tests | N2 |
+| Libraries | compatible with the present semantics | their tests, integration tests | N2 |
+
+These criteria have no numbers yet, on purpose: an acceptance value is not invented before
+the loads and the requirements of the applications are known. Each gets its baseline from
+the first measured run, recorded with where and how it was measured.
+
+## 6. Order of work
+
+1. **Canonical semantic contract.** The expected behaviour of the language and the engines:
+   first the inventory (what exists, where it is implemented in each engine, which tests
+   show it, its category, the differences and the open questions), then the rules.
+2. **Differential suite.** Interpreter against VM and JIT, in CI.
+3. **Fault harness** ([§4](#4-preparation-the-fault-harness)).
+4. **M1, life cycle of workers**, in a real reference application.
+5. **M3, termination and supervision**: observation, failures, recovery.
+6. **M2, communication and backpressure**: channels, contention, queues, blocking.
+7. **Libraries**: fix the incompatibilities, check the contracts.
+8. **FNI and hardware**: campaigns of simulated and physical failures.
+9. **Portability**: native Linux, ARM64 and the other priority targets.
+
+Runtime stability runs beside all of them. A defect a step finds is fixed in a commit of
+its own.
+
+## 7. Gates for the next expansion
+
+Distributed execution (several processes, several machines) is outside this first phase.
+Three separate gates, so that permission to study a solution is not taken for permission to
+build it or to call it mature:
+
+| Gate | Opens when |
+|---|---|
+| **Design** | the semantic contract, local concurrency and the failure mechanisms are consolidated enough to design on |
+| **Implementation** | maturation criteria are defined for the capabilities distributed execution will use, and those capabilities meet them |
+| **Declaring maturity** | the implemented architecture has been validated in operation |
+
+No area unrelated to a capability blocks it: the hardware interfaces need not be at N2 for
+the design of distribution to begin. The same three gates apply to any other expansion
+(R2, interrupting a worker during a call, included: it needs a demonstrated need and a
+design note of its own).
+
+## 8. Where each capability stands
+
+Only what has evidence that can be pointed at. This table is updated when evidence changes.
+
+| Capability | Level | Evidence | Missing for the next level |
+|---|---|---|---|
+| Engines agree on the conformance suite | N1 | `tests/spec`: every program on the three engines (306 programs; Linux x86-64 and macOS) | the contract; the differential suite in CI |
+| Engines agree on generated programs | N1 | `tests/stress/engines_diff.py` (deterministic programs; no tasks, clock or I/O) | concurrency and I/O in the comparison; a recorded campaign per release |
+| M1 tasks between calls, M2 channels, M3 `w.done`, `supervisor` 0.1.0 | N1, with one N2 run on the JIT | `tests/spec`, `tests/stress`; `tests/apps/ledger`: 30 min, 1 000 movements/s, 366 induced crashes, nothing lost or applied twice (macOS, JIT, a loaded machine) | the same run on the interpreter and the VM; hours; native Linux and ARM64; latency on a quiet machine |
+| Send on a channel whose peer is gone | Unspecified | ends the sending task and cannot be handled (found by the ledger) | a decision and a design note |
+| FNI (pointers, addresses, C structs by pointer) | N1 | `tests/spec` | negative tests and fuzzing at the boundary; real C libraries |
+| `hardware` library: `serial`, `modbus`, `usb`, HDMI CEC | N1 | its tests (virtual serial pairs, a Modbus simulator) | the fault harness; physical devices |
+| Libraries of `../libs` | N1 each, by its own tests | per library | `gpio` and `mqtt-broker` had tests failing under absolute `const` (0.8.9); use in real applications |
+| Native Linux, ARM64 | not classified | release builds exist for both; the suite ran on Linux x86-64 in a virtual machine | runs on real hardware |

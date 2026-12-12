@@ -1,0 +1,153 @@
+// Domain 1: values, types and conversions. See run.py for the format.
+//## V-01 language | typeof of each fundamental value
+struct P { x = 0 }
+fn f() {}
+print(typeof(nil), typeof(true), typeof(1), typeof(1.0), typeof("a"), typeof(2s))
+print(typeof([1]), typeof({ a: 1 }), typeof(f), typeof(new P()), typeof(error("e")), typeof(chan(1)))
+//## V-02 language | typeof of a tuple returned by a function
+fn two() { return 1, nil }
+print(typeof(two()))
+//## V-03 language | an int literal at the edges of 64 bits
+print(9223372036854775807, -9223372036854775807 - 1)
+//## V-04 unspecified | an int literal beyond 64 bits
+print(9223372036854775808)
+//## V-05 language | int + float promotes to float
+print(1 + 2.5, typeof(1 + 2.5), 2 * 0.5, typeof(2 * 0.5))
+//## V-06 language | int / int stays int and truncates toward zero
+print(7 / 2, -7 / 2, typeof(7 / 2), 7 % 3, -7 % 3, 7 % -3)
+//## V-07 language | int / float and float / int
+print(7 / 2.0, 7.0 / 2, typeof(7.0 / 2))
+//## V-08 language | str + int is refused
+print("10" + 2)
+//## V-09 language | int + str is refused
+print(2 + "10")
+//## V-10 language | str + str concatenates
+print("a" + "b", typeof("a" + "b"))
+//## V-11 language | int() of text, float, bool
+print(int("10"), int(" 10 "), int(3.9), int(-3.9), int("0x10"))
+//## V-12 language | int() of a text that is not a number is an error value
+const [v, err] = int("x")
+print(v, err != nil)
+print(err.message)
+//## V-13 unspecified | int(true)
+print(int(true), int(false))
+//## V-13b unspecified | int(nil)
+print(int(nil))
+//## V-14 language | float() of int and text
+print(float(10), typeof(float(10)), float("1.5"), float("1e3"), float("  2 "))
+//## V-15 language | float() of a text that is not a number is an error value
+const [v, err] = float("x")
+print(v, err.message)
+//## V-16 runtime | int() of a float out of range, NaN and infinity
+print(int(1e30))
+//## V-16b runtime | int() of NaN
+print(int(0.0 / 0.0))
+//## V-16c runtime | int() of the largest float below 2**63 and of 2**63
+print(int(9223372036854774784.0))
+print(int(9223372036854775808.0))
+//## V-17 language | str() of each value
+print(str(1), str(1.0), str(1.5), str(true), str(nil), str([1, "a"]), str({ a: 1 }))
+//## V-18 runtime | how floats print
+print(1.0, 0.1 + 0.2, 1e21, 1e-7, 100000000000000000000.0, 1.0 / 3.0, -0.0)
+//## V-19 runtime | NaN and infinity print and compare
+const nan = 0.0 / 0.0
+const inf = 1.0 / 0.0
+print(nan, inf, -inf, nan == nan, nan != nan, inf == inf, nan < 1.0)
+//## V-20 language | truthiness: only false and nil are falsy
+for x in [0, "", [], {}, 0.0, false, nil] {
+    if x { print("truthy") } else { print("falsy") }
+}
+//## V-21 language | ! on non-bool values
+print(!nil, !0, !"", !false)
+//## V-22 language | == across int and float
+print(1 == 1.0, 1 != 1.0, 0 == -0.0, 9007199254740993 == 9007199254740992.0)
+//## V-23 language | == across unrelated types is false, not an error
+print(1 == "1", nil == false, "" == nil, [] == {}, 0 == false)
+//## V-24 language | lists and maps compare by structure
+print([1, [2, 3]] == [1, [2, 3]], { a: 1, b: [2] } == { b: [2], a: 1 }, [1, 2] == [2, 1])
+//## V-25 language | structs compare by identity unless equals() is defined
+struct A { x = 0 }
+struct B {
+    x = 0
+    fn equals(o) { return this.x == o.x }
+}
+let a = new A()
+print(a == a, new A() == new A(), new B() == new B())
+//## V-26 language | < between int and float, and between texts
+print(1 < 1.5, 2.0 > 1, "a" < "b", "B" < "a", "10" < "9")
+//## V-27 language | < between unrelated types is refused
+print(1 < "2")
+//## V-28 language | < with nil is refused
+print(nil < 1)
+//## V-29 language | a missing map key reads as nil
+const m = { a: 1 }
+print(m.b, m["b"], m.a)
+//## V-30 language | a list index out of bounds is a runtime error
+const xs = [1, 2]
+print(xs[2])
+//## V-31 language | negative list indices count from the end
+const xs = [1, 2, 3]
+print(xs[-1], xs[-3])
+//## V-32 language | maps keep insertion order
+let m = { z: 1, a: 2 }
+m.k = 3
+m.z = 9
+print(m, m.keys())
+//## V-33 language | sized conversions wrap
+print(int8(127), int8(128), int8(-129), uint8(256), uint8(-1), int16(40000), uint32(-1), int32(2147483648))
+//## V-34 language | an annotation refuses a value of another type
+fn f(a: int) { return a }
+print(f("x"))
+//## V-35 language | an int annotation refuses a float; a float annotation takes an int
+fn g(a: float) { return a }
+fn h(a: int) { return a }
+print(g(1), typeof(g(1)))
+//## V-35b language | an int annotation refuses a float
+fn h(a: int) { return a }
+print(h(1.0))
+//## V-36 language | a sized annotation refuses a value out of its range
+fn f(a: int8) { return a }
+print(f(127))
+print(f(128))
+//## V-37 language | a return annotation is checked
+fn f(): int { return "x" }
+print(f())
+//## V-38 language | optional annotation takes nil
+fn f(a: str | nil) { return a }
+print(f(nil), f("s"))
+//## V-39 language | durations: literals, arithmetic, typeof
+print(2s, 1500ms, 2s + 500ms, typeof(1s), 2s * 2, 1m == 60s, 2s > 1500ms)
+//## V-40 unspecified | duration with a number
+print(2s + 1)
+//## V-41 language | text length counts characters, not bytes
+print(len("ação"), len("日本"), len(""), "ação"[1], "ação".upper())
+//## V-42 language | text index out of bounds
+print("ab"[5])
+//## V-43 language | a tuple prints as a list, has len and index, and compares
+fn two() { return 1, "a" }
+const t = two()
+print(t, len(t), t[1], t == two())
+//## V-44 language | destructuring follows the type
+fn two() { return 1, nil }
+fn one() { return [1, 2] }
+const [a, b] = two()
+const [c, d] = one()
+const [e, g] = error("boom")
+const [h, i] = [7, 8]
+print(a, b, c, d, e, g.message, h, i)
+//## V-45 language | bool is not a number
+print(true + 1)
+//## V-46 language | int("") and int of a float text
+const [a, e1] = int("")
+const [b, e2] = int("1.5")
+print(a, e1 != nil, b, e2 != nil)
+//## V-47 runtime | str of a float keeps it a float text; float text round-trips
+print(str(2.0), float(str(0.1)) == 0.1, str(1e100), int("9223372036854775807"))
+//## V-48 language | int() of a text beyond 64 bits is an error value
+const [v, err] = int("9223372036854775808")
+print(v, err != nil)
+//## V-49 language | bytes and buffer
+const b = bytes("hé")
+print(typeof(b), len(b), b[0], b[1])
+//## V-50 language | char values of a text in a loop
+for c in "aé" { print(c, typeof(c), len(c)) }

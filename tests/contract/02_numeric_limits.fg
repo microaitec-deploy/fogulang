@@ -1,0 +1,155 @@
+// Domain 2: numeric limits. Each function is first called in a loop with small values, so
+// the JIT compiles it (thresholds of tests/spec.rs), and then with the value at the limit.
+const MAX = 9223372036854775807
+const MIN = -9223372036854775807 - 1
+fn warm(f) {
+    let s = 0
+    for i in 1..50 { s = s + f(i, 3) % 7 }
+    return s
+}
+//## N-01 language | int + int beyond 64 bits ends the program
+fn f(a, b) { return a + b }
+warm(f)
+print(f(MAX, 0))
+print(f(MAX, 1))
+//## N-02 language | int - int beyond 64 bits
+fn f(a, b) { return a - b }
+warm(f)
+print(f(MIN, 1))
+//## N-03 language | int * int beyond 64 bits
+fn f(a, b) { return a * b }
+warm(f)
+print(f(MAX, 2))
+//## N-04 language | negating the smallest int
+fn f(a, b) { return -a + b }
+warm(f)
+print(f(MIN, 0))
+//## N-05 language | the smallest int divided by -1
+fn f(a, b) { return a / b }
+warm(f)
+print(f(MIN, -1))
+//## N-06 language | the smallest int remainder -1
+fn f(a, b) { return a % b }
+warm(f)
+print(f(MIN, -1))
+//## N-07 language | int division by zero
+fn f(a, b) { return a / b }
+warm(f)
+print(f(1, 0))
+//## N-08 language | int remainder by zero
+fn f(a, b) { return a % b }
+warm(f)
+print(f(1, 0))
+//## N-09 language | float division by zero gives infinity or NaN, not an error
+fn f(a, b) { return a / b }
+warm(f)
+print(f(1.0, 0.0), f(-1.0, 0.0), f(0.0, 0.0), f(1.0, 0), f(1, 0.0))
+//## N-10 language | float remainder by zero
+fn f(a, b) { return a % b }
+warm(f)
+print(f(1.0, 0.0), f(5.5, 2.0), f(-5.5, 2.0))
+//## N-11 language | float arithmetic beyond its range gives infinity, not an error
+fn f(a, b) { return a * b }
+warm(f)
+print(f(1e308, 10.0), f(-1e308, 10.0), f(1e-308, 1e-308))
+//## N-12 language | int ** int beyond 64 bits
+fn f(a, b) { return a ** b }
+warm(f)
+print(f(2, 62), f(-2, 63))
+print(f(2, 63))
+//## N-13 language | int ** negative int is refused
+fn f(a, b) { return a ** b }
+warm(f)
+print(f(2, -1))
+//## N-14 language | ** with floats, and right associativity
+fn f(a, b) { return a ** b }
+warm(f)
+print(f(2.0, -1), f(2, 0.5), f(0, 0), f(0.0, 0.0), 2 ** 3 ** 2, typeof(f(2, 2)), typeof(f(2.0, 2)))
+//## N-15 language | shifts: by 63, by 64 and beyond
+fn f(a, b) { return a << b }
+warm(f)
+print(f(1, 62), f(1, 63), f(1, 64), f(1, 100), f(-1, 1))
+//## N-16 language | right shifts keep the sign
+fn f(a, b) { return a >> b }
+warm(f)
+print(f(-8, 1), f(-1, 63), f(-1, 64), f(8, 100), f(MIN, 63))
+//## N-17 language | a negative shift count is refused
+fn f(a, b) { return a << b }
+warm(f)
+print(f(1, -1))
+//## N-18 language | bit operators on negative ints
+fn f(a, b) { return (a & b) + (a | b) + (a ^ b) }
+warm(f)
+print(f(-1, 255), -1 & 255, -1 | 0, -1 ^ MAX, ~0, ~MAX)
+//## N-19 language | += overflows like +
+fn f(a, b) {
+    let x = a
+    x += b
+    return x
+}
+warm(f)
+print(f(MAX, 1))
+//## N-20 language | a loop counter that overflows
+fn f(a, b) {
+    let x = a
+    for i in 0..b { x = x + 1 }
+    return x
+}
+warm(f)
+print(f(MAX - 2, 2))
+print(f(MAX - 2, 3))
+//## N-21 language | int to float loses precision above 2**53 without an error
+fn f(a, b) { return float(a) + b }
+warm(f)
+print(f(9007199254740993, 0), f(MAX, 0), f(MAX, 0) == 9223372036854775808.0)
+//## N-22 language | int + float at the limit promotes and does not overflow
+fn f(a, b) { return a + b }
+warm(f)
+print(f(MAX, 1.0), f(MIN, -1.0), typeof(f(MAX, 1.0)))
+//## N-23 language | comparing a large int with a float
+fn f(a, b) { return a < b }
+for i in 1..50 { f(i, 3) }
+print(f(MAX, 9223372036854775808.0), f(MAX - 1, 9223372036854775807.0), MAX == 9223372036854775807.0)
+//## N-24 runtime | math functions at the limits
+import math from "fogu:math"
+print(math.abs(-5), math.sqrt(-1.0), math.floor(-0.5), math.round(2.5), math.round(-2.5), math.round(0.5), math.max(1, 2.0), math.min(-0.0, 0.0))
+//## N-25 runtime | math.abs of the smallest int
+import math from "fogu:math"
+print(math.abs(MIN))
+//## N-26 language | a sized return annotation refuses a result out of its range (text of the error)
+fn f(a: int8, b: int8): int8 { return a + b }
+print(f(100, 27))
+print(f(100, 28))
+//## N-26b unspecified | the line reported for a value refused by a return annotation
+fn f(a, b): int {
+    let r = a
+    if b > 0 { r = "x" }
+    return r
+}
+print(f(100, 28))
+//## N-27 language | a sized local declared with an annotation
+let x: uint8 = 255
+print(x)
+x = x + 1
+print(x)
+//## N-28 language | a sized list refuses a value out of range
+let xs: list<u8> = [1, 2]
+xs.push(255)
+print(xs)
+xs.push(256)
+print(xs)
+//## N-29 language | recursion without end stops with an error, not a crash
+fn f(n) { return f(n + 1) + 1 }
+print(f(0))
+//## N-30 language | durations overflow
+print(9223372036854775807ns + 1ns)
+//## N-31 language | unary minus on a literal at the edge and float negative zero
+print(-9223372036854775808, -0.0 == 0.0, 1.0 / -0.0)
+//## N-32 language | int() and float() of each other at the limits
+print(int(9.999999999999999e18))
+//## N-33 language | an overflow inside a task ends the program too
+import time from "fogu:time"
+fn f(a, b) { return a + b }
+fg fn() { print(f(MAX, 1)) }()
+time.sleep(200ms)
+print("after")
