@@ -104,8 +104,10 @@ Legend: `[x]` done · `[~]` partial · `[ ]` to do · `[–]` decided otherwise 
 - [x] `chan<int>(buffer: 1)` syntax (§34) — `concurrency.fg`
 - [x] `select` with `case`, `default` and a random choice among ready cases
 - [x] `timeout(1s)` in `select` and `<-timeout(d)` (§36) — `timeout.fg`
-- [x] Value transfer model between tasks (§35) — by isolation: the tasks of a thread run one at a time and switch only where they wait, so a value sent on a channel needs no transfer; between `sync.Worker` threads nothing is shared, values cross as JSON copies (`docs/concurrency.md`)
+- [x] Value transfer model between tasks (§35) — by isolation: the tasks of a thread run one at a time and switch only where they wait, so a value sent on a channel needs no transfer; between `sync.Worker` threads nothing is shared, values cross as exact copies (messages since 0.8.11, JSON before; `docs/concurrency.md`)
 - [x] `fogu:sync` — `Mutex`, `Atomic`, `WaitGroup`, `Once` (§37); blocking operations yield cooperatively and deadlocks are reported — `sync.fg`, `error_mutex_deadlock.fg`
+- [x] Several cores on one machine (FDE, `docs/architecture/fde.md`; implemented and tested in 0.8.11, measured provisionally on macOS and a Linux VM, not validated by a real application): a worker's tasks run between calls (M1); `sync.Channel(n)` shared by workers, a limited call queue (M2, `shared_channel`, `worker_queue`, `worker_messages`); `w.done` and the freeing of an ended worker's tasks (M3, `worker_done`, `worker_end_sockets`)
+- [ ] Ending a worker in the middle of a call (decision R2 of `docs/architecture/fde-supervision.md`: a design note first); supervision is the experimental library `../libs/supervisor`, not the runtime
 - [–] M:N multi-threaded scheduler, `FOGU_THREADS` (§57) — decided otherwise in the 0.8.0 engineering principles: an `fg` task stays on the thread that started it and parallelism is `sync.Worker` (a thread with its own interpreter, heap, scheduler and reactor). I/O does release the thread: a waiting task is parked and the others run (`reactor.rs`, `rt::offload`)
 - [x] Data race prevention (§68) — by construction: one task of a thread runs at a time (cooperative), `Value` is not `Send`, and workers share no values
 

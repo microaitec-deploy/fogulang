@@ -4,11 +4,27 @@ All notable changes to Fogu. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); before 1.0 there may
 be incompatible changes (spec §75).
 
-## [0.8.11] - unreleased
+## [0.8.11] - 2026-12-12
 
 A cycle with three lines, each with its own milestones, acceptance tests and maturity criteria. A design
 note comes before any architectural change; nothing below is a capability until it is recorded as one in
-`docs/analysis.md`.
+`docs/analysis.md`, which keeps four states apart: implemented, tested, measured, validated.
+
+Where this release stands:
+
+- **FDE, several cores on one machine: M1, M2 and M3 are implemented and tested** (the three engines, macOS and
+  a Linux VM) **and measured provisionally** (macOS x86-64, a Linux VM). None is **validated**: no real
+  application has used them under load yet. A worker's tasks run between calls (M1); values cross between
+  workers as exact copies, and `sync.Channel` is shared by workers (M2); how a worker ended is a value, `w.done`,
+  and an ended worker frees its tasks (M3).
+- **Pending, on hardware this cycle did not have:** the measurements on native x86-64 Linux, on ARM64 Linux, and
+  the SMT test with pinned threads (`taskset`). The numbers below are from macOS and a VM, and say so.
+- **Supervision is a library, experimental and outside this release:** `../libs/supervisor` 0.1.0 (strategies,
+  restart limits, trees), built on `w.done`. The runtime does not supervise (`docs/architecture/fde-supervision.md`
+  §10, decision R1).
+- **Out of scope:** ending a worker in the middle of a call (decision R2: it needs a design note of its own, a
+  candidate for M4); M4 itself (a pool of workers); FNI, which has its design note (`docs/architecture/fni.md` §7)
+  and no implementation.
 
 ### Added
 

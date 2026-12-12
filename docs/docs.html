@@ -571,8 +571,24 @@ print(typeof(bytes("hi")))  // buffer  — mutable bytes: b[0], b.hex(), b.readU
       </ul>
     </section>
 
-    <section id="whats-new" data-group="Getting started" data-title="What's new in 0.8.10" class="scroll-mt-20 mt-16">
-      <h2 class="text-2xl font-bold">What's new in 0.8.10</h2>
+    <section id="whats-new" data-group="Getting started" data-title="What's new in 0.8.11" class="scroll-mt-20 mt-16">
+      <h2 class="text-2xl font-bold">What's new in 0.8.11</h2>
+      <p>Version 0.8.11 makes a <a class="underline" href="#mod-sync">sync.Worker</a> a unit of its own. Its <code>fg</code>
+      tasks keep running between calls, so a worker can serve, tick or listen while nobody calls it. Values cross
+      between workers as exact copies, faster than before (NaN, <code>-0.0</code>, durations, ranges, sized lists and
+      errors with their cause included). A <code>sync.Channel(n)</code> can be given to workers and used by all of them
+      as a <code>chan(n)</code>, and a full one makes the sender wait. At most 1 024 calls wait for a worker
+      (<code>{ queue: n }</code>). <code>w.done</code> tells how a worker ended (closed, failed or exited), once, in a
+      <code>select</code> too, and an ended worker gives its memory back. See
+      <a class="underline" href="#concurrency">Concurrency</a>.</p>
+
+      <p class="mt-4">These are tested on the three engines, on macOS and in a Linux virtual machine, and measured
+      there. No real application has used them under load yet, and the measurements on Linux hardware and
+      ARM64 are still to come. Restarting workers is not built in: an experimental library, <code>supervisor</code>,
+      does it on <code>w.done</code>. A worker cannot be stopped in the middle of a call yet. With
+      <code>--engine=vm</code>, a hot loop in a function the VM runs is handed to the JIT.</p>
+
+      <h3 class="text-lg font-semibold mt-10" id="new-0810">Earlier, in 0.8.10</h3>
       <p>Version 0.8.10 is a consolidation release: what 0.8.9 brought, with clearer contracts, tested under failures and
       measured against 0.8.9. Copies have names: <code>xs.clone()</code> copies one level of a list or map, and
       <code>deepClone()</code> copies everything inside and is never frozen, even when it copies a <code>const</code>
@@ -1522,7 +1538,7 @@ ticks [0, 1, 2, 3]</script>
     <!-- GRAMMAR: BEGIN -->
     <section id="grammar" data-group="Language" data-title="Grammar" class="scroll-mt-20 mt-16">
       <h2 class="text-2xl font-bold">Grammar (EBNF)</h2>
-      <p class="mt-3">This grammar is derived from the reference implementation, not from the specification: <code>lexer.rs</code>, <code>token.rs</code>, <code>parser.rs</code> and <code>ast.rs</code> in <code>lang/crates/fogu-core/src/runtime/</code>. It describes what the parser accepts (Fogu 0.8.10). Constructs the parser does not accept are listed at the end under "Not part of the grammar".</p>
+      <p class="mt-3">This grammar is derived from the reference implementation, not from the specification: <code>lexer.rs</code>, <code>token.rs</code>, <code>parser.rs</code> and <code>ast.rs</code> in <code>lang/crates/fogu-core/src/runtime/</code>. It describes what the parser accepts (Fogu 0.8.11). Constructs the parser does not accept are listed at the end under "Not part of the grammar".</p>
       <h3 id="grammar-notation" class="text-lg font-semibold mt-8">Notation</h3>
       <p class="mt-3">The grammar uses ISO-style EBNF with these conventions: <code>name = body ;</code> defines a production; <code>|</code> separates alternatives; <code>[ x ]</code> means x is optional; <code>{ x }</code> means x repeated zero or more times; <code>( x )</code> groups; terminals are written in double quotes (a double quote itself is written <code>'"'</code>); <code>/* ... */</code> is a comment, also used for constraints that EBNF cannot express. Lexical productions (section 1) operate on characters; all later productions operate on tokens, with whitespace and comments already removed.</p>
       <h3 id="grammar-1-lexical-structure" class="text-lg font-semibold mt-8">1. Lexical structure</h3>
