@@ -53,11 +53,11 @@ means nobody ran it on this side.
 | Item | From | Status | What was seen |
 |---|---|---|---|
 | An error after `begin()` keeps the connection for ever | FoguIAM L11, Parking 1 | cause identified, fix implemented; validation in progress | see §3.2 |
-| `web.text(buffer)` sends the buffer's description | GTFS-RT B6 | reproduced | status 200 with the 29 characters `<buffer 4 bytes: 00 ff 80 0a>`; `web.bytes` sends the 4 bytes |
+| `web.text(buffer)` sends the buffer's description | GTFS-RT B6 | fix implemented, validated on macOS (three engines); not published | status 200 with the 29 characters `<buffer 4 bytes: 00 ff 80 0a>`; `web.bytes` sends the 4 bytes. Fix in the working tree: the buffer's bytes are the body, with the text content type (`http.text` too); test `web_text_buffer` |
 | A JSON integer beyond `int` is read as a float | Parking 6 | reproduced | `json.parse("9223372036854775808")` gives the float `9223372036854775808.0`, no error; three engines. Belongs to the semantic contract (numeric limits) |
 | `text()` replaces invalid bytes silently | GTFS-RT L5 | reproduced | `bytes([255, 65]).text()` gives U+FFFD and `A`; no strict form |
-| `fogu:protobuf` drops unknown fields | GTFS-RT B1 | reproduced (three engines, same output) | `08011007` decoded with a schema that knows field 1 only and encoded again gives `0801` |
-| `fogu:protobuf` does not enforce `required` | GTFS-RT B2 | reproduced (three engines, same output) | a `proto2` message without its `required string id`: `encode` writes it, `decode` reads it, `validate` answers `true` |
+| `fogu:protobuf` drops unknown fields | GTFS-RT B1 | reproduced (three engines, same output); needs a decision | `08011007` decoded with a schema that knows field 1 only and encoded again gives `0801`. Not a plain fix: a decoded message is a map, which has no place for fields the schema does not know; keeping them needs a rule |
+| `fogu:protobuf` does not enforce `required` | GTFS-RT B2 | fix implemented, validated on macOS (three engines); not published | a `proto2` message without its `required string id`: `encode` writes it, `decode` reads it, `validate` answers `true`. Fix in the working tree: `encode`, `validate`, `fromJson`, `decode` and `toJson` give an error value, also for a message inside another; test `protobuf_required` |
 | `fogu:protobuf` damages large `uint64` | GTFS-RT B3 | reproduced (three engines, same output) | 9223372036854775809 is decoded as the float `9223372036854775808.0` and encoded as 9223372036854775808. The same question as the JSON integer below: what a number beyond `int` becomes |
 | A float NaN changes on a round trip | GTFS-RT B4 | reproduced (three engines, same output) | the `float` bytes `0100807f` come back as `0000c07f` (the payload of the NaN is not kept) |
 | A WebSocket client that never reads fills memory | Parking 2 | reproduced | 20 000 sends of 10 KB to a client that completed the handshake and never read (0.8.12, macOS, JIT): every `send` returned nil at once (the slowest under 1 ms), all 20 000 were accepted, memory went from 7 MB to 205 MB. No limit, no wait, no error. The policy (a limit in bytes; then wait, fail or close) is a decision; the case goes to the fault harness |
@@ -73,7 +73,7 @@ means nobody ran it on this side.
 | Item | From | Status | What was seen |
 |---|---|---|---|
 | `fogu test --timeout` does not stop a stuck test | GTFS-RT B8 | reproduced | a test waiting on a channel, with another task alive, was still running 14 s after a 2 s limit. The limit is checked in loops and calls (`Interpreter::set_deadline`); a parked task checks nothing |
-| In `fogu test`, the second test's server does not answer | GTFS-RT B7 | reproduced | the first test passes, the second fails, on the three engines. Hypothesis from reading the code, not confirmed by a fix: `sched::shutdown()` after each test drops the HTTP request pump, and `http::start_pump` still says it runs |
+| In `fogu test`, the second test's server does not answer | GTFS-RT B7 | cause shown by behaviour; the internal mechanism is read from the code, not instrumented | the first test passes, the later ones fail, on the three engines (macOS) and on both server paths (Linux). After a test ends nothing serves queued requests while the test task waits: §3.3 |
 | `fogu check` does not see a `const` that is later changed through another name | Parking | not reproduced here | `const` stays as it is (decision of 2026-12-12); a question for the checker |
 
 ### 2.4 Applications
@@ -140,11 +140,71 @@ Linux starts handlers only when a task waits, and loses nothing.
 So the same program gives different results on different platforms. No engine
 differs from another.
 
-Nothing was changed. Still to do before any proposal: a minimal test in the
-repository; decide whether the concurrency contract allows a switch at a call or
-this is a defect of the threaded path (`Host::before_call` has one use, this one);
-measure what a server whose main program computes would lose if handlers started
-only at waits.
+#### What starting handlers only at waits would cost
+
+An experiment, not in the repository: a switch that keeps `Host::before_call` from
+starting queued handlers, so that only the pump task starts them, when the running
+code waits. With it the seven forms above give 4000 wherever `f` does not yield, on
+the three engines, and the mark experiment finds no other request between `A` and
+`B` (0 of 4 000).
+
+The cost was measured with the client in another process (macOS x86-64, a desktop
+under load: load average 41 at the start, 10 at the end; runs interleaved).
+
+The main program only waits (`Fogu.signal.wait()`), 40 clients, 250 requests each,
+median of 5 runs:
+
+| Engine | Handlers start | Requests a second | p50 | p99 |
+|---|---|---|---|---|
+| JIT | at calls (today) | 21 444 | 1.57 ms | 4.91 ms |
+| JIT | at waits | 24 632 | 1.54 ms | 2.98 ms |
+| interpreter | at calls (today) | 9 371 | 0.34 ms | 11.57 ms |
+| interpreter | at waits | 8 908 | 4.42 ms | 9.48 ms |
+| VM | at calls (today) | 26 930 | 1.39 ms | 2.89 ms |
+| VM | at waits | 23 514 | 1.52 ms | 4.41 ms |
+
+No direction holds across the engines; on this machine the two are not told apart.
+
+The main program computes in bursts and waits 1 ms between them, JIT, one client,
+median of 3 runs:
+
+| Burst | Handlers start | Requests a second | p50 | p99 |
+|---|---|---|---|---|
+| 10 ms | at calls (today) | 6 820 | 0.13 ms | 0.35 ms |
+| 10 ms | at waits | 251 | 0.44 ms | 10.68 ms |
+| 100 ms | at calls (today) | 5 565 | 0.15 ms | 0.40 ms |
+| 100 ms | at waits | 23 | 0.53 ms | 100.94 ms |
+| 1 000 ms | at calls (today) | 4 188 | 0.18 ms | 0.37 ms |
+| 1 000 ms | at waits | 2 | 0.51 ms | 1 000.51 ms |
+
+A request then waits for the end of the burst, as any other task does. That is the
+whole cost, and it is what starting handlers at calls was made to avoid.
+
+Linux already pays it. The same server and client on Linux x86-64 (virtual machine,
+0.8.12 tree, nothing changed), one client:
+
+| Burst | Server path | Requests a second | p50 |
+|---|---|---|---|
+| 100 ms | direct (the default) | 11 | 101.1 ms |
+| 100 ms | `FOGU_HTTP=threads` | 1 328 | 0.67 ms |
+| 1 000 ms | direct (the default) | 1 | 1 001.2 ms |
+| 1 000 ms | `FOGU_HTTP=threads` | 1 225 | 0.78 ms |
+
+So the two server paths differ twice over: the threaded one answers while the main
+program computes and can lose updates in `x = x + f()`; the direct one does neither.
+A program written on Windows or macOS and deployed on Linux changes in both ways
+today.
+
+The decision that remains is which of the two is the contract:
+
+- handlers start only when the running code waits (what Linux does by default): the
+  same on every platform, nothing lost without a yield; a main program that computes
+  for long holds its requests, like any task, and `sync.Worker` is the way out;
+- a call is a point where another request may start (what the threaded path does):
+  it would have to hold on Linux too and be written in the contract, and
+  `x = x + f()` on shared state would need a `sync.Mutex` everywhere.
+
+Nothing was changed in the repository.
 
 ### 3.2 A transaction left open by its task (L11, Parking 1)
 
@@ -220,6 +280,56 @@ that wait. The measurement does not isolate the cost of this fix, because the
 build with the changes also carries `process.spawn`. Where the difference comes
 from is not explained; the check at a task's end is one load of a global counter.
 The difference was accepted on 2026-12-12 as not blocking the fix.
+
+### 3.3 The second server of a test file (B7)
+
+Reproduced on the tree of `e2fad89` (0.8.12 plus the local commits), macOS x86-64, with
+`FOGU_JIT=0`, the default and `FOGU_ENGINE=vm`. Four test files, three servers each, every
+server on its own port; they differ in one thing only:
+
+| File | What the test does | Result on the three engines |
+|---|---|---|
+| waits | starts a server, waits in `http.get` | first passes, second and third fail (`http.get` gives up after 3 s) |
+| calls | the client is another task; the test task calls a function and waits 1 ms, in a loop | 3 of 3 pass |
+| one | the three servers inside a single test | passes |
+| closed | each test closes its server and waits 50 ms before it ends | 3 of 3 pass |
+
+What this shows: the servers of the later tests are alive and their handlers run when the
+program makes a call (`Host::before_call`), so only the serving *while every task waits* is
+gone, and only across a test boundary. Closing the server lets the pump task end by itself,
+which clears its "running" flag; a test that ends with a live server leaves the flag set
+while `sched::shutdown()` (run after each test) forgets the pump task, so the next server
+never starts another. That is the path the code describes (`http::start_pump`,
+`http::serve_pending`); the flag itself was not instrumented.
+
+On Linux x86-64 the waits file fails in the same way on the default (direct) path and with
+`FOGU_HTTP=threads`. The direct path has no pump: its worker tasks are the likely
+counterpart, read in the code and not tested separately.
+
+Nothing was changed. A fix belongs to the test runner and the server start-up together
+(what a test leaves running when it ends), which is the same question as B8.
+
+### 3.4 A client that never reads: three ways of sending (Parking 2)
+
+The same program sends 20 000 pieces of 10 KB (200 MB) to a client that connects and never
+reads. Tree of `e2fad89`, default engine; macOS x86-64 and Linux x86-64 (VM).
+
+| Way of sending | Pieces accepted | What the call does | Memory, macOS | Memory, Linux |
+|---|---|---|---|---|
+| `ws.send` (WebSocket) | 20 000 | returns `nil` at once, every time | 7 → 205 MB | 12 → 217 MB |
+| `sse.send` (`web.sse`) | 20 000 | returns `nil` at once, every time | 7 → 246 MB | 13 → 257 MB |
+| `stream.write` (`web.stream`) | 242–260 in 10–75 s (macOS), 371 in 20 s (Linux) | waits once about 1 MiB is queued | 7 → 10 MB | 13 → 22 MB |
+
+- `web.stream` holds its memory: the writer waits, and the other tasks keep running (a task
+  on a 10 ms timer ran 5 199 times in 75 s).
+- It has no end either: after 75 s the writer was still waiting, with no error. A client
+  that never reads again keeps that task, and what it holds, until the connection drops.
+- WebSocket and SSE queue without limit, as `docs/analysis.md` already lists.
+
+So the 1 MiB wait shows that holding the sender back works, and the endless wait shows that
+a limit on memory does not by itself deal with a client that stopped reading: how long to
+wait for it is a second question, which the HTTP stream does not answer today. No policy
+was chosen and nothing was changed.
 
 ## 4. Patterns across the four
 
