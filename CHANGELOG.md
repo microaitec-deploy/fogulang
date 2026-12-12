@@ -4,6 +4,16 @@ All notable changes to Fogu. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); before 1.0 there may
 be incompatible changes (spec §75).
 
+## [Unreleased] - 0.8.12
+
+### Fixed
+
+- **Closing a worker that had a SQL transaction open could end the whole process.** The connection went back to
+  its pool outside the I/O runtime, which panics: `w.done` then read `failed` for a worker that was closed or had
+  exited, and with the database in a variable of one of its tasks the panic came while that task's stack was
+  unwound, which aborts (0.8.11, which frees the tasks of an ended worker). The same panic stopped a program that
+  closed a database inside a transaction. Found by the validation application of FDE (`tests/apps/ledger`).
+
 ## [0.8.11] - 2026-12-12
 
 A cycle with three lines, each with its own milestones, acceptance tests and maturity criteria. A design

@@ -155,13 +155,39 @@ impl Pool {
     }
 }
 
+/// A connection taken from its pool. sqlx gives it back (or closes it) in a task it spawns
+/// from `drop`, which panics outside the I/O runtime — and a program's values are dropped on
+/// its own thread: a worker that ends with a transaction open, a database closed inside one.
+pub(crate) struct Lent<DB: sqlx::Database>(Option<sqlx::pool::PoolConnection<DB>>);
+
+impl<DB: sqlx::Database> std::ops::Deref for Lent<DB> {
+    type Target = sqlx::pool::PoolConnection<DB>;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("taken only by drop")
+    }
+}
+
+impl<DB: sqlx::Database> std::ops::DerefMut for Lent<DB> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().expect("taken only by drop")
+    }
+}
+
+impl<DB: sqlx::Database> Drop for Lent<DB> {
+    fn drop(&mut self) {
+        let _runtime = rt::tokio().enter();
+        self.0.take();
+    }
+}
+
+
 /// A connection taken out of the pool by a transaction, until its
 /// `commit()` / `rollback()`: every statement of the task that opened it runs
 /// on it, while other tasks go on with the rest of the pool.
 pub(crate) enum Held {
-    Sqlite(sqlx::pool::PoolConnection<sqlx::Sqlite>),
-    Pg(sqlx::pool::PoolConnection<sqlx::Postgres>),
-    Any(sqlx::pool::PoolConnection<sqlx::Any>),
+    Sqlite(Lent<sqlx::Sqlite>),
+    Pg(Lent<sqlx::Postgres>),
+    Any(Lent<sqlx::Any>),
 }
 
 pub(crate) type Tx = Arc<tokio::sync::Mutex<Held>>;
@@ -534,9 +560,9 @@ fn any_on<'a>(c: &'a mut sqlx::AnyConnection, op: Op, sql: &'a str, params: Vec<
 fn raw_on<'a>(held: &'a mut Held, sql: &'a str) -> DbFuture<'a, ()> {
     Box::pin(async move {
         match held {
-            Held::Sqlite(c) => sqlx::Executor::execute(&mut **c, sqlx::raw_sql(sql)).await.map(|_| ()),
-            Held::Pg(c) => sqlx::Executor::execute(&mut **c, sqlx::raw_sql(sql)).await.map(|_| ()),
-            Held::Any(c) => sqlx::Executor::execute(&mut **c, sqlx::raw_sql(sql)).await.map(|_| ()),
+            Held::Sqlite(c) => sqlx::Executor::execute(&mut ***c, sqlx::raw_sql(sql)).await.map(|_| ()),
+            Held::Pg(c) => sqlx::Executor::execute(&mut ***c, sqlx::raw_sql(sql)).await.map(|_| ()),
+            Held::Any(c) => sqlx::Executor::execute(&mut ***c, sqlx::raw_sql(sql)).await.map(|_| ()),
         }
     })
 }
@@ -562,9 +588,9 @@ async fn session_op(pool: Pool, op: Op, sql: String) -> Result<Out, sqlx::Error>
     let mut held = Vec::with_capacity(pool.size as usize);
     for _ in 0..pool.size {
         held.push(match &pool.kind {
-            PoolKind::Sqlite(p) => Held::Sqlite(p.acquire().await?),
-            PoolKind::Pg(p) => Held::Pg(p.acquire().await?),
-            PoolKind::Any(p) => Held::Any(p.acquire().await?),
+            PoolKind::Sqlite(p) => Held::Sqlite(Lent(Some(p.acquire().await?))),
+            PoolKind::Pg(p) => Held::Pg(Lent(Some(p.acquire().await?))),
+            PoolKind::Any(p) => Held::Any(Lent(Some(p.acquire().await?))),
         });
     }
     for h in &mut held {
@@ -583,9 +609,9 @@ async fn session_op(pool: Pool, op: Op, sql: String) -> Result<Out, sqlx::Error>
 /// `begin()`: a connection of the pool, inside a new transaction.
 async fn begin_tx(pool: Pool, sql: String) -> Result<Tx, sqlx::Error> {
     let mut held = match pool.kind {
-        PoolKind::Sqlite(p) => Held::Sqlite(p.acquire().await?),
-        PoolKind::Pg(p) => Held::Pg(p.acquire().await?),
-        PoolKind::Any(p) => Held::Any(p.acquire().await?),
+        PoolKind::Sqlite(p) => Held::Sqlite(Lent(Some(p.acquire().await?))),
+        PoolKind::Pg(p) => Held::Pg(Lent(Some(p.acquire().await?))),
+        PoolKind::Any(p) => Held::Any(Lent(Some(p.acquire().await?))),
     };
     raw_on(&mut held, &sql).await?;
     Ok(Arc::new(tokio::sync::Mutex::new(held)))

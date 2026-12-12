@@ -1,0 +1,51 @@
+// A worker that ends with a SQL transaction open (0.8.11 panicked giving the connection
+// back, so the end read "failed"; with the database in a task's own variable the panic came
+// while the task's stack was unwound and stopped the whole process).
+import sync from "fogu:sync"
+import sql from "fogu:sql"
+import time from "fogu:time"
+
+const code = "
+import sql from \"fogu:sql\"
+import process from \"fogu:process\"
+import time from \"fogu:time\"
+let db = nil
+fn global() {
+    db = sql.open(\"sqlite::memory:\")?
+    db.begin()?
+    return 1
+}
+fn inTask() {
+    fg fn() {
+        const mine = sql.open(\"sqlite::memory:\")?
+        mine.begin()?
+        time.sleep(60)
+        mine.commit()?
+    }()
+    time.sleep(0.05)
+    return 2
+}
+fn exit() { process.exit(3) }
+"
+for holder in ["global", "inTask"] {
+    for end in ["close", "exit"] {
+        const w = sync.Worker(code)?
+        const n = w.call(holder)?
+        if end == "exit" { w.call("exit") } else { w.close() }
+        const d = <-w.done
+        print(holder, n, d.reason, d.code)
+    }
+}
+
+// the same on this thread: closed with the transaction open, and dropped
+const db = sql.open("sqlite::memory:")?
+db.begin()?
+db.close()
+fn dropped() {
+    const other = sql.open("sqlite::memory:")?
+    other.begin()?
+    return other.inTransaction
+}
+print(dropped())
+time.sleep(0.01)
+print("still here")
