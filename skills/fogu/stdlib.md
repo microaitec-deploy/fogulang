@@ -733,6 +733,9 @@ A program that exits with a non-zero code is not an error: check `ok` and `code`
 
 - `process.run(cmd, args?, { cwd, env, input, timeout, hidden })` → map · error — `{ ok, code, stdout, stderr, timedOut }`. `input` is a str or a buffer; `timeout` kills the program when it runs longer (`timedOut: true`); a missing `cwd` folder or a program that cannot start → error value; an unknown option stops the program. On Windows a name without an extension is looked up with `PATHEXT` (`npm` → `npm.cmd`, run through cmd.exe with escaped arguments), and the program starts without a console window when this program has none (a GUI, the desktop host) or with `hidden: true`.
 - `process.shell(command)` → map — Through `sh -c` / `cmd /C`.
+- `process.spawn(cmd, args?, { cwd, env, stdout, stderr, hidden })` → Process · error — Starts a program and returns at once (`process.run` returns when it ends). `stdout` / `stderr`: `"inherit"` (the default), `"null"` or `{ file: path }` (appended). The program is not ended when the value is dropped or this program ends.
+- `p.pid · p.running · p.code · p.signal · p.stopped` — `code` is nil while it runs and when a signal ended it; `stopped` is true when it ended after `stop()` or `kill()` — an end that was asked for, not a crash.
+- `p.wait(timeout?) · p.stop(grace = 5s) · p.kill()` → map — `{ ok, code, signal, stopped, timedOut }`. `wait` lets the other tasks run; with a timeout, `timedOut: true` means it still runs. `stop` asks it to end (`SIGTERM`) and kills it after `grace`; on Windows it is ended at once. `kill` ends it at once and returns nil.
 - `process.env(name) · process.setEnv(name, value)` → str · nil
 - `process.cwd() · process.chdir(path)` → str · nil
 - `process.pid · process.os · process.arch · process.args`
@@ -744,6 +747,9 @@ const r = process.run("git", ["--version"])?
 print(r.ok, r.code, r.stdout.starts_with("git version"))
 const _, err = process.run("no-such-program-xyz")
 print(err != nil)
+const p = process.spawn("git", ["--version"], { stdout: "null" })?
+const end = p.wait(10s)
+print(p.pid > 0, end.ok, end.code, end.stopped, p.running)
 ```
 
 output:
@@ -751,6 +757,7 @@ output:
 ```text
 true 0 true
 true
+true true 0 false false
 ```
 
 ## fogu:sync

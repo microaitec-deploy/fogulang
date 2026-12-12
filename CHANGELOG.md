@@ -27,6 +27,14 @@ Maturation, not features ([docs/maturation-post-0.8.11.md](docs/maturation-post-
 
 ### Added
 
+- **`process.spawn(cmd, args?, { cwd, env, stdout, stderr, hidden })`**: starts a program and returns at once with a
+  `Process` (`process.run` returns when the program ends, so a program could not start a server and go on). `p.pid`,
+  `p.running`, `p.code`, `p.signal`; `p.wait(timeout?)` waits for the end while the other tasks run; `p.stop(grace = 5s)`
+  asks it to end (`SIGTERM`; on Windows it is ended at once) and kills it after the grace time; `p.kill()` ends it at
+  once. `stopped` tells an end that was asked for from one that was not. `stdout` / `stderr` are `"inherit"`,
+  `"null"` or `{ file: path }`. The program is not ended when the value is dropped or the Fogu program ends. Asked
+  for by two applications ([docs/field-reports.md](docs/field-reports.md)). Test `process_spawn`.
+
 - `tests/apps/ledger` ran 30 minutes on the interpreter and on the VM as it had on the JIT (1 000 movements a second,
   a crash every 5 s: 349 and 372 crashes, none lost, applied twice or wrong; macOS, a loaded machine).
 - `.github/workflows/test.yml`: the tests, the contract cases and the generated programs on Linux x86-64, Linux

@@ -10,6 +10,17 @@
 //!
 //! A non-zero exit code is *not* an error: check `r.ok` / `r.code`. Failing to
 //! start the program (not found, no permission) is an operational error.
+//!
+//! `process.run` returns when the program ends. `process.spawn` returns at once
+//! with a `Process`: its `pid`, whether it is still `running`, `wait()`, `stop()`
+//! and `kill()`.
+//!
+//! ```fogu
+//! const server = process.spawn("my-server", ["--port", "8080"])?
+//! print(server.pid, server.running)
+//! const end = server.stop()          // asks it to end, kills it after 5 s
+//! print(end.code, end.stopped)
+//! ```
 
 use ahash::AHashMap as HashMap;
 use std::io::Write;
@@ -19,12 +30,15 @@ use crate::runtime::value::Str;
 use crate::runtime::value::{ModuleValue, Value};
 
 use crate::native::math::nfn;
+use crate::native::object::{FoguObject, NativeObjectRef, Poller};
 use crate::native::util::{map, max_args, nfn_var, opt_arg, str_arg, str_list};
+use crate::runtime::sched;
 
 pub fn build() -> ModuleValue {
     let mut e: HashMap<String, Value> = HashMap::new();
 
     e.insert("run".into(), nfn_var("run", 1, run));
+    e.insert("spawn".into(), nfn_var("spawn", 1, spawn));
     e.insert("shell".into(), nfn_var("shell", 1, |a| {
         max_args(a, 2, "process.shell")?;
         let line = str_arg(a, 0, "process.shell")?;
@@ -155,7 +169,23 @@ fn program_for(cmd: &str, opts: Option<&Value>) -> std::ffi::OsString {
     cmd.into()
 }
 
-/// Environment variables as a map.
+/// Asks the process `pid` to end (`SIGTERM`), so that it can clean up. Windows has
+/// no such request for a process without a window: there it is ended at once.
+fn term_pid(pid: u32) {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        // SAFETY: a plain system call on the pid of our own child (SIGTERM = 15)
+        unsafe {
+            kill(pid as i32, 15);
+        }
+    }
+    #[cfg(not(unix))]
+    kill_pid(pid);
+}
+
 /// Ends the process `pid` (the child of `process.run` that ran out of time).
 fn kill_pid(pid: u32) {
     #[cfg(unix)]
@@ -340,4 +370,263 @@ pub fn run(a: &[Value]) -> Result<Value, String> {
         ("stderr", Value::Str(String::from_utf8_lossy(&out.stderr).to_string().into())),
         ("timedOut", Value::Bool(timed_out)),
     ]))
+}
+
+/// How a child of `process.spawn` ended.
+#[derive(Clone, Copy)]
+struct Ended {
+    /// Its exit code; `None` when a signal ended it.
+    code: Option<i32>,
+    /// The signal that ended it (Unix).
+    signal: Option<i32>,
+}
+
+/// What the thread that waits for the child shares with the `Process` value.
+struct Child {
+    /// `None` while it runs. A signal is only sent with this locked and `None`: the
+    /// waiting thread stores the end before it lets go of the child, so the pid still
+    /// names our child (on Windows its handle is open until then).
+    ended: std::sync::Mutex<Option<Ended>>,
+    /// `stop()` or `kill()` was called while it ran: its end was asked for.
+    asked: std::sync::atomic::AtomicBool,
+}
+
+impl Child {
+    fn ended(&self) -> Option<Ended> {
+        *self.ended.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sends a signal if the child still runs; the end is then one that was asked for.
+    fn signal(&self, pid: u32, send: fn(u32)) {
+        let ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
+        if ended.is_none() {
+            self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            send(pid);
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// `{ ok, code, signal, stopped, timedOut }`: what `wait()` and `stop()` answer.
+    fn outcome(&self) -> Value {
+        let ended = self.ended();
+        let int = |n: Option<i32>| n.map_or(Value::Nil, |n| Value::Int(n as i64));
+        map(vec![
+            ("ok", Value::Bool(ended.is_some_and(|e| e.code == Some(0)))),
+            ("code", int(ended.and_then(|e| e.code))),
+            ("signal", int(ended.and_then(|e| e.signal))),
+            ("stopped", Value::Bool(ended.is_some() && self.stopped())),
+            ("timedOut", Value::Bool(ended.is_none())),
+        ])
+    }
+}
+
+/// The value `process.spawn` returns.
+struct ProcessValue {
+    pid: u32,
+    child: std::sync::Arc<Child>,
+}
+
+/// `stdout` / `stderr` of `process.spawn`: `"inherit"` (the default), `"null"` or
+/// `{ file: path }` (appended to, created when missing).
+fn output_to(v: Option<&Value>, name: &str) -> Result<Stdio, String> {
+    let bad = || format!("process.spawn: '{}' must be \"inherit\", \"null\" or {{ file: path }}", name);
+    match v {
+        None | Some(Value::Nil) => Ok(Stdio::inherit()),
+        Some(Value::Str(s)) => match &**s {
+            "inherit" => Ok(Stdio::inherit()),
+            "null" => Ok(Stdio::null()),
+            _ => Err(bad()),
+        },
+        Some(Value::Map(m)) => {
+            let m = m.borrow();
+            match (m.len(), m.get("file")) {
+                (1, Some(Value::Str(path))) => std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&**path)
+                    .map(Stdio::from)
+                    .map_err(|err| io_err!("process.spawn: {} {}: {}", name, path, err)),
+                _ => Err(bad()),
+            }
+        }
+        Some(_) => Err(bad()),
+    }
+}
+
+/// `spawn(cmd, args = [], options = {cwd, env, stdout, stderr, hidden})` → `Process`.
+/// The program runs on its own: this returns as soon as it started, and it is not
+/// ended when the `Process` value is dropped or this program ends.
+pub fn spawn(a: &[Value]) -> Result<Value, String> {
+    max_args(a, 3, "process.spawn")?;
+    let cmd = str_arg(a, 0, "process.spawn")?;
+    let mut c = Command::new(program_for(&cmd, opt_arg(a, 2)));
+    match opt_arg(a, 1) {
+        None => {}
+        Some(Value::List(l)) => {
+            for v in l.borrow().iter() {
+                c.arg(match v {
+                    Value::Str(s) => s.to_string(),
+                    other => other.to_display_string(),
+                });
+            }
+        }
+        Some(other) => return Err(format!("process.spawn: args must be a list, got '{}'", other.type_name())),
+    }
+    let mut hidden = false;
+    let (mut stdout, mut stderr) = (Stdio::inherit(), Stdio::inherit());
+    match opt_arg(a, 2) {
+        None => {}
+        Some(Value::Map(m)) => {
+            let m = m.borrow();
+            let mut keys: Vec<&str> = m.keys().map(|k| &**k).collect();
+            keys.sort_unstable();
+            if let Some(k) = keys.into_iter().find(|k| !matches!(*k, "cwd" | "env" | "stdout" | "stderr" | "hidden")) {
+                return Err(format!("process.spawn: unknown option '{}' (expected cwd, env, stdout, stderr, hidden)", k));
+            }
+            hidden = m.get("hidden").is_some_and(Value::is_truthy);
+            match m.get("cwd") {
+                None | Some(Value::Nil) => {}
+                Some(Value::Str(dir)) => {
+                    if !std::path::Path::new(&**dir).is_dir() {
+                        return Err(io_err!("process.spawn: cwd {}: not a directory", dir));
+                    }
+                    c.current_dir(&**dir);
+                }
+                Some(other) => return Err(format!("process.spawn: 'cwd' must be a str, got '{}'", other.type_name())),
+            }
+            match m.get("env") {
+                None | Some(Value::Nil) => {}
+                Some(Value::Map(env)) => {
+                    for (k, v) in env.borrow().iter() {
+                        c.env(&**k, v.to_display_string());
+                    }
+                }
+                Some(other) => return Err(format!("process.spawn: 'env' must be a map, got '{}'", other.type_name())),
+            }
+            stdout = output_to(m.get("stdout"), "stdout")?;
+            stderr = output_to(m.get("stderr"), "stderr")?;
+        }
+        Some(other) => {
+            return Err(format!(
+                "process.spawn: options must be a map {{cwd, env, stdout, stderr, hidden}}, got '{}'",
+                other.type_name()
+            ))
+        }
+    }
+    hide_window(&mut c, hidden);
+    c.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
+    let mut running = c.spawn().map_err(|err| io_err!("process.spawn: {}: {}", cmd, err))?;
+    let pid = running.id();
+    let child = std::sync::Arc::new(Child { ended: std::sync::Mutex::new(None), asked: std::sync::atomic::AtomicBool::new(false) });
+    let shared = std::sync::Arc::clone(&child);
+    // one thread waits for the child (which also reaps it) and wakes whoever waits here
+    let waiter = std::thread::Builder::new().name("fogu-child".into()).spawn(move || {
+        let ended = match running.wait() {
+            Ok(status) => {
+                #[cfg(unix)]
+                let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+                #[cfg(not(unix))]
+                let signal = None;
+                Ended { code: status.code(), signal }
+            }
+            Err(_) => Ended { code: None, signal: None },
+        };
+        *shared.ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(ended);
+        drop(running);
+        sched::wake();
+    });
+    if let Err(err) = waiter {
+        kill_pid(pid);
+        return Err(io_err!("process.spawn: {}: {}", cmd, err));
+    }
+    Ok(NativeObjectRef::new(ProcessValue { pid, child }).to_value())
+}
+
+impl FoguObject for ProcessValue {
+    fn name(&self) -> &str {
+        "Process"
+    }
+
+    fn get(&self, field: &str) -> Option<Value> {
+        let ended = self.child.ended();
+        let int = |n: Option<i32>| n.map_or(Value::Nil, |n| Value::Int(n as i64));
+        Some(match field {
+            "pid" => Value::Int(self.pid as i64),
+            "running" => Value::Bool(ended.is_none()),
+            "code" => int(ended.and_then(|e| e.code)),
+            "signal" => int(ended.and_then(|e| e.signal)),
+            "stopped" => Value::Bool(ended.is_some() && self.child.stopped()),
+            _ => return None,
+        })
+    }
+
+    /// `wait(timeout?)` and `stop(grace = 5s)` wait for the end without stopping the
+    /// other tasks: the waiting thread wakes the scheduler, a timer ends the wait.
+    fn start_async(&mut self, method: &str, args: &[Value]) -> Option<Result<Poller, String>> {
+        let what = match method {
+            "wait" => "Process.wait",
+            "stop" => "Process.stop",
+            _ => return None,
+        };
+        if args.len() > 1 {
+            return Some(Err(format!("{} expects at most 1 argument, got {}", what, args.len())));
+        }
+        let limit = match args.first() {
+            None | Some(Value::Nil) => None,
+            Some(v) => match crate::native::util::duration_arg(v, what) {
+                Ok(d) => Some(d),
+                Err(e) => return Some(Err(e)),
+            },
+        };
+        let stop = method == "stop";
+        let limit = if stop { Some(limit.unwrap_or(std::time::Duration::from_secs(5))) } else { limit };
+        let (child, pid) = (std::sync::Arc::clone(&self.child), self.pid);
+        if stop {
+            child.signal(pid, term_pid);
+        }
+        let mut deadline = limit.map(|d| std::time::Instant::now() + d);
+        let mut guard = Some(sched::IoGuard::new());
+        Some(Ok(Box::new(move || {
+            if child.ended().is_some() {
+                guard.take();
+                return Some(Ok(child.outcome()));
+            }
+            match deadline {
+                Some(d) if std::time::Instant::now() >= d => {
+                    if stop {
+                        // it did not end when asked: ended now, and that cannot be refused
+                        child.signal(pid, kill_pid);
+                        deadline = None;
+                        None
+                    } else {
+                        guard.take();
+                        Some(Ok(child.outcome()))
+                    }
+                }
+                Some(d) => {
+                    sched::add_timer(d);
+                    None
+                }
+                None => None,
+            }
+        })))
+    }
+
+    fn call(&mut self, method: &str, args: &[Value]) -> Result<Value, String> {
+        match method {
+            "kill" => {
+                max_args(args, 0, "Process.kill")?;
+                self.child.signal(self.pid, kill_pid);
+                Ok(Value::Nil)
+            }
+            _ => Err(format!("method '{}' does not exist on Process", method)),
+        }
+    }
+
+    fn methods(&self) -> Vec<&'static str> {
+        vec!["wait", "stop", "kill"]
+    }
 }

@@ -1,0 +1,8 @@
+// what process_spawn.fg starts
+import process from "fogu:process"
+import time from "fogu:time"
+
+const what = process.args[0]
+if what == "exit" { process.exit(int(process.args[1])) }
+if what == "say" { print(process.args[1], process.env("SPAWN_WORD") ?? "-") }
+if what == "sleep" { time.sleep(60) }

@@ -612,6 +612,9 @@ print(path.normalize("a/./b/../c"), path.isAbsolute("/etc"), path.isAbsolute("et
                 "api": [
                     ("process.run(cmd, args?, { cwd, env, input, timeout, hidden })", "map · error", "<code>{ ok, code, stdout, stderr, timedOut }</code>. <code>input</code> is a str or a buffer; <code>timeout</code> kills the program when it runs longer (<code>timedOut: true</code>); a missing <code>cwd</code> folder or a program that cannot start → error value; an unknown option stops the program. On Windows a name without an extension is looked up with <code>PATHEXT</code> (<code>npm</code> → <code>npm.cmd</code>, run through cmd.exe with escaped arguments), and the program starts without a console window when this program has none (a GUI, the desktop host) or with <code>hidden: true</code>."),
                     ("process.shell(command)", "map", "Through <code>sh -c</code> / <code>cmd /C</code>."),
+                    ("process.spawn(cmd, args?, { cwd, env, stdout, stderr, hidden })", "Process · error", "Starts a program and returns at once (<code>process.run</code> returns when it ends). <code>stdout</code> / <code>stderr</code>: <code>\"inherit\"</code> (the default), <code>\"null\"</code> or <code>{ file: path }</code> (appended). The program is not ended when the value is dropped or this program ends."),
+                    ("p.pid · p.running · p.code · p.signal · p.stopped", "", "<code>code</code> is nil while it runs and when a signal ended it; <code>stopped</code> is true when it ended after <code>stop()</code> or <code>kill()</code> — an end that was asked for, not a crash."),
+                    ("p.wait(timeout?) · p.stop(grace = 5s) · p.kill()", "map", "<code>{ ok, code, signal, stopped, timedOut }</code>. <code>wait</code> lets the other tasks run; with a timeout, <code>timedOut: true</code> means it still runs. <code>stop</code> asks it to end (<code>SIGTERM</code>) and kills it after <code>grace</code>; on Windows it is ended at once. <code>kill</code> ends it at once and returns nil."),
                     ("process.env(name) · process.setEnv(name, value)", "str · nil", ""),
                     ("process.cwd() · process.chdir(path)", "str · nil", ""),
                     ("process.pid · process.os · process.arch · process.args", "", ""),
@@ -623,6 +626,9 @@ const r = process.run("git", ["--version"])?
 print(r.ok, r.code, r.stdout.starts_with("git version"))
 const _, err = process.run("no-such-program-xyz")
 print(err != nil)
+const p = process.spawn("git", ["--version"], { stdout: "null" })?
+const end = p.wait(10s)
+print(p.pid > 0, end.ok, end.code, end.stopped, p.running)
 ''',
                 "run": True,
             }

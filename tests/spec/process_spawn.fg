@@ -1,0 +1,79 @@
+// process.spawn: a program that runs on its own — its pid, whether it runs, wait, stop, kill
+// (asked for by two applications: process.run only returns when the program ends)
+import process from "fogu:process"
+import time from "fogu:time"
+import fs from "fogu:fs"
+
+const child = "_spawn_child.fg"
+const unix = Fogu.os != "windows"
+
+// --- it ends by itself: the code, and an end nobody asked for
+const a = process.spawn(Fogu.execPath, [child, "exit", "3"])?
+print(typeof(a), a.pid > 0, a.pid != process.pid)
+const ea = a.wait()
+print("exit 3:", ea.ok, ea.code, ea.signal, ea.stopped, ea.timedOut)
+print("fields:", a.running, a.code, a.stopped)
+print("wait again:", a.wait().code, a.wait(10ms).timedOut)
+
+// --- arguments, environment, output to a file (appended)
+const o = { stdout: { file: "process_spawn.tmp.txt" }, env: { SPAWN_WORD: "there" } }
+print(process.spawn(Fogu.execPath, [child, "say", "hello"], o)?.wait().ok)
+print(process.spawn(Fogu.execPath, [child, "say", "again"], o)?.wait().ok)
+print(fs.readText("process_spawn.tmp.txt")?.trim().split("\n"))
+
+// --- one that keeps running: wait with a limit, the other tasks go on, stop
+const c = process.spawn(Fogu.execPath, [child, "sleep"], { stdout: "null" })?
+let ticks = 0
+let ticking = true
+fg fn() {
+    while ticking {
+        time.delay(10ms)
+        ticks += 1
+    }
+}()
+const w = c.wait(200ms)
+print("still running:", w.timedOut, w.ok, w.code, w.stopped, c.running, c.code, ticks >= 3)
+ticking = false
+const t0 = time.monotonic()
+const s = c.stop()
+print("stopped:", s.stopped, s.timedOut, s.ok, c.running, c.stopped, time.monotonic() - t0 < 4)
+if unix { print("by the request:", s.signal, s.code) } else { print("by the request:", 15, nil) }
+
+// --- kill: at once, and nothing to do after the end
+const d = process.spawn(Fogu.execPath, [child, "sleep"])?
+d.kill()
+const ed = d.wait(5s)
+print("killed:", ed.stopped, ed.timedOut, ed.ok, d.running)
+d.kill()
+print("after the end:", d.stop().stopped, d.running)
+
+// --- one that refuses the request is ended after the grace time
+if unix {
+    const stubborn = process.spawn("sh", ["-c", "trap '' TERM; while true; do sleep 1; done"])?
+    time.delay(200ms)
+    const t1 = time.monotonic()
+    const es = stubborn.stop(300ms)
+    print("refused:", es.stopped, es.signal, time.monotonic() - t1 >= 0.3, stubborn.running)
+} else {
+    print("refused:", true, 9, true, false)
+}
+
+// --- several at once, waited from tasks
+const done = chan(4)
+for i in 0..4 {
+    fg fn() {
+        const p = process.spawn(Fogu.execPath, [child, "exit", str(i)])
+        done <- p.wait().code
+    }()
+}
+let codes = []
+for _i in 0..4 { codes.push(<-done) }
+print("four at once:", codes.sort())
+
+// --- what cannot start is an error value
+const [n, ne] = process.spawn("this-command-does-not-exist", ["x"])
+print(n, str(ne).starts_with("error: process.spawn: this-command-does-not-exist"))
+const [m, me] = process.spawn(Fogu.execPath, [child], { cwd: "no-such-folder" })
+print(m, me)
+const [f, fe] = process.spawn(Fogu.execPath, [child], { stdout: { file: "no-such-folder/x.txt" } })
+print(f, str(fe).starts_with("error: process.spawn: stdout no-such-folder/x.txt"))

@@ -1130,6 +1130,21 @@ export const REFERENCE: Record<string, RefData> = {
       "Through <code>sh -c</code> / <code>cmd /C</code>."
      ],
      [
+      "process.spawn(cmd, args?, { cwd, env, stdout, stderr, hidden })",
+      "Process · error",
+      "Starts a program and returns at once (<code>process.run</code> returns when it ends). <code>stdout</code> / <code>stderr</code>: <code>\"inherit\"</code> (the default), <code>\"null\"</code> or <code>{ file: path }</code> (appended). The program is not ended when the value is dropped or this program ends."
+     ],
+     [
+      "p.pid · p.running · p.code · p.signal · p.stopped",
+      "",
+      "<code>code</code> is nil while it runs and when a signal ended it; <code>stopped</code> is true when it ended after <code>stop()</code> or <code>kill()</code> — an end that was asked for, not a crash."
+     ],
+     [
+      "p.wait(timeout?) · p.stop(grace = 5s) · p.kill()",
+      "map",
+      "<code>{ ok, code, signal, stopped, timedOut }</code>. <code>wait</code> lets the other tasks run; with a timeout, <code>timedOut: true</code> means it still runs. <code>stop</code> asks it to end (<code>SIGTERM</code>) and kills it after <code>grace</code>; on Windows it is ended at once. <code>kill</code> ends it at once and returns nil."
+     ],
+     [
       "process.env(name) · process.setEnv(name, value)",
       "str · nil",
       ""
@@ -1150,8 +1165,8 @@ export const REFERENCE: Record<string, RefData> = {
       ""
      ]
     ],
-    "example": "import process from \"fogu:process\"\nconst r = process.run(\"git\", [\"--version\"])?\nprint(r.ok, r.code, r.stdout.starts_with(\"git version\"))\nconst _, err = process.run(\"no-such-program-xyz\")\nprint(err != nil)",
-    "output": "true 0 true\ntrue",
+    "example": "import process from \"fogu:process\"\nconst r = process.run(\"git\", [\"--version\"])?\nprint(r.ok, r.code, r.stdout.starts_with(\"git version\"))\nconst _, err = process.run(\"no-such-program-xyz\")\nprint(err != nil)\nconst p = process.spawn(\"git\", [\"--version\"], { stdout: \"null\" })?\nconst end = p.wait(10s)\nprint(p.pid > 0, end.ok, end.code, end.stopped, p.running)",
+    "output": "true 0 true\ntrue\ntrue true 0 false false",
     "outputTitle": "output"
    }
   ]

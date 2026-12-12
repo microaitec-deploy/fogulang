@@ -1,0 +1,17 @@
+object true true
+exit 3: false 3 nil false false
+fields: false 3 false
+wait again: 3 false
+true
+true
+[hello there, again there]
+still running: true false nil false true nil true
+stopped: true false false false true true
+by the request: 15 nil
+killed: true false false false
+after the end: true false
+refused: true 9 true false
+four at once: [0, 1, 2, 3]
+nil true
+nil error: process.spawn: cwd no-such-folder: not a directory
+nil true
