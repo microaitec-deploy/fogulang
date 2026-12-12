@@ -1,0 +1,8 @@
+// Routes of a file of their own (web_router.fg)
+import { router } from "fogu:web"
+
+const visits = router()
+visits.use((ctx) => { ctx.set.headers["x-visits"] = "yes" })
+visits.get("/all", (ctx) => ["a", "b"])
+visits.get("/one/:id", (ctx) => ctx.params.id)
+export { visits }

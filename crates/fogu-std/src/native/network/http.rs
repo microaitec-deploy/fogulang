@@ -34,6 +34,7 @@ use crate::runtime::sched;
 use crate::runtime::value::Str;
 use crate::runtime::value::{ModuleValue, NativeFnValue, Value};
 
+use crate::native::serve::Sockets;
 use crate::native::object::{FoguObject, NativeObjectRef};
 
 // ================= "PLAIN" TYPES (Send) =================
@@ -425,6 +426,8 @@ pub fn take_pending_request() -> Option<(u64, Value, Reply)> {
             remote: plain.remote,
             static_guard: plain.static_guard,
             http2: plain.http2,
+            params: None,
+            upgraded: None,
         })
         .to_value();
         Some((server, value, tx))
@@ -743,8 +746,15 @@ pub fn build() -> ModuleValue {
     exports.insert(
         "serve".into(),
         // serve(8080 | "ip:port", handler, { tls: { cert, key }, quiet, maxBody }?)
-        crate::native::util::nfn_var("serve", 2, |args| {
+        // serve({ port, routes, fetch, websocket, error, development, … }) (serve.rs)
+        crate::native::util::nfn_var("serve", 1, |args| {
+            if let [options @ Value::Map(_)] = args {
+                return crate::native::serve::serve(options);
+            }
             crate::native::util::max_args(args, 3, "serve")?;
+            if args.len() < 2 {
+                return Err("serve expects (port, handler) or a map: serve({ port, routes, fetch, websocket })".into());
+            }
             let mut opts = ServerOptions::default();
             match args.get(2) {
                 None | Some(Value::Nil) => {}
@@ -852,9 +862,24 @@ pub fn server_ended() {
 pub struct ServerValue {
     closer: std::sync::Arc<Closer>,
     addr: SocketAddr,
+    /// `serve({ websocket })`
+    sockets: Option<Rc<Sockets>>,
+}
+
+pub(crate) fn set_sockets(server: &NativeObjectRef, sockets: Option<Rc<Sockets>>) {
+    let inner = server.inner();
+    if let Some(s) = inner.borrow_mut().as_any_mut().downcast_mut::<ServerValue>() {
+        s.sockets = sockets;
+    }
 }
 
 impl FoguObject for ServerValue {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
     fn name(&self) -> &str {
         "Server"
     }
@@ -879,11 +904,48 @@ impl FoguObject for ServerValue {
                 }
                 Ok(Value::Nil)
             }
+            // upgrade(req, { data }) → whether the request becomes a WebSocket: return after it
+            "upgrade" => {
+                crate::native::util::max_args(args, 2, "upgrade")?;
+                let sockets = self.sockets.clone().ok_or("upgrade: this server has no websocket callbacks (serve({ websocket: { … } }))")?;
+                let data = match args.get(1) {
+                    None | Some(Value::Nil) => Value::Nil,
+                    Some(Value::Map(m)) => {
+                        let m = m.borrow();
+                        if let Some(k) = m.keys().find(|k| k.as_str() != "data") {
+                            return Err(format!("upgrade: unknown option '{}' (data)", k));
+                        }
+                        m.get("data").cloned().unwrap_or(Value::Nil)
+                    }
+                    Some(other) => return Err(format!("upgrade: options must be a map, got '{}'", other.type_name())),
+                };
+                let accepted = match args.first() {
+                    Some(Value::Object(req)) => with_request(req, |r| {
+                        if r.upgrade {
+                            r.upgraded = Some((data, sockets));
+                        }
+                        r.upgrade
+                    }),
+                    _ => None,
+                };
+                accepted.map(Value::Bool).ok_or_else(|| "upgrade(req, { data }) expects the request".into())
+            }
+            // publish(topic, data) → to how many · subscriberCount(topic)
+            "publish" => {
+                crate::native::util::max_args(args, 2, "publish")?;
+                let topic = crate::native::util::str_arg(args, 0, "publish")?;
+                Ok(Value::Int(self.sockets.as_ref().map_or(0, |s| s.publish(&topic, args.get(1).unwrap_or(&Value::Nil), None))))
+            }
+            "subscriberCount" => {
+                crate::native::util::max_args(args, 1, "subscriberCount")?;
+                let topic = crate::native::util::str_arg(args, 0, "subscriberCount")?;
+                Ok(Value::Int(self.sockets.as_ref().map_or(0, |s| s.subscribers(&topic))))
+            }
             other => Err(format!("Server has no method '{}'", other)),
         }
     }
     fn methods(&self) -> Vec<&'static str> {
-        vec!["close"]
+        vec!["close", "upgrade", "publish", "subscriberCount"]
     }
 }
 
@@ -917,7 +979,7 @@ fn start_server(port: u16, handler: Value, opts: ServerOptions) -> Result<Value,
     // the port really bound (port 0 picks one)
     let addr = std_listener.local_addr().unwrap_or(addr);
     let closer = Closer::new();
-    let handle = NativeObjectRef::new(ServerValue { closer: std::sync::Arc::clone(&closer), addr }).to_value();
+    let handle = NativeObjectRef::new(ServerValue { closer: std::sync::Arc::clone(&closer), addr, sockets: None }).to_value();
     LIVE_SERVERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
     let server = NEXT_SERVER.with(|n| n.replace(n.get() + 1));
@@ -1881,6 +1943,28 @@ pub struct RequestValue {
     /// see [`PlainRequest::static_guard`]
     pub static_guard: bool,
     pub http2: bool,
+    /// the `:name` parts of the route (`http.serve({ routes })`)
+    pub params: Option<HashMap<Str, Value>>,
+    /// `server.upgrade(req, { data })` was accepted: the data, and the server's WebSockets
+    pub upgraded: Option<(Value, Rc<Sockets>)>,
+}
+
+/// Runs `f` on a server's request (`None` for another object).
+fn with_request<R>(o: &NativeObjectRef, f: impl FnOnce(&mut RequestValue) -> R) -> Option<R> {
+    if !o.with_name(|n| n == "Request") {
+        return None;
+    }
+    let inner = o.inner();
+    let mut b = inner.borrow_mut();
+    b.as_any_mut().downcast_mut::<RequestValue>().map(f)
+}
+
+pub(crate) fn set_params(o: &NativeObjectRef, params: HashMap<Str, Value>) {
+    with_request(o, |r| r.params = Some(params));
+}
+
+pub(crate) fn take_upgrade(o: &NativeObjectRef) -> Option<(Value, Rc<Sockets>)> {
+    with_request(o, |r| r.upgraded.take()).flatten()
 }
 
 impl RequestValue {
@@ -1914,6 +1998,7 @@ impl FoguObject for RequestValue {
             // the Cookie header as a map (values decoded)
             "cookies" => Some(crate::native::cookies::cookies_value(self.headers.get("cookie").map_or("", |s| s.as_str()), None)),
             "bodyPath" => Some(self.spool.as_ref().map_or(Value::Nil, |s| Value::Str(crate::native::util::path_str(&s.path()).into()))),
+            "params" => Some(Value::Map(Rc::new(RefCell::new(self.params.clone().unwrap_or_default())))),
             "upgrade" => Some(Value::Bool(self.upgrade)),
             "remote" => Some(Value::Str(self.remote.clone().into())),
             "headers" => {
@@ -2017,6 +2102,10 @@ impl FoguObject for RequestValue {
 
     fn methods(&self) -> Vec<&'static str> {
         vec!["header", "json", "bytes", "form", "stream", "save", "protobuf", "signedCookies"]
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

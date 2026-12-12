@@ -83,6 +83,9 @@ pub use network::webrtc;
 pub use network::web;
 #[cfg(feature = "network")]
 #[cfg(not(target_family = "wasm"))]
+pub use network::serve;
+#[cfg(feature = "network")]
+#[cfg(not(target_family = "wasm"))]
 pub use network::topcoat;
 #[cfg(feature = "network")]
 pub use network::jwt;

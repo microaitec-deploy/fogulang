@@ -17,6 +17,8 @@ pub mod webrtc;
 #[cfg(not(target_family = "wasm"))]
 pub mod web;
 #[cfg(not(target_family = "wasm"))]
+pub mod serve;
+#[cfg(not(target_family = "wasm"))]
 pub mod topcoat;
 pub mod jwt;
 #[cfg(not(target_family = "wasm"))]

@@ -14,6 +14,17 @@ be incompatible changes (spec §75).
   unwound, which aborts (0.8.11, which frees the tasks of an ended worker). The same panic stopped a program that
   closed a database inside a transaction. Found by the validation application of FDE (`tests/apps/ledger`).
 
+### Added
+
+- **`web.router()`**: routes, middlewares and WebSockets of a file of their own, mounted with
+  `app.use("/prefix", router)`, in an app or in another router. A prefix with a parameter refuses a router that has
+  middlewares (their prefix is compared as text: they would never run).
+- **`app.route`**: `(method, path, ...middlewares, handler)`, `({ method, path, handler, use })` or a map of paths.
+- **`http.serve({ port, routes, fetch, websocket, error, development })`**: routes by path and method in a map,
+  `req.params`, WebSockets as callbacks with topics (`server.upgrade`, `ws.subscribe`, `ws.publish`,
+  `server.publish`), and imported HTML pages with the files they load. `development` shows saved files in the open
+  page and prints the browser's console in the terminal. `http.serve(port, handler)` is unchanged.
+
 ## [0.8.11] - 2026-12-12
 
 A cycle with three lines, each with its own milestones, acceptance tests and maturity criteria. A design

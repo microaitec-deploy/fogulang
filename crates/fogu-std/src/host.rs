@@ -29,6 +29,14 @@ impl Host for Std {
                 };
                 return Some(Handled::Direct(r));
             }
+            // a request of an `http.serve({ routes … })` server
+            if crate::native::serve::is_dispatch(&f.name) {
+                let r = match args.first() {
+                    Some(req) => crate::native::serve::dispatch(&f.name, req, it, env),
+                    None => Err("a server's handler requires 1 argument (the request)".into()),
+                };
+                return Some(Handled::Direct(r));
+            }
         }
         // a C function of fogu:ffi (its signature lives in the ffi module); first: calls are hot
         #[cfg(not(target_family = "wasm"))]
@@ -101,7 +109,7 @@ impl Host for Std {
             return true;
         }
         #[cfg(all(feature = "network", not(target_family = "wasm")))]
-        if matches!(name, "socketio.server" | "socketio.connect" | "websocket.upgrade") || crate::native::web::is_dispatch(name) || crate::native::webrtc::is_intercepted(name) {
+        if matches!(name, "socketio.server" | "socketio.connect" | "websocket.upgrade") || crate::native::web::is_dispatch(name) || crate::native::serve::is_dispatch(name) || crate::native::webrtc::is_intercepted(name) {
             return true;
         }
         #[cfg(all(feature = "ai", not(target_family = "wasm")))]

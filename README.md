@@ -428,7 +428,7 @@ Each module is evaluated once; cycles are a load error.
 | `fogu:cron` | `every(d, fn)`, `schedule("*/5 * * * *", fn)`, `tick()`, `list()`, `clear()` | [cron.fg](examples/cron.fg) |
 | `fogu:events` | `EventEmitter()` with `on once off emit listeners eventNames hasListeners removeAll` | [events.fg](examples/events.fg) |
 | `fogu:net` | TCP: `tcpListen`, `tcpConnect` (`read readExact readLine readText readAll write writeLine`, data as `buffer`); UDP: `udpBind`; `resolve` — waits without blocking other tasks | [tcp_server.fg](examples/tcp_server.fg), [udp_server.fg](examples/udp_server.fg) |
-| `fogu:http` | server `serve(port or "ip:port", fn(req))`, responses `text json html` (with `{status, headers}`); client `get post put delete` | [http_server.fg](examples/http_server.fg), [http_client.fg](examples/http_client.fg) |
+| `fogu:http` | server `serve(port or "ip:port", fn(req))` or `serve({ port, routes, fetch, websocket })`, responses `text json html` (with `{status, headers}`); client `get post put delete` | [http_server.fg](examples/http_server.fg), [http_client.fg](examples/http_client.fg) |
 | `fogu:web` | framework: routes with `:params`, middleware (`use`, per route, `after`, `onError`), `static` files and SPA builds, uploads (`req.form()`), `web.file`, SSE (`web.sse`), WebSocket routes (`app.ws`), `cors()`, `logger()` | [web_fullstack.fg](examples/web_fullstack.fg), [web_auth.fg](examples/web_auth.fg) |
 | `fogu:kv` | embedded key-value store (redb): `open` → `set get has delete keys len clear close` | [kv.fg](examples/kv.fg) |
 | `fogu:surrealkv` | versioned LSM key-value store (SurrealKV): MVCC transactions, `scan`, `getAt`/`history`, checkpoints, encryption at rest | [surrealkv.fg](tests/spec/surrealkv.fg) |

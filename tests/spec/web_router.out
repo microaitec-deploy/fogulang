@@ -1,0 +1,23 @@
+GET /visits/all 200 ["a","b"] yes
+GET /visits/one/7 200 7 yes
+GET /all 404 not found -
+GET /visitsall 404 not found -
+GET /visits/nope 404 not found yes
+POST /visits/all 405 method not allowed yes
+POST /visits/late 200 late yes
+GET /api/v1/users/ana/books 200 books of ana -
+GET /api/v2/users/rui/books 200 books of rui -
+GET /api/v1/users/ana/books/3 200 ana 3 -
+GET /admin/panel 401 who are you? -
+GET /visits/all 200 ["a","b"] yes
+GET /plain 200 plain -
+GET /r/one 200 one mw
+PROPFIND /r/one 200 custom method -
+PUT /r/two/5 200 PUT5 mw
+GET /r/three 200 three -
+POST /r/three 405 method not allowed -
+DELETE /r/any 200 any DELETE -
+POST /r/some 200 write -
+PUT /r/some 405 method not allowed -
+GET /visits/routed 200 in a router yes
+[GET /all, GET /one/:id, POST /late, GET /routed]

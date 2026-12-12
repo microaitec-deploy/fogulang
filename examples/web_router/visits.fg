@@ -1,0 +1,9 @@
+// The routes of visits, in a file of their own
+import { router } from "fogu:web"
+
+const visits = router()
+
+visits.get("/", (ctx) => [{ id: 1, name: "Ana" }, { id: 2, name: "Rui" }])
+visits.get("/:id", (ctx) => ({ id: int(ctx.params.id)? }))
+
+export { visits }

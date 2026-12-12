@@ -2436,7 +2436,7 @@ export const REFERENCE: Record<string, RefData> = {
   "group": "Web & network",
   "title": "fogu:http",
   "import": "import http from \"fogu:http\"",
-  "intro": "A minimal HTTP server (one handler for every request) and an HTTP client. For routing, middleware, static files, uploads, SSE and WebSocket use <a class=\"underline\" href=\"#mod-web\">fogu:web</a>.",
+  "intro": "An HTTP server — one handler for every request, or a map of routes, WebSocket callbacks and HTML pages — and an HTTP client. For middleware, folders of static files, uploads and SSE use <a class=\"underline\" href=\"#mod-web\">fogu:web</a>.",
   "blocks": [
    {
     "h3": "Client",
@@ -2541,6 +2541,79 @@ export const REFERENCE: Record<string, RefData> = {
     "example": "import http from \"fogu:http\"\nimport web from \"fogu:web\"\nimport fs from \"fogu:fs\"\n\nfs.writeText(\"report.txt\", \"hello file\\n\")?\nconst app = web.app()\napp.post(\"/echo\", (ctx) => ({ type: ctx.headers[\"content-type\"].split(\";\")[0], body: ctx.body }))\napp.post(\"/upload\", (ctx) => {\n    const f = ctx.req.form()?\n    return { title: f.title, tags: f.tags, file: f.file.filename, text: f.file.text(), avatar: f.avatar.bytes().len() }\n})\napp.listen(18471, { quiet: true })\n\nlet done = false\nfg fn() {\n    const base = \"http://127.0.0.1:18471\"\n    print(http.post(base + \"/echo\", { name: \"Ana\" }, { query: { page: 2 } })?.json())\n    print(http.post(base + \"/echo\", nil, { form: { user: \"ana\", pass: \"a b&c\" } })?.json())\n    const up = http.post(base + \"/upload\", nil, { multipart: {\n        title: \"report\", tags: [\"a\", \"b\"],\n        file: http.file(\"report.txt\"),\n        avatar: { data: [1, 2, 3, 4], filename: \"a.png\" },\n    } })?\n    print(up.ok, up.json())\n    done = true\n}()\nwhile !done { Fogu.sleep(10ms) }",
     "output": "{body: {\"name\":\"Ana\"}, type: application/json}\n{body: pass=a+b%26c&user=ana, type: application/x-www-form-urlencoded}\ntrue {avatar: 4, file: report.txt, tags: [a, b], text: hello file\n, title: report}",
     "outputTitle": "output"
+   },
+   {
+    "h3": "Routes, WebSockets and pages in one map",
+    "api": [
+     [
+      "http.serve({ port = 3000, host = \"127.0.0.1\", routes, fetch, websocket, error, development, … })",
+      "Server · error",
+      "The other options are those of <code>serve(port, handler, options)</code>. <code>port: 0</code> takes a free one (<code>server.port</code>). Since 0.8.12."
+     ],
+     [
+      "routes: { \"/path\": answer }",
+      "",
+      "<code>answer</code>: a handler <code>(req) => …</code> or <code>(req, server) => …</code>; a response or any other value, sent as a handler's result is; <code>{ GET: …, POST: … }</code> by method (405 with <code>Allow</code> for the others); or an imported HTML page. <code>/users/:id</code> gives <code>req.params.id</code>, <code>*</code> matches the rest. The most exact path wins, whatever the order: <code>/users/me</code>, then <code>/users/:id</code>, then <code>/users/*</code>."
+     ],
+     [
+      "fetch: (req, server) => response",
+      "",
+      "What no route answers. Without it: 404."
+     ],
+     [
+      "error: (err) => response",
+      "",
+      "When a handler fails or returns an <code>error</code> (also written to the log). Without it: a 500 <code>internal error</code>."
+     ],
+     [
+      "server.upgrade(req, { data })",
+      "bool",
+      "Makes the request a WebSocket, if it asks for one: return after a <code>true</code>. <code>data</code> is what the callbacks find in <code>ws.data</code>."
+     ],
+     [
+      "websocket: { open(ws), message(ws, data), close(ws, code, reason), protocols }",
+      "",
+      "<code>data</code> is a str, or a buffer for a binary message. The callbacks of one connection run one at a time, in order; one that fails is logged and the connection goes on. Code 1006: the connection was cut."
+     ],
+     [
+      "ws.send(data) · ws.close(code, reason) · ws.ping() · ws.data · ws.open · ws.remote",
+      "",
+      "As a <a class=\"underline\" href=\"#mod-websocket\">WebSocket</a>'s."
+     ],
+     [
+      "ws.subscribe(topic) · ws.unsubscribe(topic) · ws.isSubscribed(topic) · ws.topics",
+      "",
+      "A topic exists while someone is subscribed; a connection that ends leaves its topics."
+     ],
+     [
+      "ws.publish(topic, data) · server.publish(topic, data)",
+      "int",
+      "To everyone subscribed but <code>ws</code> · to everyone; returns to how many. The topics are the server's own: with a server per <code>sync.Worker</code> each has its own."
+     ],
+     [
+      "server.subscriberCount(topic)",
+      "int",
+      ""
+     ],
+     [
+      "import page from \"./index.html\"",
+      "str",
+      "As a route, the page is served with the files it names (<code>src</code>, <code>href</code>, and those its styles and scripts name with <code>url()</code>, <code>@import</code>, <code>import</code>): nothing else of its folder. They are sent as they are: Fogu does not bundle, and refuses a page that loads <code>.ts</code>, <code>.tsx</code> or <code>.jsx</code> (build it first, and load the result or use <code>app.static</code>)."
+     ],
+     [
+      "development: true | { hmr, console }",
+      "",
+      "Both on by default. <code>hmr</code>: a saved stylesheet is replaced in the open page, any other file reloads it (a script's state is not kept: it is not module-by-module replacement). <code>console</code>: the page's <code>console.*</code> and uncaught errors print in this terminal. Not for a public server."
+     ]
+    ],
+    "example": "import http from \"fogu:http\"\nimport websocket from \"fogu:websocket\"\n\nconst server = http.serve({\n    port: 0,\n    quiet: true,\n    routes: {\n        \"/\": http.text(\"Welcome to Fogu\"),\n        \"/api/users/:id\": (req) => http.json({ id: req.params.id }),\n        \"/api/posts\": {\n            GET: () => [\"first\"],\n            POST: (req) => http.json(req.json()?, { status: 201 }),\n        },\n    },\n    fetch: (req, server) => {\n        if server.upgrade(req, { data: { room: \"lobby\" } }) { return }\n        return http.text(\"Expected a WebSocket\", { status: 400 })\n    },\n    websocket: {\n        open: (ws) => {\n            ws.subscribe(ws.data.room)\n            ws.send(\"welcome\")\n        },\n        message: (ws, message) => { ws.publish(ws.data.room, message) },\n    },\n})?\n\nconst base = \"http://127.0.0.1:\" + str(server.port)\nprint(http.get(base + \"/\")?.body)\nprint(http.get(base + \"/api/users/42\")?.json())\nprint(http.post(base + \"/api/posts\", { title: \"new\" })?.status, http.delete(base + \"/api/posts\")?.status)\nprint(http.get(base + \"/chat\")?.status)\n\nconst ana = websocket.connect(\"ws://127.0.0.1:\" + str(server.port) + \"/chat\")?\nconst rui = websocket.connect(\"ws://127.0.0.1:\" + str(server.port) + \"/chat\")?\nprint(ana.next(2s)?.data, rui.next(2s)?.data)\nana.send(\"hello, room\")\nprint(\"rui got:\", rui.next(2s)?.data)\nserver.close()",
+    "output": "Welcome to Fogu\n{id: 42}\n201 405\n400\nwelcome welcome\nrui got: hello, room",
+    "outputTitle": "output"
+   },
+   {
+    "text": "A page, its styles and its scripts, shown again as they are saved:",
+    "title": "server.fg",
+    "example": "import http from \"fogu:http\"\nimport homepage from \"./index.html\"\nimport dashboard from \"./dashboard.html\"\n\nhttp.serve({\n    routes: {\n        \"/\": homepage,\n        \"/dashboard\": dashboard,\n        \"/api/health\": () => http.json({ ok: true }),\n    },\n    development: {\n        hmr: true,      // saved files show in the open page\n        console: true,  // the browser's console prints in this terminal\n    },\n})?\nFogu.signal.wait()"
    }
   ]
  },
@@ -2565,9 +2638,29 @@ export const REFERENCE: Record<string, RefData> = {
       "<code>/users/:id</code> parameters, <code>*</code> wildcard. A path that has routes, but none for the request's method, answers 405 with <code>Allow</code>; 404 is for a path no route matches."
      ],
      [
+      "app.route(method, path, ...middlewares, handler) · app.route({ method = \"GET\", path, handler, use }) · app.route({ \"/path\": handler, \"/other\": { GET: …, POST: … } })",
+      "App",
+      "The method as a value: any name, <code>\"all\"</code>, or (in the object) a list of them. <code>use</code>: a middleware or a list. In the map, a path with a handler alone answers every method. Since 0.8.12."
+     ],
+     [
       "app.use(fn) · app.use(prefix, fn)",
       "App",
       "Middleware for every request, or under a path prefix."
+     ],
+     [
+      "web.router() · app.use(prefix, router) · app.use(router)",
+      "Router · App",
+      "Routes of a file of their own: a router has the app's <code>get … all</code>, <code>route</code>, <code>ws</code>, <code>use</code> and <code>routes</code>, and is served once mounted, under the prefix. What is added to it later is served too; a router can be mounted in another, or in several apps. Its middlewares run for the paths under the prefix (a prefix with <code>:param</code> takes only a router without them). Since 0.8.12."
+     ],
+     [
+      "router.get/post/put/patch/delete/head/options/all(path, ...middlewares, handler) · router.route(method, path, ...middlewares, handler) · router.ws(path, ...middlewares, handler) · router.use(fn) · router.use(prefix, fn)",
+      "Router",
+      "As the app's."
+     ],
+     [
+      "router.routes()",
+      "list",
+      ""
      ],
      [
       "app.after((ctx, res) => …)",
@@ -2692,6 +2785,12 @@ export const REFERENCE: Record<string, RefData> = {
      ]
     ],
     "example": "import web from \"fogu:web\"\nimport fs from \"fogu:fs\"\nimport time from \"fogu:time\"\n\nconst app = web.app()\napp.use(web.logger())\napp.use(\"/api\", (ctx) => {\n    if ctx.headers[\"x-key\"] != \"secret\" { return web.json({ error: \"forbidden\" }, { status: 403 }) }\n})\napp.get(\"/api/users/:id\", (ctx) => ({ id: ctx.params.id, page: ctx.query.page ?? \"1\" }))\napp.post(\"/api/upload\", (ctx) => {\n    const form = ctx.req.form()?\n    return { saved: form.file.save(\"uploads/\")?, size: form.file.size }\n})\napp.get(\"/events\", (ctx) => {\n    const stream = web.sse()\n    fg fn() {\n        for i in 1..4 { stream.send({ n: i }, { event: \"tick\" }); time.delay(1s) }\n        stream.close()\n    }()\n    return stream\n})\n// a large body, written a piece at a time (write waits for a slow client)\napp.get(\"/export.csv\", (ctx) => {\n    const out = web.stream({ contentType: \"text/csv\" })\n    fg fn() {\n        for i in 0..1000000 { out.writeLine(`${i},${i * i}`)? }\n        out.end()\n    }()\n    return out\n})\n// a file as a stream: constant memory, whatever its size\napp.get(\"/logs\", (ctx) => fs.createReadStream(\"app.log\")?)\napp.ws(\"/chat\", (ws, ctx) => {\n    while true {\n        const m = ws.next()?\n        if m == nil { break }\n        ws.send(`echo: ${m.data}`)\n    }\n})\napp.static(\"/\", \"dist\", { spa: true, maxAge: 1d })\napp.listen(3000)?\nFogu.signal.wait()    // serves requests until Ctrl+C / SIGTERM"
+   },
+   {
+    "text": "Routes in a file of their own, with <code>router()</code>:",
+    "example": "import { app, router } from \"fogu:web\"\n\n// visits.fg would end with: export { visits }, and main.fg import it\nconst visits = router()\nvisits.get(\"/\", (ctx) => [\"Ana\", \"Rui\"])\nvisits.get(\"/:id\", (ctx) => \"visit \" + ctx.params.id)\n\nconst server = app()\nserver.use(\"/visits\", visits)\nserver.route(\"GET\", \"/health\", (ctx) => \"ok\")\nserver.route({ method: [\"PUT\", \"PATCH\"], path: \"/visits/:id\", handler: (ctx) => ctx.method + \" \" + ctx.params.id })\n\nconst h = server.handler()\nfor path in [\"/visits\", \"/visits/7\", \"/health\"] { print(path, h({ method: \"GET\", path: path }).body) }\nprint(h({ method: \"PUT\", path: \"/visits/7\" }).body)\nprint(server.routes())",
+    "output": "/visits [\"Ana\",\"Rui\"]\n/visits/7 visit 7\n/health ok\nPUT 7\n[GET /visits, GET /visits/:id, GET /health, PUT /visits/:id, PATCH /visits/:id]",
+    "outputTitle": "output"
    },
    {
     "text": "Without a network, through <code>app.handler()</code>:",

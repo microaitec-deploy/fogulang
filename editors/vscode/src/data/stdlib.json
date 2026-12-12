@@ -1391,11 +1391,18 @@
     },
     {
      "name": "Worker",
-     "signature": "sync.Worker(file | code | fn, { core }?)",
+     "signature": "sync.Worker(file | code | fn, { core, queue }?)",
      "kind": "function",
      "returns": "Worker · error",
-     "doc": "From a function: its source is sent (never the value), `w.call(...args)` runs it; what it uses must be a `fogu:` module, a top-level function or a constant — a captured local is an error naming it. A program of its own on another OS thread, with its own interpreter — on CPU `core` if given: the way to use several cores (`fg` tasks share one thread). `w.call(name, ...args)` calls a global function of the worker and waits without stopping the other tasks; arguments and results cross as JSON (numbers, texts, bools, nil, lists, maps; buffers as their bytes, and they arrive as buffers) and nothing else is shared. A failure of the call comes back as an error value. Each worker is a thread of the same process, not a separate process: its own interpreter, heap of Fogu values, task scheduler and socket reactor, so workers scale over cores without locks. With `net.tcpListen(addr, { reusePort: true })` in each, a TCP server uses every core (`bench/net/tcp_workers.fg`). `w.close()`, fields `core source closed`.",
+     "doc": "From a function: its source is sent (never the value), `w.call(...args)` runs it; what it uses must be a `fogu:` module, a top-level function or a constant — a captured local is an error naming it. A program of its own on another OS thread, with its own interpreter — on CPU `core` if given: the way to use several cores (`fg` tasks share one thread). `w.call(name, ...args)` calls a global function of the worker and waits without stopping the other tasks; arguments and results cross as copies, exactly (0.8.11, FDE M2): nil, bools, numbers (NaN, infinities and `-0.0` too), text, buffers, durations, ranges, lists, sized lists of their own kind, maps, tuples at any depth, errors with their cause, and `sync.Channel`s; a function, a struct instance, a `chan` or a native object is refused, naming its type. Nothing else is shared. A failure of the call comes back as an error value. Each worker is a thread of the same process, not a separate process: its own interpreter, heap of Fogu values, task scheduler and socket reactor, so workers scale over cores without locks. With `net.tcpListen(addr, { reusePort: true })` in each, a TCP server uses every core (`bench/net/tcp_workers.fg`). The worker's own `fg` tasks keep running between calls (a ticker, a listener; 0.8.11, in validation — see `docs/analysis.md`); calls run one at a time, in order. At most `queue` calls wait (1024 by default): a call beyond that waits for room, in the order the callers came. `w.close()` ends it after the calls already queued; its remaining tasks are discarded and what they held is freed. `w.done` (0.8.11, FDE M3) is a channel that yields how the worker ended, once, then reads as closed — usable in `select`, and kept if the worker ended before anyone looked: `{ reason, message, code }`, `reason` being `\"closed\"`, `\"failed\"` (native code panicked, or a task failed under `--strict`) or `\"exited\"` (its program called `process.exit(code)`, which ends the worker, not the process). A worker that failed or exited runs no more calls: each one queued or made after gets an error saying why. Fields `core source closed done queued queue` (`queued`: the calls waiting now).",
      "type": "sync.Worker"
+    },
+    {
+     "name": "Channel",
+     "signature": "sync.Channel(n = 0)",
+     "kind": "function",
+     "returns": "chan",
+     "doc": "A channel that can be given to a worker (0.8.11, FDE M2): as an argument of `w.call`, in its result, inside a list or a map, or through another `sync.Channel`. Every thread uses it as a `chan(n)`: `ch <- v`, `<-ch`, `for v in ch`, `select`, `close`, `len`, a buffer of `n` (0: a send waits for its receiver). What is sent is copied, as for `w.call`; a full channel makes the sender wait, so a slow receiver keeps memory flat. Each thread gets one handle, so `==` holds however the channel arrived. A task waiting on one is not reported as a deadlock: another thread may still send. When every other thread that held it has ended, the channel is closed — the values already sent are still received, then the receives end. A `chan(n)` still cannot cross: `sync.Channel` is the one that does."
     }
    ]
   },
@@ -2452,7 +2459,7 @@
   {
    "name": "http",
    "alias": "http",
-   "summary": "A minimal HTTP server (one handler for every request) and an HTTP client. For routing, middleware, static files, uploads, SSE and WebSocket use [fogu:web](#foguweb).",
+   "summary": "An HTTP server — one handler for every request, or a map of routes, WebSocket callbacks and HTML pages — and an HTTP client. For middleware, folders of static files, uploads and SSE use [fogu:web](#foguweb).",
    "members": [
     {
      "name": "get",
@@ -2602,6 +2609,14 @@
      "returns": "App",
      "doc": "Methods return the app, so calls can be chained.",
      "type": "web.App"
+    },
+    {
+     "name": "router",
+     "signature": "web.router()",
+     "kind": "function",
+     "returns": "Router · App",
+     "doc": "Routes of a file of their own: a router has the app's `get … all`, `route`, `ws`, `use` and `routes`, and is served once mounted, under the prefix. What is added to it later is served too; a router can be mounted in another, or in several apps. Its middlewares run for the paths under the prefix (a prefix with `:param` takes only a router without them). Since 0.8.12.",
+     "type": "web.Router"
     },
     {
      "name": "queryAll",
@@ -3303,7 +3318,7 @@
      "signature": "cron.every(interval, fn)",
      "kind": "function",
      "returns": "CronJob",
-     "doc": "A job every `interval` (duration, ms or a str like `\"2s\"`; at least 1 ms). Returns the job (below).",
+     "doc": "A job every `interval` (duration, ms or a str like `\"2s\"`; at least 1 ms). The interval is measured on the monotonic clock: setting the system clock does not make the job late or early, and on Linux and macOS time the machine spends asleep does not count (a `schedule` job follows the calendar instead). Returns the job (below).",
      "type": "cron.CronJob"
     },
     {
@@ -7924,6 +7939,107 @@
    ],
    "doc": "From `fogu:http`."
   },
+  "http.Server": {
+   "name": "Server",
+   "module": "http",
+   "members": [
+    {
+     "name": "upgrade",
+     "signature": "Server.upgrade(req, { data })",
+     "kind": "function",
+     "returns": "bool",
+     "doc": "Makes the request a WebSocket, if it asks for one: return after a `true`. `data` is what the callbacks find in `ws.data`."
+    },
+    {
+     "name": "publish",
+     "signature": "Server.publish(topic, data)",
+     "kind": "function",
+     "returns": "int",
+     "doc": "To everyone subscribed but `ws` · to everyone; returns to how many. The topics are the server's own: with a server per `sync.Worker` each has its own."
+    },
+    {
+     "name": "subscriberCount",
+     "signature": "Server.subscriberCount(topic)",
+     "kind": "function",
+     "returns": "int"
+    }
+   ],
+   "doc": "From `fogu:http`."
+  },
+  "http.ServerWebSocket": {
+   "name": "ServerWebSocket",
+   "module": "http",
+   "members": [
+    {
+     "name": "send",
+     "signature": "ServerWebSocket.send(data)",
+     "kind": "function",
+     "doc": "As a [WebSocket](#foguwebsocket)'s."
+    },
+    {
+     "name": "close",
+     "signature": "ServerWebSocket.close(code, reason)",
+     "kind": "function",
+     "doc": "As a [WebSocket](#foguwebsocket)'s."
+    },
+    {
+     "name": "ping",
+     "signature": "ServerWebSocket.ping()",
+     "kind": "function",
+     "doc": "As a [WebSocket](#foguwebsocket)'s."
+    },
+    {
+     "name": "data",
+     "signature": "ServerWebSocket.data",
+     "kind": "property",
+     "doc": "As a [WebSocket](#foguwebsocket)'s."
+    },
+    {
+     "name": "open",
+     "signature": "ServerWebSocket.open",
+     "kind": "property",
+     "doc": "As a [WebSocket](#foguwebsocket)'s."
+    },
+    {
+     "name": "remote",
+     "signature": "ServerWebSocket.remote",
+     "kind": "property",
+     "doc": "As a [WebSocket](#foguwebsocket)'s."
+    },
+    {
+     "name": "subscribe",
+     "signature": "ServerWebSocket.subscribe(topic)",
+     "kind": "function",
+     "doc": "A topic exists while someone is subscribed; a connection that ends leaves its topics."
+    },
+    {
+     "name": "unsubscribe",
+     "signature": "ServerWebSocket.unsubscribe(topic)",
+     "kind": "function",
+     "doc": "A topic exists while someone is subscribed; a connection that ends leaves its topics."
+    },
+    {
+     "name": "isSubscribed",
+     "signature": "ServerWebSocket.isSubscribed(topic)",
+     "kind": "function",
+     "doc": "A topic exists while someone is subscribed; a connection that ends leaves its topics."
+    },
+    {
+     "name": "topics",
+     "signature": "ServerWebSocket.topics",
+     "kind": "property",
+     "doc": "A topic exists while someone is subscribed; a connection that ends leaves its topics."
+    },
+    {
+     "name": "publish",
+     "signature": "ServerWebSocket.publish(topic, data)",
+     "kind": "function",
+     "returns": "int",
+     "doc": "To everyone subscribed but `ws` · to everyone; returns to how many. The topics are the server's own: with a server per `sync.Worker` each has its own."
+    }
+   ],
+   "doc": "From `fogu:http`."
+  },
   "web.App": {
    "name": "App",
    "module": "web",
@@ -7990,6 +8106,14 @@
      "kind": "function",
      "returns": "App",
      "doc": "`/users/:id` parameters, `*` wildcard. A path that has routes, but none for the request's method, answers 405 with `Allow`; 404 is for a path no route matches.",
+     "type": "web.App"
+    },
+    {
+     "name": "route",
+     "signature": "App.route(method, path, ...middlewares, handler)",
+     "kind": "function",
+     "returns": "App",
+     "doc": "The method as a value: any name, `\"all\"`, or (in the object) a list of them. `use`: a middleware or a list. In the map, a path with a handler alone answers every method. Since 0.8.12.",
      "type": "web.App"
     },
     {
@@ -8085,6 +8209,108 @@
      "returns": "App",
      "doc": "`await call(name, ...args)` in the browser; an `error` value (or `return nil, error(…)`) rejects the call with its message.",
      "type": "web.App"
+    }
+   ],
+   "doc": "From `fogu:web`."
+  },
+  "web.Router": {
+   "name": "Router",
+   "module": "web",
+   "members": [
+    {
+     "name": "get",
+     "signature": "Router.get(path, ...middlewares, handler)",
+     "kind": "function",
+     "returns": "Router",
+     "doc": "As the app's.",
+     "type": "web.Router"
+    },
+    {
+     "name": "post",
+     "signature": "Router.post(path, ...middlewares, handler)",
+     "kind": "function",
+     "returns": "Router",
+     "doc": "As the app's.",
+     "type": "web.Router"
+    },
+    {
+     "name": "put",
+     "signature": "Router.put(path, ...middlewares, handler)",
+     "kind": "function",
+     "returns": "Router",
+     "doc": "As the app's.",
+     "type": "web.Router"
+    },
+    {
+     "name": "patch",
+     "signature": "Router.patch(path, ...middlewares, handler)",
+     "kind": "function",
+     "returns": "Router",
+     "doc": "As the app's.",
+     "type": "web.Router"
+    },
+    {
+     "name": "delete",
+     "signature": "Router.delete(path, ...middlewares, handler)",
+     "kind": "function",
+     "returns": "Router",
+     "doc": "As the app's.",
+     "type": "web.Router"
+    },
+    {
+     "name": "head",
+     "signature": "Router.head(path, ...middlewares, handler)",
+     "kind": "function",
+     "returns": "Router",
+     "doc": "As the app's.",
+     "type": "web.Router"
+    },
+    {
+     "name": "options",
+     "signature": "Router.options(path, ...middlewares, handler)",
+     "kind": "function",
+     "returns": "Router",
+     "doc": "As the app's.",
+     "type": "web.Router"
+    },
+    {
+     "name": "all",
+     "signature": "Router.all(path, ...middlewares, handler)",
+     "kind": "function",
+     "returns": "Router",
+     "doc": "As the app's.",
+     "type": "web.Router"
+    },
+    {
+     "name": "route",
+     "signature": "Router.route(method, path, ...middlewares, handler)",
+     "kind": "function",
+     "returns": "Router",
+     "doc": "As the app's.",
+     "type": "web.Router"
+    },
+    {
+     "name": "ws",
+     "signature": "Router.ws(path, ...middlewares, handler)",
+     "kind": "function",
+     "returns": "Router",
+     "doc": "As the app's.",
+     "type": "web.Router"
+    },
+    {
+     "name": "use",
+     "signature": "Router.use(fn)",
+     "kind": "function",
+     "returns": "Router",
+     "doc": "As the app's.",
+     "type": "web.Router"
+    },
+    {
+     "name": "routes",
+     "signature": "Router.routes()",
+     "kind": "function",
+     "returns": "list",
+     "type": "list"
     }
    ],
    "doc": "From `fogu:web`."
@@ -12878,6 +13104,21 @@
      "name": "closed",
      "signature": "Worker.closed",
      "kind": "property"
+    },
+    {
+     "name": "done",
+     "signature": "Worker.done",
+     "kind": "property"
+    },
+    {
+     "name": "queued",
+     "signature": "Worker.queued",
+     "kind": "property"
+    },
+    {
+     "name": "queue",
+     "signature": "Worker.queue",
+     "kind": "property"
     }
    ],
    "doc": "From `fogu:sync`."
@@ -13127,43 +13368,6 @@
     {
      "name": "path",
      "signature": "ReadStream.path",
-     "kind": "property"
-    }
-   ],
-   "doc": "From `fogu:http`."
-  },
-  "http.Server": {
-   "name": "Server",
-   "module": "http",
-   "members": [
-    {
-     "name": "stream",
-     "signature": "Server.stream()",
-     "kind": "function"
-    },
-    {
-     "name": "save",
-     "signature": "Server.save(path)",
-     "kind": "function"
-    },
-    {
-     "name": "form",
-     "signature": "Server.form({ toDisk })",
-     "kind": "function"
-    },
-    {
-     "name": "port",
-     "signature": "Server.port",
-     "kind": "property"
-    },
-    {
-     "name": "address",
-     "signature": "Server.address",
-     "kind": "property"
-    },
-    {
-     "name": "closed",
-     "signature": "Server.closed",
      "kind": "property"
     }
    ],
@@ -13854,10 +14058,13 @@
   },
   "http": {
    "res": "http.Response",
-   "req": "http.Request"
+   "req": "http.Request",
+   "server": "http.Server",
+   "ws": "http.ServerWebSocket"
   },
   "web": {
    "app": "web.App",
+   "router": "web.Router",
    "ctx": "web.Context"
   },
   "topcoat": {

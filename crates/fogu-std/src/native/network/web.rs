@@ -57,6 +57,11 @@ pub fn build() -> ModuleValue {
         "app".into(),
         nfn("app", 0, |_| Ok(NativeObjectRef::new(AppValue::new()).to_value())),
     );
+    // router() — a group of routes another file can export: app.use("/prefix", router)
+    exports.insert(
+        "router".into(),
+        nfn("router", 0, |_| Ok(NativeObjectRef::new(RouterValue::default()).to_value())),
+    );
 
     // bytes(buffer, { status, headers, type }) — a binary answer
     exports.insert("bytes".into(), fogu_http::nfn_opts("bytes", fogu_http::bytes_response));
@@ -332,13 +337,13 @@ fn content_disposition(name: &str) -> String {
 // ================= SEGMENTS =================
 
 #[derive(Clone)]
-enum Segment {
+pub(crate) enum Segment {
     Literal(String),
     Param(String),
     Wildcard,
 }
 
-fn parse_path(path: &str) -> Vec<Segment> {
+pub(crate) fn parse_path(path: &str) -> Vec<Segment> {
     // routes are compared with canonical (decoded) request paths: `/caf%C3%A9`
     // and `/café` name the same route
     let path = fogu_http::canonical_path(path).unwrap_or_else(|_| path.to_string());
@@ -357,7 +362,7 @@ fn parse_path(path: &str) -> Vec<Segment> {
         .collect()
 }
 
-fn match_segments(pattern: &[Segment], path: &[&str]) -> Option<HashMap<Str, Value>> {
+pub(crate) fn match_segments(pattern: &[Segment], path: &[&str]) -> Option<HashMap<Str, Value>> {
     let mut params = HashMap::new();
     let mut pi = 0;
     for seg in pattern {
@@ -403,6 +408,7 @@ fn parse_query(q: &str) -> HashMap<Str, Value> {
 
 // ================= APP =================
 
+#[derive(Clone)]
 struct Route {
     method: String,
     segments: Vec<Segment>,
@@ -443,6 +449,7 @@ pub fn register_shard(app: u64, name: &str, func: Value) {
     }
 }
 
+#[derive(Clone)]
 struct WsRoute {
     segments: Vec<Segment>,
     middlewares: Vec<Value>,
@@ -512,44 +519,8 @@ impl FoguObject for AppValue {
 
     fn call(&mut self, method: &str, args: &[Value]) -> Result<Value, String> {
         match method {
-            "get" | "post" | "put" | "delete" | "patch" | "head" | "options" | "all" => {
-                if args.len() < 2 {
-                    return Err(format!("{}(path, ...middlewares, handler) expects at least 2 arguments", method));
-                }
-                let path = match &args[0] {
-                    Value::Str(s) => s.clone(),
-                    other => return Err(format!("{}: path must be str, got '{}'", method, other.type_name())),
-                };
-                let mut fns = Vec::new();
-                for a in &args[1..] {
-                    fns.push(fn_arg(a, method)?);
-                }
-                let handler = fns.pop().unwrap();
-                let m = if method == "all" { "*".to_string() } else { method.to_uppercase() };
-                self.state.borrow_mut().routes.push(Route {
-                    method: m,
-                    segments: parse_path(&path),
-                    middlewares: fns,
-                    handler,
-                });
-                Ok(self.same())
-            }
-
-            // use(fn) · use("/prefix", fn)
-            "use" => {
-                let (prefix, f) = match args {
-                    [f] => (String::new(), f),
-                    [Value::Str(p), f] => (p.to_string(), f),
-                    _ => return Err("use expects (fn) or (prefix, fn)".into()),
-                };
-                let f = fn_arg(f, "use")?;
-                // the logger only observes: it does not keep static files from the fast path
-                let guards = !matches!(&f, Value::Object(o) if o.inner().borrow().methods().contains(&"after"));
-                if guards {
-                    let g = self.state.borrow().guards.clone();
-                    g.write().unwrap_or_else(|e| e.into_inner()).push(prefix.clone());
-                }
-                self.state.borrow_mut().middlewares.push((prefix, f));
+            "get" | "post" | "put" | "delete" | "patch" | "head" | "options" | "all" | "route" | "ws" | "use" => {
+                register(method, args, &Target::App(Rc::clone(&self.state)))?;
                 Ok(self.same())
             }
 
@@ -666,36 +637,6 @@ impl FoguObject for AppValue {
                 Ok(self.same())
             }
 
-            // ws(path, ...middlewares, handler(ws, ctx), { protocols }?)
-            "ws" => {
-                let mut rest: Vec<Value> = args.to_vec();
-                let protocols = match rest.last() {
-                    Some(Value::Map(o)) => {
-                        let p = match o.borrow().get("protocols") {
-                            Some(Value::List(l)) => l.borrow().iter().map(|v| v.to_display_string()).collect(),
-                            _ => Vec::new(),
-                        };
-                        rest.pop();
-                        p
-                    }
-                    _ => Vec::new(),
-                };
-                if rest.len() < 2 {
-                    return Err("ws(path, ...middlewares, handler) expects at least 2 arguments".into());
-                }
-                let path = match &rest[0] {
-                    Value::Str(s) => s.clone(),
-                    other => return Err(format!("ws: path must be str, got '{}'", other.type_name())),
-                };
-                let mut fns = Vec::new();
-                for a in &rest[1..] {
-                    fns.push(fn_arg(a, "ws")?);
-                }
-                let handler = fns.pop().unwrap();
-                self.state.borrow_mut().ws_routes.push(WsRoute { segments: parse_path(&path), middlewares: fns, handler, protocols });
-                Ok(self.same())
-            }
-
             "handler" => Ok(self.handler()),
 
             // shard(tc.shard(...)) — also registered by the first page that renders it
@@ -722,27 +663,7 @@ impl FoguObject for AppValue {
             }
 
             "routes" => {
-                let names: Vec<Value> = self
-                    .state
-                    .borrow()
-                    .routes
-                    .iter()
-                    .map(|r| {
-                        Value::Str(format!(
-                            "{} /{}",
-                            r.method,
-                            r.segments
-                                .iter()
-                                .map(|s| match s {
-                                    Segment::Literal(l) => l.clone(),
-                                    Segment::Param(p) => format!(":{}", p),
-                                    Segment::Wildcard => "*".into(),
-                                })
-                                .collect::<Vec<_>>()
-                                .join("/")
-                        ).into())
-                    })
-                    .collect();
+                let names = self.state.borrow().routes.iter().map(route_name).collect();
                 Ok(Value::List(Rc::new(RefCell::new(names))))
             }
 
@@ -752,9 +673,320 @@ impl FoguObject for AppValue {
 
     fn methods(&self) -> Vec<&'static str> {
         vec![
-            "get", "post", "put", "delete", "patch", "head", "options", "all", "use", "after", "onError", "set",
+            "get", "post", "put", "delete", "patch", "head", "options", "all", "route", "use", "after", "onError", "set",
             "static", "ws", "handler", "listen", "close", "routes", "shard", "procedure",
         ]
+    }
+}
+
+// ================= ROUTER =================
+
+/// What an app or a router is given: a route, a middleware under a path prefix
+/// ("" for every path) or a WebSocket route.
+#[derive(Clone)]
+enum Entry {
+    Route(Route),
+    Use(String, Value),
+    Ws(WsRoute),
+}
+
+impl Entry {
+    /// The same entry below `prefix`. A middleware's prefix is compared as text, so one
+    /// below `:param` or `*` would never run: refused, not ignored (it may be what
+    /// protects the routes).
+    fn under(&self, prefix: &str) -> Result<Entry, String> {
+        let mut segments = parse_path(prefix);
+        let literal = segments.iter().all(|s| matches!(s, Segment::Literal(_)));
+        Ok(match self {
+            Entry::Route(r) => {
+                segments.extend(r.segments.iter().cloned());
+                Entry::Route(Route { segments, ..r.clone() })
+            }
+            Entry::Ws(r) => {
+                segments.extend(r.segments.iter().cloned());
+                Entry::Ws(WsRoute { segments, ..r.clone() })
+            }
+            Entry::Use(..) if !literal => {
+                return Err(format!(
+                    "use: a router with middlewares of its own cannot be mounted at '{}' (a prefix with ':' or '*'): give them to its routes",
+                    prefix
+                ))
+            }
+            Entry::Use(p, f) => {
+                let parts: Vec<&str> = [prefix, p.as_str()].iter().map(|s| s.trim_matches('/')).filter(|s| !s.is_empty()).collect();
+                let path = if parts.is_empty() { String::new() } else { format!("/{}", parts.join("/")) };
+                Entry::Use(path, f.clone())
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+struct RouterState {
+    entries: Vec<Entry>,
+    /// where it was mounted: what is added later goes there too
+    mounts: Vec<(String, Target)>,
+}
+
+#[derive(Clone)]
+enum Target {
+    App(Rc<RefCell<AppState>>),
+    Router(Rc<RefCell<RouterState>>),
+}
+
+impl Target {
+    /// Whether `entry` can be added here and everywhere this is mounted.
+    fn check(&self, entry: &Entry) -> Result<(), String> {
+        if let Target::Router(r) = self {
+            for (prefix, to) in &r.borrow().mounts {
+                to.check(&entry.under(prefix)?)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds an entry `check` accepted.
+    fn add(&self, entry: Entry) -> Result<(), String> {
+        match self {
+            Target::App(app) => {
+                let mut st = app.borrow_mut();
+                match entry {
+                    Entry::Route(r) => st.routes.push(r),
+                    Entry::Ws(r) => st.ws_routes.push(r),
+                    Entry::Use(prefix, f) => {
+                        // the logger only observes: it does not keep static files from the fast path
+                        let guards = !matches!(&f, Value::Object(o) if o.inner().borrow().methods().contains(&"after"));
+                        if guards {
+                            st.guards.write().unwrap_or_else(|e| e.into_inner()).push(prefix.clone());
+                        }
+                        st.middlewares.push((prefix, f));
+                    }
+                }
+            }
+            Target::Router(r) => {
+                r.borrow_mut().entries.push(entry.clone());
+                for (prefix, to) in &r.borrow().mounts {
+                    to.add(entry.under(prefix)?)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `router` is this one or one this is mounted in (directly or not).
+    fn inside(&self, router: &Rc<RefCell<RouterState>>) -> bool {
+        match self {
+            Target::App(_) => false,
+            Target::Router(r) => Rc::ptr_eq(r, router) || r.borrow().mounts.iter().any(|(_, to)| to.inside(router)),
+        }
+    }
+}
+
+/// The methods an app and a router share: `get` … `all`, `route`, `ws` and `use`.
+fn register(method: &str, args: &[Value], to: &Target) -> Result<(), String> {
+    if method == "route" {
+        let entries = routes_of(args)?;
+        for e in &entries {
+            to.check(e)?;
+        }
+        return entries.into_iter().try_for_each(|e| to.add(e));
+    }
+    let entry = match method {
+        // use(fn) · use("/prefix", fn) · use(router) · use("/prefix", router)
+        "use" => {
+            let (prefix, f) = match args {
+                [f] => (String::new(), f),
+                [Value::Str(p), f] => (p.to_string(), f),
+                _ => return Err("use expects (fn), (prefix, fn) or (prefix, router)".into()),
+            };
+            if let Value::Object(o) = f {
+                let router = match o.with_name(|n| n == "Router") {
+                    true => o.inner().borrow().as_any().downcast_ref::<RouterValue>().map(|r| Rc::clone(&r.state)),
+                    false => None,
+                };
+                if let Some(router) = router {
+                    return mount(prefix, router, to);
+                }
+            }
+            Entry::Use(prefix, fn_arg(f, "use")?)
+        }
+        // ws(path, ...middlewares, handler(ws, ctx), { protocols }?)
+        "ws" => {
+            let mut rest: Vec<Value> = args.to_vec();
+            let protocols = match rest.last() {
+                Some(Value::Map(o)) => {
+                    let p = match o.borrow().get("protocols") {
+                        Some(Value::List(l)) => l.borrow().iter().map(|v| v.to_display_string()).collect(),
+                        _ => Vec::new(),
+                    };
+                    rest.pop();
+                    p
+                }
+                _ => Vec::new(),
+            };
+            let (segments, middlewares, handler) = route_args("ws", &rest)?;
+            Entry::Ws(WsRoute { segments, middlewares, handler, protocols })
+        }
+        _ => {
+            let (segments, middlewares, handler) = route_args(method, args)?;
+            let method = if method == "all" { "*".to_string() } else { method.to_uppercase() };
+            Entry::Route(Route { method, segments, middlewares, handler })
+        }
+    };
+    to.check(&entry)?;
+    to.add(entry)
+}
+
+/// What `route` was given:
+/// - `route("GET", path, ...middlewares, handler)`;
+/// - `route({ method, path, handler, use })`, `method` a name or a list of them;
+/// - `route({ "/path": handler, "/other": { GET: handler, POST: handler } })`.
+fn routes_of(args: &[Value]) -> Result<Vec<Entry>, String> {
+    const USAGE: &str = "route expects (method, path, ...middlewares, handler), ({ method, path, handler }) or ({ \"/path\": handler })";
+    // any method: the program names it
+    let method_of = |v: &Value| match v {
+        Value::Str(m) if m.eq_ignore_ascii_case("all") => Ok("*".to_string()),
+        Value::Str(m) if !m.is_empty() && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)) => Ok(m.to_uppercase()),
+        other => Err(format!("route: method must be an HTTP method (\"GET\", \"all\"…), got {}", other.to_display_string())),
+    };
+    let route = |method: String, path: &str, middlewares: Vec<Value>, handler: Value| Entry::Route(Route { method, segments: parse_path(path), middlewares, handler });
+    let o = match args {
+        [Value::Map(o)] => o.borrow(),
+        [m @ Value::Str(_), Value::Str(path), fns @ ..] if !fns.is_empty() => {
+            let mut fns = fns.iter().map(|f| fn_arg(f, "route")).collect::<Result<Vec<_>, _>>()?;
+            let handler = fns.pop().expect("one at least");
+            return Ok(vec![route(method_of(m)?, path, fns, handler)]);
+        }
+        _ => return Err(USAGE.into()),
+    };
+    let mut keys: Vec<&Str> = o.keys().collect();
+    keys.sort();
+    // a map of paths
+    if !keys.is_empty() && keys.iter().all(|k| k.starts_with('/')) {
+        let mut out = Vec::new();
+        for path in keys {
+            match &o[path] {
+                Value::Map(by) => {
+                    let by = by.borrow();
+                    let mut methods: Vec<&Str> = by.keys().collect();
+                    methods.sort();
+                    if let Some(m) = methods.iter().find(|m| !crate::native::serve::METHODS.contains(&m.as_str())) {
+                        return Err(format!("route: '{}' of '{}' is not a method ({})", m, path, crate::native::serve::METHODS.join(" ")));
+                    }
+                    for m in methods {
+                        out.push(route(m.to_string(), path, Vec::new(), fn_arg(&by[m], "route")?));
+                    }
+                }
+                f => out.push(route("*".into(), path, Vec::new(), fn_arg(f, "route")?)),
+            }
+        }
+        return Ok(out);
+    }
+    if let Some(k) = keys.iter().find(|k| !matches!(k.as_str(), "method" | "path" | "handler" | "use")) {
+        return Err(format!("route: unknown option '{}' (method path handler use)", k));
+    }
+    let path = match o.get("path") {
+        Some(Value::Str(p)) => p.clone(),
+        _ => return Err(USAGE.into()),
+    };
+    let handler = fn_arg(o.get("handler").ok_or(USAGE)?, "route")?;
+    let middlewares = match o.get("use") {
+        None | Some(Value::Nil) => Vec::new(),
+        Some(Value::List(l)) => l.borrow().iter().map(|f| fn_arg(f, "route: use")).collect::<Result<Vec<_>, _>>()?,
+        Some(f) => vec![fn_arg(f, "route: use")?],
+    };
+    let methods = match o.get("method") {
+        None | Some(Value::Nil) => vec!["GET".to_string()],
+        Some(Value::List(l)) => l.borrow().iter().map(method_of).collect::<Result<Vec<_>, _>>()?,
+        Some(m) => vec![method_of(m)?],
+    };
+    Ok(methods.into_iter().map(|m| route(m, &path, middlewares.clone(), handler.clone())).collect())
+}
+
+/// `(path, ...middlewares, handler)`
+fn route_args(method: &str, args: &[Value]) -> Result<(Vec<Segment>, Vec<Value>, Value), String> {
+    if args.len() < 2 {
+        return Err(format!("{}(path, ...middlewares, handler) expects at least 2 arguments", method));
+    }
+    let path = match &args[0] {
+        Value::Str(s) => s.clone(),
+        other => return Err(format!("{}: path must be str, got '{}'", method, other.type_name())),
+    };
+    let mut fns = Vec::new();
+    for a in &args[1..] {
+        fns.push(fn_arg(a, method)?);
+    }
+    let handler = fns.pop().unwrap();
+    Ok((parse_path(&path), fns, handler))
+}
+
+fn mount(prefix: String, router: Rc<RefCell<RouterState>>, to: &Target) -> Result<(), String> {
+    if to.inside(&router) {
+        return Err("use: a router cannot be mounted inside itself".into());
+    }
+    let entries = router.borrow().entries.iter().map(|e| e.under(&prefix)).collect::<Result<Vec<_>, _>>()?;
+    for e in &entries {
+        to.check(e)?;
+    }
+    for e in entries {
+        to.add(e)?;
+    }
+    router.borrow_mut().mounts.push((prefix, to.clone()));
+    Ok(())
+}
+
+/// `GET /users/:id`
+fn route_name(r: &Route) -> Value {
+    let path: Vec<String> = r
+        .segments
+        .iter()
+        .map(|s| match s {
+            Segment::Literal(l) => l.clone(),
+            Segment::Param(p) => format!(":{}", p),
+            Segment::Wildcard => "*".into(),
+        })
+        .collect();
+    Value::Str(format!("{} /{}", r.method, path.join("/")).into())
+}
+
+/// `web.router()`: routes, middlewares and WebSockets to be mounted in an app (or in
+/// another router) under a prefix.
+#[derive(Default)]
+pub struct RouterValue {
+    state: Rc<RefCell<RouterState>>,
+}
+
+impl FoguObject for RouterValue {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn name(&self) -> &str {
+        "Router"
+    }
+
+    fn get(&self, _: &str) -> Option<Value> {
+        None
+    }
+
+    fn call(&mut self, method: &str, args: &[Value]) -> Result<Value, String> {
+        match method {
+            "get" | "post" | "put" | "delete" | "patch" | "head" | "options" | "all" | "route" | "ws" | "use" => {
+                register(method, args, &Target::Router(Rc::clone(&self.state)))?;
+                Ok(NativeObjectRef::new(RouterValue { state: Rc::clone(&self.state) }).to_value())
+            }
+            "routes" => {
+                crate::native::util::max_args(args, 0, "routes")?;
+                let names = self.state.borrow().entries.iter().filter_map(|e| if let Entry::Route(r) = e { Some(route_name(r)) } else { None }).collect();
+                Ok(Value::List(Rc::new(RefCell::new(names))))
+            }
+            "listen" | "handler" => Err(format!("a Router has no '{}': mount it in an app, app.use(\"/prefix\", router)", method)),
+            other => Err(format!("method '{}' does not exist on Router", other)),
+        }
+    }
+
+    fn methods(&self) -> Vec<&'static str> {
+        vec!["get", "post", "put", "delete", "patch", "head", "options", "all", "route", "ws", "use", "routes"]
     }
 }
 
@@ -1178,6 +1410,8 @@ fn test_request(req: &Value) -> Result<Option<Value>, &'static str> {
             remote: text("remote").unwrap_or_else(|| "127.0.0.1:0".into()),
             static_guard: false,
             http2: false,
+            params: None,
+            upgraded: None,
         })
         .to_value(),
     ))
@@ -1280,7 +1514,7 @@ fn invoke(interp: &Interpreter, env: &Rc<RefCell<Environment>>, f: &Value, args:
     })
 }
 
-fn err_message(e: &Value) -> String {
+pub(crate) fn err_message(e: &Value) -> String {
     match e {
         Value::Error(e) => e.message.clone(),
         other => other.to_display_string(),
@@ -1404,6 +1638,20 @@ pub fn text_response(status: i64, body: &str) -> Value {
     let mut headers = HashMap::new();
     headers.insert("content-type".to_string(), "text/plain; charset=utf-8".to_string());
     NativeObjectRef::new(ResponseValue { status, headers, body: body.to_string(), file: None }).to_value()
+}
+
+pub(crate) fn response(status: i64, body: &str, headers: &[(&str, &str)]) -> Value {
+    let headers = headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    NativeObjectRef::new(ResponseValue { status, headers, body: body.to_string(), file: None }).to_value()
+}
+
+pub(crate) fn file_response(path: PathBuf, cache: &str) -> Value {
+    let headers = HashMap::from([("cache-control".to_string(), cache.to_string())]);
+    NativeObjectRef::new(ResponseValue { status: 200, headers, body: String::new(), file: Some(path) }).to_value()
+}
+
+pub(crate) fn error_value(message: &str) -> Value {
+    Value::Error(Rc::new(ErrorValue { message: message.to_string(), cause: Value::Nil, trace: Vec::new() }))
 }
 
 pub fn json_response(status: i64, body: &Value) -> Value {
@@ -1864,6 +2112,26 @@ pub(crate) fn accept_websocket(
     protocols: &[String],
     label: &'static str,
 ) -> Result<Value, String> {
+    let run = move |it: &Interpreter, conn: Value, env: Rc<RefCell<Environment>>| {
+        if let Err(e) = it.call_value(handler, vec![conn, arg], env) {
+            eprintln!("[{}] websocket handler: {}", label, e.strip_prefix(ERR_VALUE_PREFIX).unwrap_or(&e));
+        }
+    };
+    accept_socket(interp, env, headers_src, full_path, protocols, Box::new(run))
+}
+
+/// What runs with an accepted connection, in its own task.
+pub(crate) type SocketTask = Box<dyn FnOnce(&Interpreter, Value, Rc<RefCell<Environment>>)>;
+
+/// The 101 answer; `run` gets the connection once the server has sent it.
+pub(crate) fn accept_socket(
+    interp: &Interpreter,
+    env: &Rc<RefCell<Environment>>,
+    headers_src: &Value,
+    full_path: String,
+    protocols: &[String],
+    run: SocketTask,
+) -> Result<Value, String> {
     let requested: Vec<String> = match headers_src {
         Value::Map(h) => h
             .borrow()
@@ -1888,7 +2156,7 @@ pub(crate) fn accept_websocket(
     };
     let host = raw_headers.iter().find(|(k, _)| k == "host").map(|(_, v)| v.clone()).unwrap_or_default();
     let url = format!("ws://{}{}", host, full_path);
-    let (ctx2, env2, path2) = (arg, Rc::clone(env), full_path);
+    let (env2, path2) = (Rc::clone(env), full_path);
     interp.spawn_task(Box::new(move |it| {
         // the server sends the upgraded connection (and wakes us) once the 101 is out
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1908,9 +2176,7 @@ pub(crate) fn accept_websocket(
         drop(guard);
         let Some(Some(tcp)) = sock else { return Ok(()) };
         let conn = crate::native::websocket::server_conn(tcp, url, path2, raw_headers, chosen);
-        if let Err(e) = it.call_value(handler, vec![conn, ctx2], env2) {
-            eprintln!("[{}] websocket handler: {}", label, e.strip_prefix(ERR_VALUE_PREFIX).unwrap_or(&e));
-        }
+        run(it, conn, env2);
         Ok(())
     }))?;
     Ok(NativeObjectRef::new(WsAccept { tx: Some(tx), headers }).to_value())

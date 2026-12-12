@@ -1,0 +1,22 @@
+str
+/ 200 text/html; charset=utf-8
+/style.css 200 text/css; charset=utf-8
+/sub/base.css 200 text/css; charset=utf-8
+/sub/bg.svg 200 image/svg+xml
+/app.js 200 text/javascript; charset=utf-8
+/sub/name.js 200 text/javascript; charset=utf-8
+/logo.svg 200 image/svg+xml
+/api/health 200 application/json
+/private.txt 404 text/plain; charset=utf-8
+/http_serve_pages.fg 404 text/plain; charset=utf-8
+/index.html 404 text/plain; charset=utf-8
+/_fogu/dev 404 text/plain; charset=utf-8
+/ 200 text/html; charset=utf-8
+as it is: true
+/ 200 text/html; charset=utf-8
+script: true
+/_fogu/dev 200 application/json
+[/app.js, /logo.svg, /style.css, /sub/base.css, /sub/bg.svg, /sub/name.js, boot, page index.html]
+[browser] log: hello  [31m from the page
+204
+403

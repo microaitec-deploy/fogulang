@@ -1,0 +1,11 @@
+400 still http
+a sent to 1 #1
+b hi
+a sent to 1 #2 | b again
+server to 2 0
+a from the server | b from the server
+b true 1
+a sent to 0 #3
+a [3, 2, 1]
+c heard nil
+lobby 1000 bye [] 0

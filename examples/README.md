@@ -22,6 +22,8 @@ fogu examples/basics.fg
 | [sql.fg](sql.fg), [sql_multi_db.fg](sql_multi_db.fg) | `fogu:sql`: SQLite / PostgreSQL / MySQL |
 | [http_server.fg](http_server.fg) + [http_client.fg](http_client.fg) | `fogu:http` (port 3000) |
 | [web_server.fg](web_server.fg) | `fogu:web`: routes with parameters (port 3000) |
+| [web_router/](web_router/main.fg) | `fogu:web`: `router()` in a file of its own, mounted with `app.use`; `app.route` (port 3000) |
+| [http_routes/](http_routes/main.fg) | `fogu:http`: `serve({ routes, fetch, websocket, development })` — an HTML page, an API and a chat with rooms (port 3000) |
 | [tcp_server.fg](tcp_server.fg) + [tcp_client.fg](tcp_client.fg) | `fogu:net` TCP (port 9000) |
 | [udp_server.fg](udp_server.fg) + [udp_client.fg](udp_client.fg) | `fogu:net` UDP (port 9001) |
 | [files_processes.fg](files_processes.fg) | `fogu:fs`, `fogu:path`, `fogu:process` and the `Fogu` object |

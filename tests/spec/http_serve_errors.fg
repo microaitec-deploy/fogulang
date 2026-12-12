@@ -1,0 +1,3 @@
+// fogu:http — serve({ … }) says what is wrong with its map
+import http from "fogu:http"
+http.serve({ port: 0, routes: { "/": "x" }, rotues: {} })

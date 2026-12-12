@@ -1,0 +1,37 @@
+// fogu:http — serve({ port, routes, fetch, error }): routes by path, in a map
+import http from "fogu:http"
+
+const server = http.serve({
+    port: 0,
+    quiet: true,
+    routes: {
+        "/": http.text("Welcome to Fogu"),
+        "/plain": "a text",
+        "/data": { ok: true, list: [1, 2] },
+        "/api/users/:id": (req) => http.json({ id: req.params.id, query: req.query }),
+        "/api/users/me": (req) => "the exact path first",
+        "/api/*": (req, server) => "anything under api, port is mine: " + str(server.port > 0),
+        "/posts": {
+            GET: () => ["post"],
+            POST: (req) => http.json(req.json()?, { status: 201 }),
+        },
+        "/fails": (req) => error("secret detail"),
+        "/nothing": (req) => nil,
+    },
+    fetch: (req) => http.text("no route for " + req.path + " " + str(req.params.len()), { status: 404 }),
+    error: (err) => http.text("sorry", { status: 500 }),
+})?
+const base = "http://127.0.0.1:" + str(server.port)
+fn show(r) { print(r.status, r.headers["content-type"], r.body, r.headers["allow"] ?? "") }
+for path in ["/", "/", "/plain", "/data", "/api/users/42?x=1", "/api/users/me", "/api/other/thing", "/posts", "/fails", "/nothing", "/unknown"] {
+    show(http.get(base + path)?)
+}
+show(http.post(base + "/posts", { title: "new" })?)
+show(http.delete(base + "/posts")?)
+print(http.head(base + "/posts")?.status)
+server.close()
+
+// the form with a handler is as it was
+const old = http.serve(18471, (req) => "old " + str(req.params.len()), { quiet: true })?
+print(http.get("http://127.0.0.1:18471/x")?.body)
+old.close()

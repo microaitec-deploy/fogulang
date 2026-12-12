@@ -1,0 +1,18 @@
+// fogu run examples/web_router/main.fg, then http://127.0.0.1:3000/visits
+import { app } from "fogu:web"
+import { visits } from "./visits.fg"
+
+const server = app()
+
+server.use("/visits", visits)
+
+// route: the method as a value, an object, or a map of paths
+server.route("GET", "/health", (ctx) => "ok")
+server.route({ method: ["GET", "HEAD"], path: "/about", handler: (ctx) => ({ routes: server.routes() }) })
+server.route({
+    "/": (ctx) => "Welcome to Fogu",
+    "/echo": { POST: (ctx) => ctx.body },
+})
+
+server.listen(3000)?
+Fogu.signal.wait()

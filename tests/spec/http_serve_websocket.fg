@@ -1,0 +1,60 @@
+// fogu:http — serve({ fetch, websocket }): rooms with subscribe and publish
+import http from "fogu:http"
+import websocket from "fogu:websocket"
+import time from "fogu:time"
+
+const closed = chan(8)
+const server = http.serve({
+    port: 0,
+    quiet: true,
+    routes: { "/hello": "still http" },
+    fetch: (req, server) => {
+        const room = req.path.slice(1)
+        if server.upgrade(req, { data: { room: room, count: 0 } }) { return }
+        return http.text("Expected a WebSocket", { status: 400 })
+    },
+    websocket: {
+        open: (ws) => { ws.subscribe(ws.data.room) },
+        message: (ws, message) => {
+            if message == "leave" {
+                ws.send(ws.unsubscribe(ws.data.room))
+                return
+            }
+            if message == "fail" { return error("a message that fails keeps the connection") }
+            if typeof(message) == "buffer" {
+                ws.send(message.reverse())
+                return
+            }
+            ws.data.count += 1
+            // everyone in the room but the sender
+            ws.send("sent to " + str(ws.publish(ws.data.room, message)) + " #" + str(ws.data.count))
+        },
+        close: (ws, code, reason) => { closed <- [ws.data.room, code, reason, ws.topics] },
+    },
+})?
+const base = "127.0.0.1:" + str(server.port)
+print(http.get("http://" + base + "/lobby")?.status, http.get("http://" + base + "/hello")?.body)
+
+const a = websocket.connect("ws://" + base + "/lobby")?
+const b = websocket.connect("ws://" + base + "/lobby")?
+const c = websocket.connect("ws://" + base + "/other")?
+while server.subscriberCount("lobby") < 2 || server.subscriberCount("other") < 1 { time.delay(5ms) }
+a.send("hi")
+print("a", a.next(2s)?.data)
+print("b", b.next(2s)?.data)
+a.send("again")
+print("a", a.next(2s)?.data, "| b", b.next(2s)?.data)
+print("server to", server.publish("lobby", "from the server"), server.publish("empty", "x"))
+print("a", a.next(2s)?.data, "| b", b.next(2s)?.data)
+b.send("leave")
+print("b", b.next(2s)?.data, server.subscriberCount("lobby"))
+a.send("alone")
+print("a", a.next(2s)?.data)
+a.send("fail")
+a.send(bytes([1, 2, 3]))
+print("a", a.next(2s)?.data.toList())
+print("c heard", c.next(20ms)?)
+a.close(1000, "bye")
+const end = <-closed
+print(end[0], end[1], end[2], end[3], server.subscriberCount("lobby"))
+server.close()

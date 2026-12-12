@@ -903,6 +903,8 @@ impl Conn {
                 remote: self.remote.clone(),
                 static_guard: false,
                 http2: false,
+                params: None,
+                upgraded: None,
             })
             .to_value();
             let Some(handler) = http::handler_of(self.server) else {

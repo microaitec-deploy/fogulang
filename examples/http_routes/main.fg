@@ -1,0 +1,27 @@
+// A server described by one map: an HTML page, an API and a chat with rooms.
+//   fogu run examples/http_routes/main.fg, then http://127.0.0.1:3000 in two windows
+import http from "fogu:http"
+import home from "./pages/index.html"
+
+const server = http.serve({
+    port: 3000,
+    routes: {
+        "/": home,
+        "/api/health": () => http.json({ ok: true }),
+        "/api/users/:id": (req) => http.json({ id: req.params.id }),
+    },
+    // what no route answers: here, the WebSocket of a room, /rooms/<name>
+    fetch: (req, server) => {
+        const room = req.path.split("/").last()
+        if server.upgrade(req, { data: { room: room } }) { return }
+        return http.text("not found", { status: 404 })
+    },
+    websocket: {
+        open: (ws) => { ws.subscribe(ws.data.room) },
+        // to everyone else in the room
+        message: (ws, message) => { ws.publish(ws.data.room, message) },
+    },
+    // saved files show at once, and the browser's console prints here
+    development: { hmr: true, console: true },
+})?
+Fogu.signal.wait()

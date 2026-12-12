@@ -1,0 +1,6 @@
+// A router inside itself
+import { router } from "fogu:web"
+const a = router()
+const b = router()
+a.use("/b", b)
+b.use("/a", a)

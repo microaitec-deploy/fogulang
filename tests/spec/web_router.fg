@@ -1,0 +1,65 @@
+// fogu:web — router(): routes another file exports, mounted with app.use; app.route
+import web from "fogu:web"
+import { app, router } from "fogu:web"
+import { visits } from "./_visits.fg"
+
+const a = app()
+a.use("/visits", visits)
+const h = a.handler()
+fn get(path, method = "GET") {
+    const r = h({ method: method, path: path, headers: {} })
+    print(method, path, r.status, r.body, r.headers["x-visits"] ?? "-")
+}
+get("/visits/all")
+get("/visits/one/7")
+get("/all")
+get("/visitsall")
+get("/visits/nope")
+get("/visits/all", "POST")
+
+// what is added after it was mounted is served too
+visits.post("/late", (ctx) => "late")
+get("/visits/late", "POST")
+
+// a router in a router, a prefix with a parameter, the same router twice
+const books = router()
+books.get("/", (ctx) => "books of " + ctx.params.user)
+const v1 = router()
+v1.use("/users/:user/books", books)
+a.use("/api/v1", v1)
+a.use("/api/v2/", v1)
+get("/api/v1/users/ana/books")
+get("/api/v2/users/rui/books")
+books.get("/:n", (ctx) => ctx.params.user + " " + ctx.params.n)
+get("/api/v1/users/ana/books/3")
+
+// a middleware that answers protects its prefix only
+const admin = router().use((ctx) => web.text("who are you?", { status: 401 })).get("/panel", (ctx) => "secret")
+a.use("/admin", admin)
+get("/admin/panel")
+get("/visits/all")
+
+// without a prefix
+a.use(router().get("/plain", (ctx) => "plain"))
+get("/plain")
+
+// route: positional, an object, a map of paths
+a.route("GET", "/r/one", (ctx) => { ctx.set.headers["x-visits"] = "mw" }, (ctx) => "one")
+a.route("propfind", "/r/one", (ctx) => "custom method")
+a.route({ method: ["GET", "PUT"], path: "/r/two/:id", use: (ctx) => { ctx.set.headers["x-visits"] = "mw" }, handler: (ctx) => ctx.method + ctx.params.id })
+a.route({ path: "/r/three", handler: (ctx) => "three" })
+a.route({
+    "/r/any": (ctx) => "any " + ctx.method,
+    "/r/some": { GET: (ctx) => "read", POST: (ctx) => "write" },
+})
+get("/r/one")
+get("/r/one", "PROPFIND")
+get("/r/two/5", "PUT")
+get("/r/three")
+get("/r/three", "POST")
+get("/r/any", "DELETE")
+get("/r/some", "POST")
+get("/r/some", "PUT")
+visits.route("GET", "/routed", (ctx) => "in a router")
+get("/visits/routed")
+print(visits.routes())

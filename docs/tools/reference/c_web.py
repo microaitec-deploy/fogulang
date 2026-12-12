@@ -8,8 +8,8 @@ SECTIONS = [
         "group": W,
         "title": "fogu:http",
         "import": 'import http from "fogu:http"',
-        "intro": "A minimal HTTP server (one handler for every request) and an HTTP client. For routing, middleware, "
-        "static files, uploads, SSE and WebSocket use <a class=\"underline\" href=\"#mod-web\">fogu:web</a>.",
+        "intro": "An HTTP server — one handler for every request, or a map of routes, WebSocket callbacks and HTML pages — and an HTTP client. For middleware, "
+        "folders of static files, uploads and SSE use <a class=\"underline\" href=\"#mod-web\">fogu:web</a>.",
         "blocks": [
             {
                 "h3": "Client",
@@ -94,6 +94,87 @@ while !done { Fogu.sleep(10ms) }
 ''',
                 "run": True,
             },
+            {
+                "h3": "Routes, WebSockets and pages in one map",
+                "api": [
+                    ("http.serve({ port = 3000, host = \"127.0.0.1\", routes, fetch, websocket, error, development, … })", "Server · error", "The other options are those of <code>serve(port, handler, options)</code>. <code>port: 0</code> takes a free one (<code>server.port</code>). Since 0.8.12."),
+                    ("routes: { \"/path\": answer }", "", "<code>answer</code>: a handler <code>(req) => …</code> or <code>(req, server) => …</code>; a response or any other value, sent as a handler's result is; <code>{ GET: …, POST: … }</code> by method (405 with <code>Allow</code> for the others); or an imported HTML page. <code>/users/:id</code> gives <code>req.params.id</code>, <code>*</code> matches the rest. The most exact path wins, whatever the order: <code>/users/me</code>, then <code>/users/:id</code>, then <code>/users/*</code>."),
+                    ("fetch: (req, server) => response", "", "What no route answers. Without it: 404."),
+                    ("error: (err) => response", "", "When a handler fails or returns an <code>error</code> (also written to the log). Without it: a 500 <code>internal error</code>."),
+                    ("server.upgrade(req, { data })", "bool", "Makes the request a WebSocket, if it asks for one: return after a <code>true</code>. <code>data</code> is what the callbacks find in <code>ws.data</code>."),
+                    ("websocket: { open(ws), message(ws, data), close(ws, code, reason), protocols }", "", "<code>data</code> is a str, or a buffer for a binary message. The callbacks of one connection run one at a time, in order; one that fails is logged and the connection goes on. Code 1006: the connection was cut."),
+                    ("ws.send(data) · ws.close(code, reason) · ws.ping() · ws.data · ws.open · ws.remote", "", "As a <a class=\"underline\" href=\"#mod-websocket\">WebSocket</a>'s."),
+                    ("ws.subscribe(topic) · ws.unsubscribe(topic) · ws.isSubscribed(topic) · ws.topics", "", "A topic exists while someone is subscribed; a connection that ends leaves its topics."),
+                    ("ws.publish(topic, data) · server.publish(topic, data)", "int", "To everyone subscribed but <code>ws</code> · to everyone; returns to how many. The topics are the server's own: with a server per <code>sync.Worker</code> each has its own."),
+                    ("server.subscriberCount(topic)", "int", ""),
+                    ("import page from \"./index.html\"", "str", "As a route, the page is served with the files it names (<code>src</code>, <code>href</code>, and those its styles and scripts name with <code>url()</code>, <code>@import</code>, <code>import</code>): nothing else of its folder. They are sent as they are: Fogu does not bundle, and refuses a page that loads <code>.ts</code>, <code>.tsx</code> or <code>.jsx</code> (build it first, and load the result or use <code>app.static</code>)."),
+                    ("development: true | { hmr, console }", "", "Both on by default. <code>hmr</code>: a saved stylesheet is replaced in the open page, any other file reloads it (a script's state is not kept: it is not module-by-module replacement). <code>console</code>: the page's <code>console.*</code> and uncaught errors print in this terminal. Not for a public server."),
+                ],
+                "example": r'''
+import http from "fogu:http"
+import websocket from "fogu:websocket"
+
+const server = http.serve({
+    port: 0,
+    quiet: true,
+    routes: {
+        "/": http.text("Welcome to Fogu"),
+        "/api/users/:id": (req) => http.json({ id: req.params.id }),
+        "/api/posts": {
+            GET: () => ["first"],
+            POST: (req) => http.json(req.json()?, { status: 201 }),
+        },
+    },
+    fetch: (req, server) => {
+        if server.upgrade(req, { data: { room: "lobby" } }) { return }
+        return http.text("Expected a WebSocket", { status: 400 })
+    },
+    websocket: {
+        open: (ws) => {
+            ws.subscribe(ws.data.room)
+            ws.send("welcome")
+        },
+        message: (ws, message) => { ws.publish(ws.data.room, message) },
+    },
+})?
+
+const base = "http://127.0.0.1:" + str(server.port)
+print(http.get(base + "/")?.body)
+print(http.get(base + "/api/users/42")?.json())
+print(http.post(base + "/api/posts", { title: "new" })?.status, http.delete(base + "/api/posts")?.status)
+print(http.get(base + "/chat")?.status)
+
+const ana = websocket.connect("ws://127.0.0.1:" + str(server.port) + "/chat")?
+const rui = websocket.connect("ws://127.0.0.1:" + str(server.port) + "/chat")?
+print(ana.next(2s)?.data, rui.next(2s)?.data)
+ana.send("hello, room")
+print("rui got:", rui.next(2s)?.data)
+server.close()
+''',
+                "run": True,
+            },
+            {
+                "text": "A page, its styles and its scripts, shown again as they are saved:",
+                "example": r'''
+import http from "fogu:http"
+import homepage from "./index.html"
+import dashboard from "./dashboard.html"
+
+http.serve({
+    routes: {
+        "/": homepage,
+        "/dashboard": dashboard,
+        "/api/health": () => http.json({ ok: true }),
+    },
+    development: {
+        hmr: true,      // saved files show in the open page
+        console: true,  // the browser's console prints in this terminal
+    },
+})?
+Fogu.signal.wait()
+''',
+                "title": "server.fg",
+            },
         ],
     },
     {
@@ -111,7 +192,11 @@ while !done { Fogu.sleep(10ms) }
                 "api": [
                     ("web.app()", "App", "Methods return the app, so calls can be chained."),
                     ("app.get/post/put/patch/delete/head/options/all(path, ...middlewares, handler)", "App", "<code>/users/:id</code> parameters, <code>*</code> wildcard. A path that has routes, but none for the request's method, answers 405 with <code>Allow</code>; 404 is for a path no route matches."),
+                    ("app.route(method, path, ...middlewares, handler) · app.route({ method = \"GET\", path, handler, use }) · app.route({ \"/path\": handler, \"/other\": { GET: …, POST: … } })", "App", "The method as a value: any name, <code>\"all\"</code>, or (in the object) a list of them. <code>use</code>: a middleware or a list. In the map, a path with a handler alone answers every method. Since 0.8.12."),
                     ("app.use(fn) · app.use(prefix, fn)", "App", "Middleware for every request, or under a path prefix."),
+                    ("web.router() · app.use(prefix, router) · app.use(router)", "Router · App", "Routes of a file of their own: a router has the app's <code>get … all</code>, <code>route</code>, <code>ws</code>, <code>use</code> and <code>routes</code>, and is served once mounted, under the prefix. What is added to it later is served too; a router can be mounted in another, or in several apps. Its middlewares run for the paths under the prefix (a prefix with <code>:param</code> takes only a router without them). Since 0.8.12."),
+                    ("router.get/post/put/patch/delete/head/options/all(path, ...middlewares, handler) · router.route(method, path, ...middlewares, handler) · router.ws(path, ...middlewares, handler) · router.use(fn) · router.use(prefix, fn)", "Router", "As the app's."),
+                    ("router.routes()", "list", ""),
                     ("app.after((ctx, res) => …)", "App", "After the handler; returning a value replaces the response."),
                     ("app.onError((ctx, err) => response)", "App", "For runtime errors and returned <code>error</code> values (default: a 500 <code>internal error</code>; the message goes to the log, never to the client)."),
                     ("app.static(dir) · app.static(prefix, dir, { spa, index, maxAge, dotfiles })", "App", "Files served by the server thread: ETag/304, <code>Cache-Control</code>; a file under the prefix of an <code>app.use</code> middleware is served only after the middlewares let the request through; <code>spa: true</code> serves <code>index.html</code> for unknown HTML routes (React, Vue, Svelte builds)."),
@@ -187,6 +272,28 @@ app.listen(3000)?
 Fogu.signal.wait()    // serves requests until Ctrl+C / SIGTERM
 ''',
                 "title": "app.fg",
+            },
+            {
+                "text": "Routes in a file of their own, with <code>router()</code>:",
+                "example": r'''
+import { app, router } from "fogu:web"
+
+// visits.fg would end with: export { visits }, and main.fg import it
+const visits = router()
+visits.get("/", (ctx) => ["Ana", "Rui"])
+visits.get("/:id", (ctx) => "visit " + ctx.params.id)
+
+const server = app()
+server.use("/visits", visits)
+server.route("GET", "/health", (ctx) => "ok")
+server.route({ method: ["PUT", "PATCH"], path: "/visits/:id", handler: (ctx) => ctx.method + " " + ctx.params.id })
+
+const h = server.handler()
+for path in ["/visits", "/visits/7", "/health"] { print(path, h({ method: "GET", path: path }).body) }
+print(h({ method: "PUT", path: "/visits/7" }).body)
+print(server.routes())
+''',
+                "run": True,
             },
             {
                 "text": "Without a network, through <code>app.handler()</code>:",

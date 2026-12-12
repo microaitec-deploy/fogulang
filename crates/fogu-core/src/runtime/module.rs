@@ -342,6 +342,17 @@ impl ModuleCache {
     }
 }
 
+thread_local! {
+    /// The HTML files imported, by their text.
+    static PAGES: RefCell<HashMap<String, PathBuf>> = RefCell::new(HashMap::new());
+}
+
+/// The file an imported HTML text came from: a server given the text as a route
+/// (`http.serve({ routes: { "/": page } })`) serves what the page loads too.
+pub fn page_of(text: &str) -> Option<PathBuf> {
+    PAGES.with(|p| p.borrow().get(text).cloned())
+}
+
 /// Reads and parses a data file. Errors name the file (and the line, when
 /// the parser gives one).
 fn load_data(path: &Path, kind: DataKind) -> Result<Value, String> {
@@ -360,7 +371,13 @@ fn load_data(path: &Path, kind: DataKind) -> Result<Value, String> {
     };
     match kind {
         DataKind::Binary => Ok(Value::buffer(bytes)),
-        DataKind::Text => Ok(Value::str(text(bytes)?)),
+        DataKind::Text => {
+            let s = text(bytes)?;
+            if matches!(path.extension().and_then(|e| e.to_str()), Some("html" | "htm")) {
+                PAGES.with(|p| p.borrow_mut().insert(s.clone(), path.to_path_buf()));
+            }
+            Ok(Value::str(s))
+        }
         DataKind::Json => {
             let s = text(bytes)?;
             crate::native::json::parse_value(&s).map_err(|e| {

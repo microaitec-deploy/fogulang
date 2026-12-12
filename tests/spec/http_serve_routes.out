@@ -1,0 +1,15 @@
+200 text/plain; charset=utf-8 Welcome to Fogu 
+200 text/plain; charset=utf-8 Welcome to Fogu 
+200 text/plain; charset=utf-8 a text 
+200 application/json {"list":[1,2],"ok":true} 
+200 application/json {"id":"42","query":"x=1"} 
+200 text/plain; charset=utf-8 the exact path first 
+200 text/plain; charset=utf-8 anything under api, port is mine: true 
+200 application/json ["post"] 
+500 text/plain; charset=utf-8 sorry 
+404 text/plain; charset=utf-8 route not found 
+404 text/plain; charset=utf-8 no route for /unknown 0 
+201 application/json {"title":"new"} 
+405 text/plain; charset=utf-8 method not allowed GET, HEAD, POST
+200
+old 0

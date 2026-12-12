@@ -1,0 +1,4 @@
+// A router with middlewares cannot go under a prefix with a parameter: they would never run
+import { app, router } from "fogu:web"
+const r = router().use((ctx) => error("no")).get("/", (ctx) => "open")
+app().use("/users/:id", r)

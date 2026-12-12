@@ -1,0 +1,25 @@
+// fogu:http — serve: an imported HTML page as a route, with the files it loads (and only them)
+import http from "fogu:http"
+import home from "./_site/index.html"
+
+print(typeof(home))
+fn look(server, path) {
+    const r = http.get("http://127.0.0.1:" + str(server.port) + path)?
+    print(path, r.status, r.headers["content-type"])
+    return r
+}
+const live = http.serve({ port: 0, quiet: true, routes: { "/": home, "/api/health": () => http.json({ ok: true }) } })?
+for path in ["/", "/style.css", "/sub/base.css", "/sub/bg.svg", "/app.js", "/sub/name.js", "/logo.svg", "/api/health", "/private.txt", "/http_serve_pages.fg", "/index.html", "/_fogu/dev"] {
+    look(live, path)
+}
+print("as it is:", look(live, "/").body == home)
+live.close()
+
+// in development the page carries a script; it asks which files changed and sends the console
+const dev = http.serve({ port: 0, quiet: true, routes: { "/": home }, development: { hmr: true, console: true } })?
+print("script:", look(dev, "/").body.contains("/_fogu/dev"))
+print(look(dev, "/_fogu/dev").json()?.keys().sort())
+const at = "http://127.0.0.1:" + str(dev.port) + "/_fogu/console"
+print(http.post(at, { level: "log", text: "hello \u{1b}[31m from the page" }, { headers: { "x-fogu-dev": "1" } })?.status)
+print(http.post(at, { level: "log", text: "from another site" })?.status)
+dev.close()
