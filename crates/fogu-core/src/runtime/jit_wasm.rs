@@ -33,6 +33,12 @@ pub fn configure(_cfg: JitConfig) {}
 /// A global scope is being released: nothing is compiled here, nothing is kept.
 pub fn forget_scope(_env: &Rc<RefCell<Environment>>) {}
 
+/// The names a loop mentions, for the VM to lend to the loop JIT: there is no loop
+/// JIT here, so it is lent nothing.
+pub(crate) fn loop_names(_cond: Option<&Expr>, _body: &Stmt) -> std::collections::HashSet<String> {
+    std::collections::HashSet::new()
+}
+
 #[allow(dead_code)]
 pub enum LoopKind<'a> {
     While { cond: &'a Expr, body: &'a Stmt },
