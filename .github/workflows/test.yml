@@ -58,7 +58,8 @@ jobs:
         run: cargo build --release --locked --features vendored-openssl
 
       - name: cargo test
-        run: cargo test --release --locked --features vendored-openssl
+        # --no-fail-fast: a test that fails in one crate must not hide the suites after it
+        run: cargo test --release --locked --features vendored-openssl --no-fail-fast
 
       - name: Semantic contract cases
         if: always()

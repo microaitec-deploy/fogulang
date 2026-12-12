@@ -169,4 +169,6 @@ Only what has evidence that can be pointed at. This table is updated when eviden
 | `hardware` library: HDMI CEC | N1 | its tests against a fake `cec-client` | a real adapter |
 | Libraries `gpio`, `mqtt-broker`, `desktop`, `mcu`, `fpga`, `robotics` | N1 each, by its own tests | all pass on 0.8.12 after the fixes for absolute `const` (the first five had failing tests) | use in real applications; `mqtt-broker` against Paho and mosquitto (skipped: not installed) |
 | Libraries `anydoc`, `datascience`, `face` | not classified on macOS | no native library for macOS in the package: their tests cannot run here | a macOS build, or runs on Linux |
-| Native Linux, ARM64 | not classified | release builds exist for both; the suites ran on Linux x86-64 in a virtual machine | runs on real hardware (the test workflow's runners are a first step) |
+| Linux x86-64 | N1 | the test workflow on a GitHub runner (2026-12-12, commit 628e80e): `cargo test`, the 211 contract cases and 400 generated programs all pass | a machine of our own; long runs |
+| Linux ARM64 | not classified | the same workflow on a GitHub ARM64 runner: the contract cases and the generated programs pass (0 differences); `cargo test` stopped at `tests/cli.rs` (`build_build_stores_native_code_the_executable_uses`: `Text file busy` when running the executable it had just built), so `tests/spec` did not run there | whether that failure repeats and why; `tests/spec`; a real ARM64 machine |
+| macOS ARM64 | not classified | the job was cancelled before it ended (cause not yet known) | a complete run |

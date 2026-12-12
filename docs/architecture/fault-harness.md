@@ -12,7 +12,7 @@ All four can be written in Fogu today.
 | | Injector | Simulates | Plugs in | State |
 |---|---|---|---|---|
 | A | Scripted RTU device | silence, a truncated frame, a wrong CRC, a wrong function code, late or duplicate answers, garbage, the peer closing, a peer that never reads | a task on one end of `serial.pair()`, the other end given to `modbus.rtu` | run; first cases are `../libs/hardware/tests/faults.test.fg` |
-| B | Scripted TCP device | the same, a refused connection, a close in the middle of a frame, a length of 65535, a stall | a `net.tcpListen` task and `modbus.connect` | run by hand (the errors are `the connection was closed`, `invalid response length`, a timeout 0 to 10 ms after its limit); not yet a test |
+| B | Scripted TCP device | the same, a refused connection, a close in the middle of a frame, a length of 65535, a stall | a `net.tcpListen` task and `modbus.connect` | run; six cases in `faults.test.fg` and the soak `../libs/hardware/tests/soak_tcp.fg` (both written, not yet committed in `libs`) |
 | C | Request shim | a delay, a forced error, a forced fatal answer, an answer that is not JSON, a job that never ends, on any operation | `request()` in `../libs/hardware/_native.fg`, the one place every operation passes | read only; needs a test-only hook in the library, or `setLibrary()` pointing at a stub |
 | D | Faulty C library | a null return, a callback from another thread, a long block, an abort or a segmentation fault (in a child process) | `ffi.open(path)` | not built; `tests/spec/ffi*.fg` only use libc and libm |
 
@@ -49,6 +49,10 @@ In the order of what they are expected to find. Each passes on something a scrip
    seconds): every fault is an error value, a new `connect` succeeds within a stated time,
    memory and `handles` are flat between the first and the last quarter. The library has
    no reconnect: the application owns it.
+   Run on 2026-12-12 (`soak_tcp.fg 600`, seed 20261212, macOS, the JIT): 5 502 connections,
+   3 949 faulty polls each an error value in time, 4 710 healthy polls each answered, no
+   connection slower than a second, 0 handles left, memory 13.3 MB in the first quarter and
+   13.9 MB in the last. One run, one machine, one engine.
 3. **A poller worker under a supervisor**, with the faults of A and B and crashes of the
    worker: restarts equal crashes, no worker left at the end, `handles` where it was, no
    call stuck.
