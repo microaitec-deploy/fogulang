@@ -406,3 +406,31 @@ Cost: on macOS every network wait goes through `op`. 20 000 TCP round trips of 8
 interleaved runs each: the minimum 46.71 → 46.87 µs a round trip (1.003), and an A/A control of the build
 before, 1.003. The medians spread 11% between identical binaries, so they do not tell. The full suite, the
 unit tests of every crate and `tests/spec/worker_end_sockets.fg` pass (macOS; the new test also on Linux).
+
+### 10.2 Watching many workers: one inbox per thread (2026-12-12)
+
+Found by the supervision library (`fde-supervision.md`): closing a supervised tree of 1 000 workers one by one
+took 0.57 s, and each close cost in proportion to the workers still running (from about 1.5 ms down to 33 µs).
+Without the library: 1 000 workers, each closed and its `w.done` waited for, took 69 ms in the order they were
+made and 381 ms in reverse.
+
+The cause: each `w.done` waiting for its end was a scheduler source (`sched::add_source`) that locked its
+worker's state. Sources are polled on every pass of the scheduler and on every look at an external channel
+(`ChanValue::poll_timer`), so each wake-up of a thread that watches N workers cost N locks, and closing N
+workers about N² (profiled: 269 of 278 samples of the program's thread were in that polling). Fix, in `sync.rs` only: a thread that
+watches workers has one inbox, which a worker's thread writes its watch's id to when it ends, before the
+wake-up it already gave; one source per thread reads it (an atomic load when nothing ended) and delivers to
+those channels only. The scheduler is unchanged.
+
+| 1 000 workers, closed one by one | before | after |
+| --- | --- | --- |
+| in reverse order of creation, `w.done` read by a task each | 381 ms | 54 ms |
+| in the order of creation | 69 ms | 78 ms |
+| by the supervisor (`sup.close()`) | 566 ms | 63 ms |
+
+macOS x86-64, one run each (the gap is a factor of 7–9, far above the run-to-run spread). `tests/spec`
+(`worker_done.fg` among them: an end delivered exactly once, also when it came before anyone looked, in
+`select` over several workers), the stress programs of workers and channels and the library's tests pass on
+the three engines, on macOS and in the Linux VM. No cost on `bench/`: interleaved against the build before,
+between two fresh copies of the binaries (an older file starts 3–5 ms faster), at most 1.012 on the minimum
+(`docs/analysis.md`, "FDE supervision library").

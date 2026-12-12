@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Design.** Decisions of §8 taken on 2026-12-12 |
+| **Status** | **Implemented on 2026-12-12** (`../libs/supervisor` 0.1.0, experimental): tested on macOS and in a Linux VM, measured on macOS (§9). Decisions of §8 and §10 taken on 2026-12-12 |
 | **Part of** | `docs/architecture/fde.md`, M3 ("Supervision comes first as an experimental library on M3") |
 | **Builds on** | M3 (`fde-m3.md`: `w.done`, discarding an ended worker's tasks), M2 (`fde-m2.md`: `sync.Channel`, the call queue) |
 | **Where** | `../libs/supervisor`, a package written in Fogu; no change to the runtime |
@@ -57,15 +57,18 @@ select {
 - `supervisor.start(children, options?)` → `Supervisor` · error. Starts the children in order; if one fails to
   start, the ones already started are closed in reverse order and the error is returned.
 - A child is a map: `name` (unique text), `start` (a function returning a child, or a child and an error) and
-  `restart`: `"permanent"` (default: restarted whatever the end), `"transient"` (restarted when it failed or
+  `restart`: `"permanent"` (default: restarted after any end but a close by someone else, §3.3), `"transient"` (restarted when it failed or
   exited with a code other than 0) or `"temporary"` (never restarted).
 - A *child* is any value with a `done` channel that yields `{ reason, message, code }` once and a `close()`
   method: a `sync.Worker`, or a `Supervisor` (§3.5).
 - Options: `strategy` (`"oneForOne"` default, `"oneForAll"`, `"restForOne"`), `intensity` (3) and `period`
   (5 s): more than `intensity` restarts within `period` and the supervisor gives up; `shutdown` (5 s, §3.4);
   `onEvent` (a function given each event, for logs and tests).
-- `Supervisor`: `worker(name)` (the child running now, nil while it is being restarted), `restarts` (how many so
-  far), `children()` (a list of `{ name, running, restarts }`), `done` (a channel like `w.done`), `close()`.
+- `Supervisor`: `worker(name)` (the child running now, nil while it is being restarted), `restarted(name, old,
+  limit = 5s)` (the child that replaced `old`, waiting for it; added while implementing, §9), `restarts()` (how
+  many so far), `children()` (a list of `{ name, running, restarts }`), `done` (a channel like `w.done`),
+  `close()`. State is kept in closures, so `const sup = …` does not freeze it (`const` freezes a struct
+  instance in depth, functions excepted).
 
 No `sup.call(name, f, ...args)`: without spread it could only be written for a fixed number of arguments, and
 a call through the supervisor would hide that the worker answering can change between two calls.
@@ -168,3 +171,48 @@ Taken on 2026-12-12, as recommended when this note was written. Changing one is 
 | S4 | A child stuck in a call when it must be closed | Wait at most `shutdown` (5 s), then go on and report it (§3.4); no new runtime primitive in this library |
 | S5 | `sup.call` | Not offered (§3.1) |
 | S6 | Retrying calls cut by a restart | No: at most once; the caller sees the error (§4) |
+
+## 9. Results (2026-12-12)
+
+The library is `../libs/supervisor` (0.1.0). Its tests are §5's ten, on the three engines (`fogu tests/run.fg`).
+Writing them changed the design twice:
+
+- **`sup.restarted(name, old, limit)`.** A worker that failed is returned by `worker(name)` until the
+  supervisor's task has run. A caller whose calls fail at once never yields, so the supervisor never runs.
+  Nothing the caller can look at tells it that the worker ended: the end is published just after the call's
+  error. The caller needs a wait for the replacement. Workers do not compare by identity (`w == w` is false),
+  so `restarted` compares their `done` channels, which do.
+- **Every generation that started gets its end.** Under one-for-all and rest-for-one, a child that fails while
+  the others are being stopped is replaced by the group's restart. Its end was dropped as stale, so starts and
+  ends did not balance in the soak. The end is now reported and not acted on.
+
+It also found a defect of M3 in the runtime: watching N workers made each wake-up cost N locks, so closing a
+tree was quadratic. It is fixed in `sync.rs` (`fde-m3.md` §10.2).
+
+Measured: §6, in `docs/analysis.md` ("0.8.11 — FDE supervision library").
+
+## 10. The runtime decision
+
+`fde.md` left open whether the runtime should offer supervision. The library answers the question for
+0.8.11:
+
+- **The policy needs nothing from the runtime.** Strategies, restart types, the limit, ordered stops and trees
+  are about 400 lines of Fogu on `w.done`, `w.close()` and `fg` tasks. A built-in supervisor would fix one
+  policy in the runtime, before any real program has chosen one.
+- **The library could not build one primitive: ending a worker in the middle of a call.** `w.close()` waits
+  for the call in progress, so a child stuck in a long call (a loop, a slow query) is left running after
+  `shutdown` (§3.4). Erlang's supervisors have `brutal_kill` for this. The interpreter already stops code at a
+  deadline in loops and calls (`fogu:vm`'s `deadline`), so a cooperative interrupt of a worker is possible.
+  Native code blocked in a system call could not be interrupted that way.
+- **Two limits are structural, not missing features.** A supervisor runs on its creator's thread, and acts
+  only when that thread waits. It cannot move to a thread of its own, because a worker value cannot cross
+  threads: the program that calls the workers must hold them. Restarts are not rollbacks (§4).
+- **Watching many workers had to be fixed in the runtime** (§9). That was a defect, not a missing feature.
+
+| | Question | Decision |
+| --- | --- | --- |
+| R1 | Does the runtime offer supervision in 0.8.11? | No. Supervision stays a library (`../libs/supervisor`, experimental) |
+| R2 | What does the runtime owe the library? | An interrupt of a worker in a call, designed in a note of its own (a candidate for M4, beside the pool); not in 0.8.11 |
+| R3 | When is R1 revisited? | When a real program (the site's server, a `bench/net` server on several cores) has run under the library: what it lacked decides |
+
+Taken on 2026-12-12, as recommended. Changing one is a change to this note first.

@@ -423,7 +423,11 @@ impl FoguObject for AtomicValue {
 /// gets the result back the same way.
 #[cfg(not(target_family = "wasm"))]
 mod worker {
+    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+
+    use ahash::AHashMap as HashMap;
     use std::rc::Rc;
     use std::sync::mpsc::{channel, Sender};
     use std::sync::{Arc, Mutex};
@@ -525,6 +529,87 @@ mod worker {
         /// While `w.done` waits for the end: the creator's thread counts it as work in
         /// flight (no deadlock is reported) and is woken when the worker drops it.
         guard: Option<IoGuard>,
+        /// Where to say that it ended: the watching thread's inbox and this watch's id.
+        notify: Option<(Arc<Inbox>, u64)>,
+    }
+
+    /// The ends of the workers a thread watches (`w.done`), written by the workers'
+    /// threads: one per watching thread, read by one scheduler source. Before, every
+    /// `w.done` was a source that locked its worker's state on every pass of the
+    /// scheduler and on every look at an external channel, so each wake-up of a thread
+    /// watching N workers cost N locks (closing a supervised tree of 1 000 one by one
+    /// took 0.6 s instead of 0.06 s).
+    #[derive(Default)]
+    struct Inbox {
+        pending: std::sync::atomic::AtomicBool,
+        ended: Mutex<Vec<u64>>,
+    }
+
+    /// The `w.done` channels this thread waits on, by watch id.
+    struct Watched {
+        inbox: Arc<Inbox>,
+        chans: HashMap<u64, (Rc<crate::runtime::value::ChanValue>, Ending)>,
+        /// The source that reads the inbox is registered.
+        polling: bool,
+    }
+
+    thread_local! {
+        static WATCHED: RefCell<Option<Watched>> = const { RefCell::new(None) };
+    }
+
+    static NEXT_WATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+    /// Waits on `ch` for the end that `ending` will hold.
+    fn watch(ch: &Rc<crate::runtime::value::ChanValue>, ending: &Ending, w: &mut Watch) {
+        let id = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
+        let (inbox, start) = WATCHED.with(|cell| {
+            let mut cell = cell.borrow_mut();
+            let watched = cell.get_or_insert_with(|| Watched {
+                inbox: Arc::new(Inbox::default()),
+                chans: HashMap::default(),
+                polling: false,
+            });
+            watched.chans.insert(id, (Rc::clone(ch), Arc::clone(ending)));
+            let start = !watched.polling;
+            watched.polling = true;
+            (Arc::clone(&watched.inbox), start)
+        });
+        w.notify = Some((Arc::clone(&inbox), id));
+        if start {
+            sched::add_source(Box::new(move || read_inbox(&inbox)));
+        }
+    }
+
+    /// The source: delivers the ends written to the inbox; ends once nothing is watched.
+    fn read_inbox(inbox: &Inbox) -> bool {
+        if !inbox.pending.load(Ordering::Acquire) {
+            return false;
+        }
+        inbox.pending.store(false, Ordering::Release);
+        let ids = std::mem::take(&mut *inbox.ended.lock().unwrap_or_else(|p| p.into_inner()));
+        let mut ready = Vec::with_capacity(ids.len());
+        let done = WATCHED.with(|cell| {
+            let mut cell = cell.borrow_mut();
+            let Some(watched) = cell.as_mut() else { return true };
+            for id in ids {
+                if let Some(entry) = watched.chans.remove(&id) {
+                    ready.push(entry);
+                }
+            }
+            if watched.chans.is_empty() {
+                watched.polling = false;
+                return true;
+            }
+            false
+        });
+        // delivered outside the borrow: closing a channel wakes its receivers
+        for (ch, ending) in ready {
+            let w = ending.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(end) = &w.end {
+                deliver(&ch, end);
+            }
+        }
+        done
     }
 
     type Ending = Arc<Mutex<Watch>>;
@@ -546,11 +631,16 @@ mod worker {
     /// The last act of a worker's thread: its end is written, the creator woken.
     fn finish(ending: &Ending, end: End) {
         LIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        let guard = {
+        let (guard, notify) = {
             let mut w = ending.lock().unwrap_or_else(|p| p.into_inner());
             w.end = Some(end);
-            w.guard.take()
+            (w.guard.take(), w.notify.take())
         };
+        // the inbox before the wake-up (the guard's drop): woken, the thread finds it
+        if let Some((inbox, id)) = notify {
+            inbox.ended.lock().unwrap_or_else(|p| p.into_inner()).push(id);
+            inbox.pending.store(true, Ordering::Release);
+        }
         drop(guard);
     }
 
@@ -1062,18 +1152,7 @@ mod worker {
                     Some(end) => deliver(&ch, end),
                     None => {
                         w.guard = Some(IoGuard::new());
-                        let ending = Arc::clone(&self.ending);
-                        let c = Rc::clone(&ch);
-                        sched::add_source(Box::new(move || {
-                            let w = ending.lock().unwrap_or_else(|p| p.into_inner());
-                            match &w.end {
-                                Some(end) => {
-                                    deliver(&c, end);
-                                    true
-                                }
-                                None => false,
-                            }
-                        }));
+                        watch(&ch, &self.ending, &mut w);
                     }
                 }
             }

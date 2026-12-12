@@ -140,6 +140,8 @@ A channel that two threads can hold, carrying copies.
   workers — total and incremental memory, time to create and to close, the cost of watching them, and
   simultaneous restarts. What programs learn from the library decides whether the runtime offers
   supervision.
+  Decided on 2026-12-12 (`fde-supervision.md` §10): not in 0.8.11; the library stays a library, and the
+  runtime owes it one primitive, an interrupt of a worker in a call, designed apart.
 
 ### M4 — Several workers as one thing
 

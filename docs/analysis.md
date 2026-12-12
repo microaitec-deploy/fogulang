@@ -1329,3 +1329,59 @@ the three engines.
 deadlock between workers is not detected: a task waiting on a shared channel is never reported as one; the wait
 ends when the channel is closed, which happens at the latest when every other thread that held it has ended.
 The measurements on Linux hardware and ARM64.
+
+## 0.8.11 — FDE supervision library (implemented) and watching many workers (fixed)
+
+`docs/architecture/fde-supervision.md`. `../libs/supervisor` (0.1.0, experimental) restarts workers by a
+strategy (one-for-one, one-for-all, rest-for-one), with restart types, a limit of restarts per period, ordered
+stops, a wait for a replacement (`sup.restarted`) and supervisors inside supervisors. It is about 400 lines of
+Fogu on M3's `w.done`, with no runtime support. The runtime decision (§10): supervision stays a library in
+0.8.11. The runtime owes it one primitive, an interrupt of a worker in a call, which needs a note of its own.
+
+| State | Where it stands |
+|---|---|
+| implemented | `../libs/supervisor/main.fg`; in the runtime, the inbox of `w.done` (`crates/fogu-std/src/native/base/sync.rs`, `fde-m3.md` §10.2) |
+| tested | macOS x86-64 and Linux x86-64 (a Lima VM), the three engines (below) |
+| measured | **provisional**: macOS x86-64; not on Linux hardware, not on ARM64 |
+| validated | no: no real program has used it |
+
+**Tested.** The library's ten tests (`tests/run.fg`) each pass on the three engines, on macOS and in the Linux
+VM: the three strategies with children that keep or lose their state, the restart types, the limit (with
+`intensity` 0 and failures spread beyond the period), starts that fail at the start and during a restart, the
+arguments, `close`, a tree whose inner supervisor gives up, a child stuck in a call (`shutdown`),
+`restarted`, and a soak of random failures under the three strategies. Every test also checks that no worker is
+left (`sync.testLiveWorkers`). The soak passed 20 times in a row on macOS (3.1 s each). One earlier run took
+more than 120 s, while the Mac slept, and was not reproduced. The soak found one defect of the library: an end
+lost under one-for-all. The tests found two others: a caller had no way to wait for a replacement, and
+`sort()` returns a new list.
+
+**The runtime defect it found.** Each waiting `w.done` was a scheduler source polled under its worker's lock
+on every pass and on every look at an external channel. Closing N workers one by one cost about N² (`fde-m3.md`
+§10.2). Fixed with one inbox per watching thread. 1 000 workers closed in reverse order 381 → 54 ms; a
+supervisor of 1 000 children closed 566 → 63 ms. `cargo test --release` (macOS) shows only the known
+`sync_worker.fg` failure (CPU pinning). The stress programs of workers and channels pass on the three engines,
+on macOS and in the Linux VM; so do `worker_done.fg`, `worker_messages.fg`, `worker_queue.fg`,
+`shared_channel.fg`, `worker_end_sockets.fg` and `sync_worker_tasks.fg` in the VM. No cost on `bench/`,
+measured against the build before with interleaved runs (macOS). Two identical copies of a binary differ by
+3–5 ms a start when one file is older (A/A: `startup` 15.0 against 19.6 ms). The comparison was therefore
+made between two fresh copies: the long programs 0.998–1.010 on the minimum. The short ones were noisy at 6
+rounds; with 20 rounds `fib`, `loop`, `maps`, `sort` and `vm_short` were 0.996–1.012 on the minimum and at
+most 1.000 on the median.
+
+**Measured, provisional** (macOS x86-64, `../libs/supervisor/bench/scale.fg`, two runs each, with the fix):
+
+| children (one-for-one) | 10 | 100 | 1 000 |
+|---|---|---|---|
+| start | 4 ms | 33 ms | 0.34–0.37 s |
+| memory per child | 330 KB | 240 KB | 231 KB (233 MB in all) |
+| CPU at rest, 5 s | 0–10 ms | 0–10 ms | 0 ms (`ps`, 10 ms steps) |
+| failure to the replacement answering a call (20 times) | median 0.6 ms | 0.6–0.7 ms | 0.7–0.8 ms, at most 1.9 ms |
+| close (children in reverse order) | 0.4–0.6 ms | 4–6 ms | 44 ms |
+| one-for-all restart of all | 3 ms | 21–24 ms | 0.27 s |
+
+Before the fix, 1 000 children started in 0.50 s, closed in 71–89 ms after a rest (0.57–0.6 s without one) and
+restarted one-for-all in 1.04–1.13 s.
+
+**Not done.** Ending a worker in the middle of a call (a runtime primitive, decision R2). A supervisor acts
+only when its thread waits. No real program has used the library. The measurements on Linux hardware and
+ARM64.

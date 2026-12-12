@@ -94,6 +94,11 @@ note comes before any architectural change; nothing below is a capability until 
 
 ### Fixed
 
+- **A thread watching many workers' `w.done` slowed down with their number** (new in 0.8.11, M3): each waiting
+  `w.done` was polled, under a lock, on every pass of the scheduler, so closing N workers one by one cost about
+  N². Closing 1 000 workers in reverse order took 381 ms, now 54 ms; a supervisor of 1 000 children 566 → 63 ms
+  (macOS). A worker that ends now writes to one inbox of the watching thread (`docs/architecture/fde-m3.md`
+  §10.2).
 - **A `sync.Worker` that ended with tasks still suspended never freed them**, present in 0.8.10 and before, and
   common since M1 (a worker's tasks live between calls): each kept its stack and, through it, the worker's
   globals. `tests/stress/worker_lifecycle.fg` grew about 65 KB per worker, 469–494 MB peak in 30 s; now 12–17 MB
