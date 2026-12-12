@@ -2695,6 +2695,11 @@ impl Interpreter {
         }
         if let (Ok(_), Some(Stmt::ReturnType(ty))) = (&out, body.first()) {
             out = self.check_return(name, out, ty, &fn_env);
+            // a value the annotation refuses is an error of the `return` that gave it, as any
+            // other error of the body: the line stays the one of that statement
+            if out.is_err() {
+                return out;
+            }
         }
         self.cur_line.set(saved_line);
         out

@@ -1,0 +1,22 @@
+// A value a return annotation refuses is reported at the `return` that gave it, on
+// every engine (the interpreter reported the line of the call: docs/semantic-contract.md D-01).
+fn pick(a, b): int {
+    let r = a
+    if b > 0 {
+        r = "text"
+    }
+    return r
+}
+
+fn small(a: int8, b: int8): int8 {
+    let s = 0
+    s = a + b
+    return s
+}
+
+print(pick(1, 0))
+for i in 0..20 {
+    small(i, 1)
+}
+print(small(100, 27))
+print(pick(1, 1))

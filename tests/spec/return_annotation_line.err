@@ -1,0 +1,2 @@
+type mismatch: function 'pick' must return int, got str
+return_annotation_line.fg:8

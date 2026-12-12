@@ -1,0 +1,2 @@
+type mismatch: function 'small' must return int8, got int out of range (int8 is -128..127)
+return_annotation_range.fg:5

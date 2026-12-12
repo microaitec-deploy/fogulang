@@ -1,0 +1,12 @@
+// The same for a sized annotation, in a function the JIT compiled.
+fn small(a: int8, b: int8): int8 {
+    let s = 0
+    s = a + b
+    return s
+}
+
+for i in 0..20 {
+    small(i, 1)
+}
+print(small(100, 27))
+print(small(100, 28))

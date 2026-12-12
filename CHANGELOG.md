@@ -4,6 +4,27 @@ All notable changes to Fogu. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); before 1.0 there may
 be incompatible changes (spec §75).
 
+## [Unreleased]
+
+Maturation, not features ([docs/maturation-post-0.8.11.md](docs/maturation-post-0.8.11.md)).
+
+### Fixed
+
+- **The line of a value refused by a return annotation was not the same on every engine.** `fn f(): int` returning
+  a text, or an `int8` out of range: the text of the error was the same, but the interpreter (`--no-jit`) pointed at
+  the line of the call, the VM at the `return`, the JIT at the `return` once it had compiled the function. All
+  three now report the `return` statement. Found by the inventory for the semantic contract
+  ([docs/semantic-contract.md](docs/semantic-contract.md), D-01). Tests `return_annotation_line`,
+  `return_annotation_range`.
+
+### Added
+
+- `docs/maturation-post-0.8.11.md`: how the cycles after 0.8.11 are governed (levels of evidence per capability,
+  exit criteria, order of work, gates before the next expansion).
+- `docs/semantic-contract.md` and `tests/contract`: what a program does on each engine, observed case by case
+  (211 cases on the interpreter, the JIT, the VM and the VM without the JIT) before any rule is written. Open
+  questions O-01 to O-22 wait for a decision.
+
 ## [0.8.12] - 2026-12-12
 
 A correction of 0.8.11, and the routes `fogu:web` and `fogu:http` lacked. **Programs that use `sync.Worker` with
