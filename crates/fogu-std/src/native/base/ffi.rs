@@ -731,6 +731,11 @@ extern "C" fn dispatch(id: u64, args: *const u64, out: *mut u64) {
 }
 
 fn run_callback(id: usize, args: *const u64) -> Result<u64, String> {
+    // the worker's tasks are being dropped: the C code that called back goes on to
+    // its end, but no Fogu code runs again (FDE M3, `docs/architecture/fde-m3.md` §3.5 A.1)
+    if fogu_core::runtime::sched::discarding() {
+        return Ok(0);
+    }
     if PENDING.with(|p| p.borrow().is_some()) {
         return Ok(0); // an earlier callback of this call failed
     }

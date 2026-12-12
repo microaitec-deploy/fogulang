@@ -37,7 +37,8 @@ fn watch(file) {
         }
         if still >= 20 {
             print(\"STALL: no progress for 10 s, last beat \" + last)
-            process.exit(3)
+            // the process, not only this worker (FDE M3: process.exit ends the worker)
+            process.run(\"kill\", [\"-KILL\", str(process.pid)])
         }
     }
 }

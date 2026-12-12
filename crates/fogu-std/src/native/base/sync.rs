@@ -187,6 +187,15 @@ pub fn build() -> ModuleValue {
     // Worker(file | code, { core }): its own interpreter on its own OS thread
     #[cfg(not(target_family = "wasm"))]
     e.insert("Worker".into(), nfn_var("Worker", 1, worker::new));
+    // what only the test suite reaches (FDE M3, decision Q5): a native panic, and the
+    // count of worker threads still running
+    #[cfg(not(target_family = "wasm"))]
+    if std::env::var("FOGU_TEST_HOOKS").is_ok_and(|v| v == "1") {
+        e.insert("testPanic".into(), nfn_var("testPanic", 0, |a| -> Result<Value, String> {
+            panic!("{}", a.first().map(|v| v.to_display_string()).unwrap_or_else(|| "a test panic".into()))
+        }));
+        e.insert("testLiveWorkers".into(), nfn("testLiveWorkers", 0, |_| Ok(Value::Int(worker::live() as i64))));
+    }
     ModuleValue {
         name: "fogu:sync".into(),
         exports: std::cell::RefCell::new(e),
@@ -533,11 +542,122 @@ mod worker {
         name: String,
         args: String,
         slot: Slot,
+        #[allow(dead_code)] // held: dropping it wakes the caller, after the answer
         guard: IoGuard,
+    }
+
+    impl Call {
+        fn answer(self, out: Result<String, String>) {
+            *self.slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(out);
+        }
+    }
+
+    impl Drop for Call {
+        /// No caller is left waiting (FDE M3, §3.3): a call dropped unanswered — its
+        /// worker ended, on any path — is answered so; then the guard wakes the caller.
+        fn drop(&mut self) {
+            let mut slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
+            if slot.is_none() {
+                *slot = Some(Err("the worker stopped".into()));
+            }
+        }
+    }
+
+    /// How a worker ended (FDE M3, `docs/architecture/fde-m3.md` §3.1): `closed`,
+    /// `failed` or `exited`, written once by its thread as its last act.
+    #[derive(Clone)]
+    struct End {
+        reason: &'static str,
+        message: String,
+        code: i64,
+    }
+
+    impl End {
+        fn closed() -> End {
+            End { reason: "closed", message: String::new(), code: 0 }
+        }
+
+        fn failed(message: String) -> End {
+            End { reason: "failed", message, code: 0 }
+        }
+
+        fn exited(code: i32) -> End {
+            End { reason: "exited", message: format!("the worker exited with code {}", code), code: code as i64 }
+        }
+
+        fn from_request(r: sched::EndRequest) -> End {
+            match r {
+                sched::EndRequest::Failed(m) => End::failed(m),
+                sched::EndRequest::Exited(c) => End::exited(c),
+            }
+        }
+
+        /// For a call that could not run, or ran into the end.
+        fn describe(&self) -> String {
+            match self.reason {
+                "exited" => format!("exited with code {}", self.code),
+                "failed" => format!("failed: {}", self.message),
+                other => other.to_string(),
+            }
+        }
+
+        /// `w.done`'s value: `{ reason, message, code }` (decision Q4).
+        fn value(&self) -> Value {
+            crate::native::util::map(vec![
+                ("reason", Value::str(self.reason)),
+                ("message", Value::str(self.message.as_str())),
+                ("code", Value::Int(self.code)),
+            ])
+        }
+    }
+
+    /// What the worker's thread and its `Worker` value share about its end.
+    #[derive(Default)]
+    struct Watch {
+        end: Option<End>,
+        /// While `w.done` waits for the end: the creator's thread counts it as work in
+        /// flight (no deadlock is reported) and is woken when the worker drops it.
+        guard: Option<IoGuard>,
+    }
+
+    type Ending = Arc<Mutex<Watch>>;
+
+    /// Worker threads started and not ended yet (for tests, decision Q5).
+    static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    pub fn live() -> usize {
+        LIVE.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+        p.downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown".into())
+    }
+
+    /// The last act of a worker's thread: its end is written, the creator woken.
+    fn finish(ending: &Ending, end: End) {
+        LIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let guard = {
+            let mut w = ending.lock().unwrap_or_else(|p| p.into_inner());
+            w.end = Some(end);
+            w.guard.take()
+        };
+        drop(guard);
+    }
+
+    /// Puts the end in `w.done` (once) and closes it.
+    fn deliver(ch: &crate::runtime::value::ChanValue, end: &End) {
+        ch.queue.borrow_mut().push_back(end.value());
+        ch.sent.set(ch.sent.get() + 1);
+        ch.close();
     }
 
     pub struct WorkerValue {
         tx: Option<Sender<Call>>,
+        ending: Ending,
+        done: std::cell::RefCell<Option<Rc<crate::runtime::value::ChanValue>>>,
         /// The worker thread's wake-up: a call, a close or this value's drop
         /// wakes it, as its own tasks may have it asleep (FDE M1).
         signal: Arc<sched::Signal>,
@@ -756,90 +876,24 @@ mod worker {
         // until it has started the worker is an operation in flight (it wakes this thread)
         let starting = IoGuard::new();
         let name = file.clone();
-        std::thread::Builder::new()
+        let ending: Ending = Arc::default();
+        let ending_w = Arc::clone(&ending);
+        LIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let spawned = std::thread::Builder::new()
             .name("fogu-worker".into())
             .stack_size(MAIN_STACK)
             .spawn(move || {
                 sched::init_main_stack(MAIN_STACK);
-                if let Some(c) = core {
-                    if let Err(e) = crate::native::rt::pin_current_thread(c) {
-                        let _ = ready_tx.send(Err(e));
-                        drop(starting);
-                        return;
-                    }
-                }
-                let interp = Interpreter::new();
-                interp.set_base_dir(&dir);
-                interp.set_main_file(&name);
-                // the program: its top level runs once, here
-                let loaded = Lexer::new(&code)
-                    .tokenize()
-                    .and_then(|t| Parser::new(t).parse_program())
-                    .map_err(|e| format!("{}: {}", name, e))
-                    .and_then(|p| {
-                        // a worker is a program of its own: its containers too
-                        let p = crate::runtime::escape::loaded(p, code.len());
-                        interp.embed_eval(&p).map(|_| ()).map_err(|e| {
-                            let (f, line) = interp.error_location();
-                            format!("{}:{}: {}", f, line, plain(e))
-                        })
-                    });
-                let ok = loaded.is_ok();
-                let _ = ready_tx.send(loaded.map(|_| sched::this_thread()));
-                drop(starting); // wakes the creator, after the answer is there
-                if !ok {
-                    return;
-                }
-                let globals = interp.globals_env();
-                // The thread runs its scheduler: its own tasks advance while no
-                // call is made, and a call (or the end) arrives as a wake-up.
-                // Calls run one at a time, in order, until the Worker value is
-                // dropped or closed; the tasks left then are discarded.
-                loop {
-                    let mut next: Option<Option<Call>> = None;
-                    let waited = sched::wait_for_work(|| {
-                        if next.is_none() {
-                            next = match rx.try_recv() {
-                                Ok(call) => Some(Some(call)),
-                                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
-                            };
-                        }
-                        next.is_some()
-                    });
-                    let Ok(()) = waited else { break };
-                    let Some(Some(call)) = next else { break };
-                    let run = std::panic::AssertUnwindSafe(|| {
-                        let f = interp.global(&call.name).ok_or_else(|| format!("the worker has no function '{}'", call.name))?;
-                        let args = match super::unpack(&call.args)? {
-                            Value::List(l) => l.borrow().clone(),
-                            _ => Vec::new(),
-                        };
-                        match interp.call_value(f, args, Rc::clone(&globals)) {
-                            Ok(Value::Error(e)) => Err(e.message.clone()),
-                            // `return a, b`: marked, so the caller gets a tuple back
-                            Ok(Value::Tuple(t)) => {
-                                super::pack(&crate::native::util::list(t.to_vec())).map(|items| format!("{}{}", super::TUPLE_MARK, items)).map_err(|e| format!("result: {}", e))
-                            }
-                            Ok(v) => super::pack(&v).map_err(|e| format!("result: {}", e)),
-                            Err(e) => Err(plain(e)),
-                        }
-                    });
-                    // a panic in native code must still answer the caller
-                    let out = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("the worker panicked".to_string()));
-                    *call.slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(out);
-                    drop(call.guard); // wakes the caller, after the result is in place
-                }
-                sched::shutdown();
-                // The program's functions hold its globals and the globals hold them: with
-                // the interpreter gone nothing else can reach them, so the cycle is broken here,
-                // as `fogu:vm` frees an ended context (each ended worker left ~31 KB, plus ~1 KB
-                // per top-level function). A task the scheduler forgot still holds the globals,
-                // and then they stay (`docs/analysis.md`).
-                drop(interp);
-                crate::runtime::environment::Environment::release_context(&globals, 1);
-            })
-            .map_err(|e| io_err!("sync.Worker: cannot start the thread: {}", e))?;
+                sched::mark_worker_thread();
+                // no end goes unreported (FDE M3, §3.2): a panic anywhere is `failed`
+                let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_worker(core, dir, name, code, rx, ready_tx, starting)))
+                    .unwrap_or_else(|p| End::failed(format!("the worker panicked: {}", panic_text(&*p))));
+                finish(&ending_w, end);
+            });
+        if let Err(e) = spawned {
+            LIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return Err(io_err!("sync.Worker: cannot start the thread: {}", e));
+        }
         // the worker's top level may take a while (or need something this
         // program serves): wait for it without stopping the other tasks
         let mut started = None;
@@ -858,7 +912,186 @@ mod worker {
             Some(Err(e)) => return Err(io_err!("sync.Worker: {}", e)),
             None => return Err(io_err!("sync.Worker: the worker thread stopped while starting")),
         };
-        Ok(NativeObjectRef::new(WorkerValue { tx: Some(tx), signal, core, source: file, entry }).to_value())
+        Ok(NativeObjectRef::new(WorkerValue { tx: Some(tx), ending, done: Default::default(), signal, core, source: file, entry }).to_value())
+    }
+
+    /// The life of a worker's thread (FDE M1, M3): its program's top level, then its
+    /// scheduler — its own tasks run while no call is made, a call arrives as a
+    /// wake-up — until it is closed (`closed`), its program asks to end (`exited`) or
+    /// something fails (`failed`). Then the calls it will not run are answered, its
+    /// tasks are dropped and its program is freed. Returns how it ended.
+    fn run_worker(
+        core: Option<usize>,
+        dir: PathBuf,
+        name: String,
+        code: String,
+        rx: std::sync::mpsc::Receiver<Call>,
+        ready_tx: Sender<Result<Arc<sched::Signal>, String>>,
+        starting: IoGuard,
+    ) -> End {
+        if let Some(c) = core {
+            if let Err(e) = crate::native::rt::pin_current_thread(c) {
+                let _ = ready_tx.send(Err(e.clone()));
+                drop(starting);
+                return End::failed(e);
+            }
+        }
+        let interp = Interpreter::new();
+        interp.set_base_dir(&dir);
+        interp.set_main_file(&name);
+        // the program: its top level runs once, here
+        let loaded = Lexer::new(&code)
+            .tokenize()
+            .and_then(|t| Parser::new(t).parse_program())
+            .map_err(|e| format!("{}: {}", name, e))
+            .and_then(|p| {
+                // a worker is a program of its own: its containers too
+                let p = crate::runtime::escape::loaded(p, code.len());
+                interp.embed_eval(&p).map(|_| ()).map_err(|e| {
+                    if let Some(r) = sched::take_end_request() {
+                        return format!("{}: the worker {} while starting", name, End::from_request(r).describe());
+                    }
+                    let (f, line) = interp.error_location();
+                    format!("{}:{}: {}", f, line, plain(e))
+                })
+            });
+        let failed_start = loaded.as_ref().err().cloned();
+        let _ = ready_tx.send(loaded.map(|_| sched::this_thread()));
+        drop(starting); // wakes the creator, after the answer is there
+        if let Some(e) = failed_start {
+            sched::shutdown();
+            return End::failed(e);
+        }
+        let globals = interp.globals_env();
+        let mut end = None;
+        loop {
+            let mut next: Option<Option<Call>> = None;
+            let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sched::wait_for_work(|| {
+                    if next.is_none() {
+                        next = match rx.try_recv() {
+                            Ok(call) => Some(Some(call)),
+                            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+                        };
+                    }
+                    next.is_some() || sched::end_requested()
+                })
+            }));
+            // a panic of native code in one of its tasks (decision Q1)
+            if let Err(p) = waited {
+                end = Some(End::failed(format!("the worker panicked: {}", panic_text(&*p))));
+                if let Some(Some(call)) = next.take() {
+                    call.answer(Err(format!("the worker stopped ({})", end.as_ref().map(End::describe).unwrap_or_default())));
+                }
+                break;
+            }
+            // `--strict` and a task failed, or a task called `process.exit` (Q2, Q3)
+            if let Some(r) = sched::take_end_request() {
+                let e = End::from_request(r);
+                if let Some(Some(call)) = next.take() {
+                    call.answer(Err(format!("the worker stopped ({})", e.describe())));
+                }
+                end = Some(e);
+                break;
+            }
+            let Some(Some(call)) = next else { break };
+            let run = std::panic::AssertUnwindSafe(|| {
+                let f = interp.global(&call.name).ok_or_else(|| format!("the worker has no function '{}'", call.name))?;
+                let args = match super::unpack(&call.args)? {
+                    Value::List(l) => l.borrow().clone(),
+                    _ => Vec::new(),
+                };
+                match interp.call_value(f, args, Rc::clone(&globals)) {
+                    Ok(Value::Error(e)) => Err(e.message.clone()),
+                    // `return a, b`: marked, so the caller gets a tuple back
+                    Ok(Value::Tuple(t)) => {
+                        super::pack(&crate::native::util::list(t.to_vec())).map(|items| format!("{}{}", super::TUPLE_MARK, items)).map_err(|e| format!("result: {}", e))
+                    }
+                    Ok(v) => super::pack(&v).map_err(|e| format!("result: {}", e)),
+                    Err(e) => Err(plain(e)),
+                }
+            });
+            match std::panic::catch_unwind(run) {
+                // the call asked the worker to end, or a task did while it ran
+                Ok(out) if sched::end_requested() => {
+                    let e = End::from_request(sched::take_end_request().expect("an end request"));
+                    call.answer(match out {
+                        Err(m) if m.contains(sched::WORKER_EXIT) => Err(format!("the worker {}", e.describe())),
+                        other => other,
+                    });
+                    end = Some(e);
+                    break;
+                }
+                Ok(out) => call.answer(out),
+                // a panic in native code: answered, and the worker ends (Q1): the state
+                // the panic interrupted cannot be trusted
+                Err(p) => {
+                    let text = panic_text(&*p);
+                    call.answer(Err("the worker panicked".to_string()));
+                    end = Some(End::failed(format!("the worker panicked: {}", text)));
+                    break;
+                }
+            }
+        }
+        let end = end.unwrap_or_else(End::closed);
+        // the calls it will not run: answered now, and the queue closed (a call made
+        // after this is answered when its value is dropped)
+        while let Ok(call) = rx.try_recv() {
+            call.answer(Err(format!("the worker stopped ({})", end.describe())));
+        }
+        drop(rx);
+        // its tasks: dropped, unwinding their stacks (FDE M3, §3.5 A); if that fails,
+        // forgotten as before
+        if std::panic::catch_unwind(sched::discard).is_err() {
+            sched::shutdown();
+        }
+        // The program's functions hold its globals and the globals hold them: with
+        // the interpreter gone nothing else can reach them, so the cycle is broken here,
+        // as `fogu:vm` frees an ended context.
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(interp)));
+        if dropped.is_ok() {
+            crate::runtime::environment::Environment::release_context(&globals, 1);
+        }
+        end
+    }
+
+    impl WorkerValue {
+        /// `w.done` (FDE M3, §3.2): a channel of this thread that yields how the worker
+        /// ended, once, then reads as closed. Made the first time it is read; a worker
+        /// that ended before that still delivers.
+        fn done_channel(&self) -> Value {
+            if let Some(c) = self.done.borrow().as_ref() {
+                return Value::Chan(Rc::clone(c));
+            }
+            let mut ch = crate::runtime::value::ChanValue::new(1);
+            ch.name = "done".into();
+            ch.external.set(true);
+            let ch = Rc::new(ch);
+            {
+                let mut w = self.ending.lock().unwrap_or_else(|p| p.into_inner());
+                match &w.end {
+                    Some(end) => deliver(&ch, end),
+                    None => {
+                        w.guard = Some(IoGuard::new());
+                        let ending = Arc::clone(&self.ending);
+                        let c = Rc::clone(&ch);
+                        sched::add_source(Box::new(move || {
+                            let w = ending.lock().unwrap_or_else(|p| p.into_inner());
+                            match &w.end {
+                                Some(end) => {
+                                    deliver(&c, end);
+                                    true
+                                }
+                                None => false,
+                            }
+                        }));
+                    }
+                }
+            }
+            *self.done.borrow_mut() = Some(Rc::clone(&ch));
+            Value::Chan(ch)
+        }
     }
 
     impl Drop for WorkerValue {
@@ -880,6 +1113,7 @@ mod worker {
                 "core" => Some(self.core.map(|c| Value::Int(c as i64)).unwrap_or(Value::Nil)),
                 "source" => Some(Value::Str(self.source.clone().into())),
                 "closed" => Some(Value::Bool(self.tx.is_none())),
+                "done" => Some(self.done_channel()),
                 _ => None,
             }
         }

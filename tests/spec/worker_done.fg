@@ -1,0 +1,93 @@
+// FDE M3 (docs/architecture/fde-m3.md): how a worker ends, seen by its creator.
+// `w.done` yields { reason, message, code } once, then reads as closed; a worker that
+// ended before anyone looked still delivers; calls that cannot run are answered.
+// `sync.testPanic` and `sync.testLiveWorkers` exist only with FOGU_TEST_HOOKS=1.
+import sync from "fogu:sync"
+import time from "fogu:time"
+
+// closed: the end, then a closed channel
+const a = sync.Worker("fn one() { return 1 }")?
+print(a.call("one")?)
+a.close()
+const ra = <-a.done
+print(ra.reason, ra.message == "", ra.code)
+print(<-a.done)
+
+// read after the end: kept, not missed
+const b = sync.Worker("fn one() { return 1 }")?
+b.close()
+time.sleep(0.05)
+print((<-b.done).reason)
+
+// exited: process.exit in a call ends the worker, not the process
+const c = sync.Worker("import process from \"fogu:process\"\nfn bye(n) { process.exit(n) }\nfn one() { return 1 }")?
+const [r, err] = c.call("bye", 3)
+print(r, err)
+const rc = <-c.done
+print(rc.reason, rc.code, rc.message)
+const [r2, err2] = c.call("one")
+print(r2, err2)
+
+// exited from one of its tasks, between calls
+const d = sync.Worker("import process from \"fogu:process\"\nimport time from \"fogu:time\"\nfn start() { fg fn() { time.sleep(0.01)\n process.exit(4) }()\n return 1 }")?
+print(d.call("start")?)
+const rd = <-d.done
+print(rd.reason, rd.code)
+
+// failed: a panic of native code in a call; the calls queued behind it do not run
+const e = sync.Worker("import sync from \"fogu:sync\"\nimport time from \"fogu:time\"\nfn boom() { sync.testPanic(\"boom\") }\nfn slow(n) { time.sleep(0.01)\n return n }")?
+const out = chan(8)
+fg fn() {
+    const [v, err] = e.call("boom")
+    out <- "boom: " + str(v) + " " + str(err)
+}()
+for i in 0..3 {
+    fg fn(i) {
+        const [v, err] = e.call("slow", i)
+        out <- "slow " + str(i) + ": " + str(v) + " " + str(err)
+    }(i)
+}
+let lines = []
+for i in 0..4 { lines.push(<-out) }
+lines.sort()
+for l in lines { print(l) }
+const re = <-e.done
+print(re.reason, re.message)
+
+// failed: a panic in one of its tasks, between calls
+const f = sync.Worker("import sync from \"fogu:sync\"\nimport time from \"fogu:time\"\nfn start() { fg fn() { time.sleep(0.01)\n sync.testPanic(\"in a task\") }()\n return 1 }")?
+print(f.call("start")?)
+const rf = <-f.done
+print(rf.reason, rf.message)
+
+// select over several workers: each end exactly once
+const w0 = sync.Worker("fn x() { return 0 }")?
+const w1 = sync.Worker("fn x() { return 1 }")?
+const w2 = sync.Worker("fn x() { return 2 }")?
+w1.close()
+w0.close()
+w2.close()
+let got = 0
+let timedOut = false
+const limit = timeout(5s)
+while got < 3 && !timedOut {
+    select {
+        case v = <-w0.done: if v != nil { got = got + 1 }
+        case v = <-w1.done: if v != nil { got = got + 1 }
+        case v = <-w2.done: if v != nil { got = got + 1 }
+        case v = <-limit: timedOut = true
+    }
+}
+print("ends seen", got, timedOut)
+
+// a worker that has not ended: w.done waits, it is not a deadlock
+const g = sync.Worker("fn x() { return 1 }")?
+select {
+    case v = <-g.done: print("ended?")
+    case v = <-timeout(50ms): print("still running")
+}
+g.close()
+print((<-g.done).reason)
+
+// every ended worker's thread is gone
+print("live workers", sync.testLiveWorkers())

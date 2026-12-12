@@ -214,10 +214,17 @@ pub fn set_test_mode(on: bool) {
     TEST_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// `exit`, `process.exit`, `Fogu.exit`: ends the process, or in `fogu test` is an error.
+/// `exit`, `process.exit`, `Fogu.exit`: ends the process — or the worker it runs in — or in
+/// `fogu test` is an error.
 pub fn exit_program(code: i32) -> Result<fogu_core::runtime::value::Value, String> {
     if TEST_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(format!("exit({}) called during a test (a test cannot end the process)", code));
+    }
+    // in a `sync.Worker` it ends the worker, not the process (FDE M3, decision Q2): the
+    // error unwinds the call or task that asked; the creator sees it on `w.done`
+    if fogu_core::runtime::sched::is_worker_thread() {
+        fogu_core::runtime::sched::request_end(fogu_core::runtime::sched::EndRequest::Exited(code));
+        return Err(fogu_core::runtime::sched::WORKER_EXIT.to_string());
     }
     exit(code)
 }

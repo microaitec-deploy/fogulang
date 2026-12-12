@@ -1030,15 +1030,16 @@ Docker's network); a statement on a connection in use: 1.34 and 1.37 ms.
   and the worker stress programs pass on macOS and on Linux (a Lima VM), the three engines. About 1.6 KB per worker is
   still left by a program of 200 functions, not explained. A worker that still has tasks when it ends is not
   helped: they hold the globals (next entry).
-- **Found in 0.8.11, present in 0.8.10 (before FDE M1 too), not fixed: the tasks still suspended when a worker
-  ends are never freed.** `sched::shutdown` forgets them (`std::mem::forget`) instead of dropping them, on the
+- **Found in 0.8.11, present in 0.8.10 (before FDE M1 too), fixed in 0.8.11 by FDE M3 (below): the tasks still
+  suspended when a worker ends are never freed.** `sched::shutdown` forgets them (`std::mem::forget`) instead of dropping them, on the
   ground that the process is about to exit — true of the main program, not of a worker's thread. Each one leaves its
   stack and what it holds, the worker's global scope included (so the fix above cannot free it). About 12 KB more per
   worker with one task waiting on a timer. With M1 a worker's tasks live between calls, so the case is common:
   `tests/stress/worker_lifecycle.fg` grows linearly, about 65 KB per worker created on both binaries (≈ 470 MB in
   30 s, 4.5 GB in 300 s). Freeing them means unwinding suspended coroutines; it is a change to the scheduler, to
   be designed with the end of a worker (FDE M3). Until then, a program that creates and ends workers continuously
-  grows; a pool of long-lived workers does not.
+  grows; a pool of long-lived workers does not. *Fixed by M3 ("0.8.11 — FDE M3", below): the same program, 30 s,
+  469–494 MB → 12–17 MB on the three engines.*
 - **Found in 0.8.11, fixed in 0.8.11: the fix above did not free a worker whose functions the JIT compiled,
   nor did `fogu:vm` free such a context.** Found by running the programs of `bench/`, `examples/` and
   `tests/stress/` on the interpreter, the JIT, the VM and the VM without the JIT: `tests/stress/worker_ends.fg`
@@ -1226,7 +1227,48 @@ Open before M1 is closed:
   calls, the median with 8 tasks): ten times macOS. Probably the cost of waking a halted vCPU; to be checked on
   hardware.
 - The measurements of §7 on Linux hardware, x86-64 and ARM64, including servers on pinned cores.
-- Memory: a worker that ends leaves its suspended tasks behind, and with them its globals (a known gap of
-  0.8.10, above). It predates M1, and M1 makes it common. The globals of a worker without tasks are freed since
-  the fix above (after M1, in its own commit), including when the JIT compiled one of its functions, except a few
-  KB of machine code (above).
+- ~~Memory: a worker that ends leaves its suspended tasks behind, and with them its globals (a known gap of
+  0.8.10, above).~~ Fixed by M3 (next section). What is left: a few KB of machine code per ended worker that
+  compiled something (above), and A.7's sockets (next section).
+
+## 0.8.11 — FDE M3: the end of a worker (implemented)
+
+`docs/architecture/fde-m3.md` (§10 has the details). A worker ends `closed`, `failed` or `exited`; its creator
+learns how on `w.done`, a channel that yields the reason once and is then closed; a call waiting at the end, or
+made after it, gets an error that says how it ended. A panic of native code during a call, `process.exit(n)`
+and a task's error under `--strict` end the worker, not the process (decisions Q1–Q3). When the worker ends,
+its thread drops the tasks it still has, which unwinds their stacks without running Fogu code, then frees its
+interpreter and its globals. Before, those tasks were forgotten, and with them the worker's globals (the
+known gap of 0.8.10 above). The second bullet of M3, shared channels, waits for M2's `sync.Channel` (Q6).
+
+| State | Where it stands |
+|---|---|
+| implemented | `crates/fogu-core/src/runtime/sched.rs` (`discard`, end requests, sources), `interpreter.rs` (`CallEnd`), `crates/fogu-std/src/native/base/sync.rs`; `ffi.rs`, `http.rs`, `process.exit` |
+| tested | macOS x86-64 and Linux x86-64 (a Lima VM), the three engines (below) |
+| measured | **provisional**: macOS x86-64 and the Linux VM; not on Linux hardware, not on ARM64 |
+| validated | no: no real program has supervised workers with it |
+
+**Tested.** `tests/spec/worker_done.fg` (each reason, seen by `w.done`, by queued calls and by a call after the
+end; `select` over three `done` channels with a `timeout`; 0 live worker threads at the end) passes on the
+three engines on macOS and Linux. 1 000 workers whose tasks sleep, each closed and its `done` read: 0 live
+threads (macOS). `cargo test --release` on macOS: everything but `sync_worker.fg` (CPU pinning, Linux only,
+as before). `tests/stress`: every program on macOS, the worker programs on Linux, three engines.
+`engines_diff.py`: 2 000 programs, 0 differences. A task waiting inside a `fogu:ffi` callback is dropped too:
+the callback returns 0 to C while the scheduler discards, so C finishes; no abort, no Fogu statement ran after.
+
+**Measured, provisional.** `tests/stress/worker_lifecycle.fg`, 30 s, peak memory on macOS: 469–494 MB →
+12–17 MB on the three engines; 21–25 MB in the Linux VM over 20 s. Ending a worker costs 75–90 µs per
+suspended task on macOS, on the worker's own thread. `bench/`, three engines, macOS, against an A/A control:
+no difference beyond the control's spread except `orders`, 0.971 on the default engine and 1.025 on the VM
+(20 rounds). It is not added work: callgrind counts 44.82 → 44.65 G and 13.69 → 13.33 G instructions (the
+VM's run loop, compiled differently, runs 9.84 → 9.48 G), and in the Linux VM both are faster (0.984, 0.987).
+A code-layout effect of that loop on that machine; accepted on 2026-12-11 on that ground, to be looked at
+again if a later build keeps it.
+
+**Not fixed.**
+- **Found in 0.8.11 (M3 prototype, then the implementation): on Linux about one listening socket in four of a
+  discarded task stays open.** 100 / 200 / 400 workers whose task waited in a socket's `accept`, closed: 30,
+  49 and 95 descriptors more than at the start, in LISTEN, the same after 10 s and without the JIT (106, 206
+  and 406 before M3, every one). Something still holds those listeners; not traced yet (`fde-m3.md` §3.5 A.7).
+  macOS not measured.
+- The machine code of an ended worker (above), a few KB.

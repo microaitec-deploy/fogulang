@@ -197,6 +197,44 @@ pub fn wait_until(mut ready: impl FnMut() -> bool) -> Result<(), String> {
 
 pub fn shutdown() {}
 
+// FDE M3: there are no workers on WebAssembly.
+pub const WORKER_EXIT: &str = "\u{1}the worker's program asked to end";
+pub const ENDED: &str = "the worker ended";
+
+#[derive(Clone, Debug)]
+pub enum EndRequest {
+    Failed(String),
+    Exited(i32),
+}
+
+pub fn mark_worker_thread() {}
+
+pub fn is_worker_thread() -> bool {
+    false
+}
+
+pub fn request_end(_r: EndRequest) {}
+
+pub fn end_requested() -> bool {
+    false
+}
+
+pub fn take_end_request() -> Option<EndRequest> {
+    None
+}
+
+pub fn add_source(_f: Box<dyn FnMut() -> bool>) {}
+
+pub fn poll_sources_now() {}
+
+pub fn discarding() -> bool {
+    false
+}
+
+pub fn discard() -> usize {
+    0
+}
+
 /// Restores what a switch hook captured (no task switches on WebAssembly).
 pub type Restore = Box<dyn FnOnce()>;
 

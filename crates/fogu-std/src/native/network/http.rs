@@ -1852,6 +1852,9 @@ pub fn answer(it: &Interpreter, handler: Value, req: Value, env: Rc<RefCell<Envi
 pub fn call_contained(it: &Interpreter, f: Value, args: Vec<Value>, env: Rc<RefCell<Environment>>) -> Result<Value, String> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| it.call_value(f, args, env))) {
         Ok(r) => r,
+        // the handler's task is being dropped with its ended worker: the unwind goes on
+        // (FDE M3, `docs/architecture/fde-m3.md` §3.5 A.2)
+        Err(p) if crate::runtime::sched::discarding() => std::panic::resume_unwind(p),
         Err(p) => {
             let msg = p
                 .downcast_ref::<&str>()

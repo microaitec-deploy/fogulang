@@ -48,6 +48,8 @@ fn run(file: &Path, jit: bool, vm: bool) -> Run {
         .arg(file.file_name().unwrap())
         .current_dir(file.parent().unwrap())
         .env("NO_COLOR", "1")
+        // what only tests reach: `sync.testPanic`, `sync.testLiveWorkers` (FDE M3, decision Q5)
+        .env("FOGU_TEST_HOOKS", "1")
         .env_remove("FOGU_JIT")
         .env_remove("FOGU_ENGINE")
         // low thresholds: force the JIT to compile even in small tests

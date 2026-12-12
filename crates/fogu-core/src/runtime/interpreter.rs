@@ -2504,9 +2504,10 @@ impl Interpreter {
         let parent = f.closure.clone().unwrap_or_else(|| self.globals.clone());
         let fn_env = Environment::call_scope(parent);
         bind_params(&mut fn_env.borrow_mut(), &f.params, &f.param_syms, arg_vals);
-        let r = self.run_body(&f.name, &f.body, Rc::clone(&fn_env));
+        let end = CallEnd::new(fn_env);
+        let r = self.run_body(&f.name, &f.body, Rc::clone(&*end.0));
         // the scope goes back for the next call, unless a closure kept it
-        Environment::release(fn_env);
+        drop(end);
         if r.is_ok() {
             self.leave(saved);
         }
@@ -2610,8 +2611,9 @@ impl Interpreter {
             e.define("this", Value::Struct(Rc::clone(&receiver)), false);
             bind_params(&mut e, &f.params, &f.param_syms, arg_vals);
         }
-        let r = self.run_body(&f.name, &f.body, Rc::clone(&fn_env));
-        Environment::release(fn_env);
+        let end = CallEnd::new(fn_env);
+        let r = self.run_body(&f.name, &f.body, Rc::clone(&*end.0));
+        drop(end);
         if r.is_ok() {
             self.leave(saved);
         }
@@ -3987,6 +3989,28 @@ impl Drop for LoopScope {
         if let Some(b) = &self.block {
             Environment::break_cycles(b, 1);
         }
+    }
+}
+
+/// Ends a call's scope on every way out of the call (`Environment::release`), an unwind
+/// included: the tasks of an ended worker are dropped by unwinding their stacks, and a
+/// scope a closure of its own holds would otherwise stay (FDE M3, `docs/architecture/fde-m3.md`
+/// §3.5 A.5). Blocks, loops and the VM end theirs the same way (`ScopeEnd`, `LoopScope`, `Scopes`).
+struct CallEnd(std::mem::ManuallyDrop<Rc<RefCell<Environment>>>);
+
+impl CallEnd {
+    #[inline]
+    fn new(env: Rc<RefCell<Environment>>) -> Self {
+        CallEnd(std::mem::ManuallyDrop::new(env))
+    }
+}
+
+impl Drop for CallEnd {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: taken once, here, and never used again
+        let env = unsafe { std::mem::ManuallyDrop::take(&mut self.0) };
+        Environment::release(env);
     }
 }
 

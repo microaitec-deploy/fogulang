@@ -809,11 +809,7 @@ fn step(task: &mut Task) -> bool {
         CoroutineResult::Return(res) => {
             note_progress();
             if let Err(e) = res {
-                report_task_error(&e);
-                if STRICT.load(std::sync::atomic::Ordering::Relaxed) {
-                    eprintln!("--strict: terminating the process");
-                    std::process::exit(1);
-                }
+                task_failed(e);
             }
             true
         }
@@ -822,6 +818,9 @@ fn step(task: &mut Task) -> bool {
 
 /// Runs one round over all queued tasks.
 fn run_pass() {
+    if HAS_SOURCES.with(|h| h.get()) {
+        poll_sources();
+    }
     open_expired_gates();
     // tasks whose socket (channel, timer…) became ready
     let opened = OPENED.with(|o| std::mem::take(&mut *o.borrow_mut()));
@@ -880,6 +879,9 @@ fn wait_inner(gate: Option<&Gate>, keep: bool, idle: bool, mut ready: impl FnMut
     loop {
         if ready() {
             return Ok(());
+        }
+        if DISCARDING.with(|d| d.get()) {
+            return Err(ENDED.into());
         }
         let ctx = CTX.with(|c| c.get());
         if !ctx.yielder.is_null() {
@@ -959,6 +961,139 @@ pub fn shutdown() {
             }
         });
     });
+}
+
+/// A task ended with an error: reported, and under `--strict` the end of the process —
+/// or, on a worker's thread, of the worker (FDE M3, `docs/architecture/fde-m3.md` §3.4).
+/// A worker's program that asked to end (`process.exit`) is not an error.
+#[cold]
+fn task_failed(e: String) {
+    if e.contains(WORKER_EXIT) {
+        return;
+    }
+    report_task_error(&e);
+    if STRICT.load(std::sync::atomic::Ordering::Relaxed) {
+        if is_worker_thread() {
+            request_end(EndRequest::Failed(e));
+            return;
+        }
+        eprintln!("--strict: terminating the process");
+        std::process::exit(1);
+    }
+}
+
+/// The error a worker's `process.exit` raises to unwind the call or task that made it:
+/// never shown, the worker ends with [`EndRequest::Exited`] (FDE M3).
+pub const WORKER_EXIT: &str = "\u{1}the worker's program asked to end";
+
+/// What a wait answers while a worker's tasks are being dropped (FDE M3).
+pub const ENDED: &str = "the worker ended";
+
+/// Why a worker's thread must end before its `Worker` value is closed (FDE M3).
+#[derive(Clone, Debug)]
+pub enum EndRequest {
+    /// `--strict` and one of its tasks failed.
+    Failed(String),
+    /// Its program called `process.exit(code)` (or `Fogu.exit`).
+    Exited(i32),
+}
+
+thread_local! {
+    /// This thread runs a `sync.Worker`.
+    static WORKER_THREAD: Cell<bool> = const { Cell::new(false) };
+    /// The worker must end (the first request wins).
+    static END_REQUEST: RefCell<Option<EndRequest>> = const { RefCell::new(None) };
+    /// The worker's tasks are being dropped ([`discard`]): no wait may suspend.
+    static DISCARDING: Cell<bool> = const { Cell::new(false) };
+    /// Things another thread finishes, looked at on every pass ([`add_source`]).
+    static SOURCES: RefCell<Vec<Box<dyn FnMut() -> bool>>> = const { RefCell::new(Vec::new()) };
+    static HAS_SOURCES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// This thread runs a `sync.Worker` (set once, when it starts).
+pub fn mark_worker_thread() {
+    WORKER_THREAD.with(|w| w.set(true));
+}
+
+pub fn is_worker_thread() -> bool {
+    WORKER_THREAD.with(|w| w.get())
+}
+
+/// Asks this worker's thread to end after the step it is in.
+pub fn request_end(r: EndRequest) {
+    END_REQUEST.with(|e| {
+        let mut e = e.borrow_mut();
+        if e.is_none() {
+            *e = Some(r);
+        }
+    });
+    note_progress();
+}
+
+pub fn end_requested() -> bool {
+    END_REQUEST.with(|e| e.borrow().is_some())
+}
+
+pub fn take_end_request() -> Option<EndRequest> {
+    END_REQUEST.with(|e| e.borrow_mut().take())
+}
+
+/// Polls `f` on every pass of this thread's scheduler until it returns true: how this
+/// thread learns of something another thread finished (that thread wakes it, with an
+/// [`IoGuard`] it drops). `w.done` is delivered this way.
+pub fn add_source(f: Box<dyn FnMut() -> bool>) {
+    SOURCES.with(|s| s.borrow_mut().push(f));
+    HAS_SOURCES.with(|h| h.set(true));
+}
+
+/// Polls the sources now (a channel fed by one is being looked at).
+pub fn poll_sources_now() {
+    if HAS_SOURCES.with(|h| h.get()) {
+        poll_sources();
+    }
+}
+
+#[cold]
+fn poll_sources() {
+    let mut list = SOURCES.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    let before = list.len();
+    list.retain_mut(|f| !f());
+    if list.len() != before {
+        note_progress();
+    }
+    SOURCES.with(|s| {
+        let mut s = s.borrow_mut();
+        // sources added while these ran come after them
+        list.append(&mut s);
+        *s = list;
+        HAS_SOURCES.with(|h| h.set(!s.is_empty()));
+    });
+}
+
+/// The worker's tasks are being dropped: a callback from C or a handler that caught
+/// the unwind must not run Fogu code, nor catch it (FDE M3, §3.5 A.1–A.2).
+pub fn discarding() -> bool {
+    DISCARDING.with(|d| d.get())
+}
+
+/// Ends a worker's thread (not the process's): drops its pending tasks, which unwinds
+/// their stacks and frees what they hold, instead of forgetting them as [`shutdown`]
+/// does (FDE M3, `docs/architecture/fde-m3.md` §3.5 A). Meanwhile no wait suspends: it
+/// fails with [`ENDED`]. Parked tasks first, then queued ones. Returns how many.
+pub fn discard() -> usize {
+    DISCARDING.with(|d| d.set(true));
+    let mut tasks: Vec<Task> = PARKED.with(|p| p.borrow_mut().drain().map(|(_, t)| t).collect());
+    tasks.extend(QUEUE.with(|q| q.borrow_mut().drain(..).map(|(t, _)| t).collect::<Vec<_>>()));
+    let n = tasks.len();
+    for t in tasks {
+        drop(t);
+    }
+    // a task that ran on while unwinding (a callback's C caller) may have queued more
+    let more = QUEUE.with(|q| q.borrow_mut().drain(..).map(|(t, _)| t).collect::<Vec<_>>());
+    let n = n + more.len();
+    drop(more);
+    DISCARDING.with(|d| d.set(false));
+    n
 }
 
 /// Number of tasks still queued (diagnostics/tests).

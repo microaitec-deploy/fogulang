@@ -4,7 +4,7 @@
 | --- | --- |
 | **Purpose** | Design of FDE's milestone M3 (`fde.md` §4: "failure is a value, also when nobody is calling"), and of the end of a worker it rests on: what ends a worker, how its creator learns it, what happens to calls still waiting and to the tasks the worker still had |
 | **Kind of change** | Architectural: the worker's thread loop, the end of a thread's scheduler, a channel fed from another thread (`engineering-principles.md`: this note, acceptance tests written first, measurements before and after, the full suite) |
-| **Status** | **Design. Nothing in this note is implemented.** A prototype of §3.5 A was measured (§9) and set aside. The decisions of §8 are open |
+| **Status** | **Implemented on 2026-12-11** (§10), except §3.7, which waits for M2 (Q6), and the sockets of §3.5 A.7 (open). The decisions of §8 were taken on 2026-12-11. A prototype of §3.5 A was measured first (§9) |
 | **Builds on** | M1 (a worker runs its scheduler; its tasks live between calls), `fde.md` §3 (invariants) |
 
 ## 1. Scope
@@ -117,12 +117,14 @@ prototype and by a test:
    socket's `accept`) and a `fogu:vm` script: no abort (§9). A callback of `fogu:ffi` is the exception.
    It is entered from C, and `ffi.rs` catches every unwind at that boundary (unwinding into C would abort),
    so the forced unwind is caught there and the C code goes on: in the prototype `qsort` returned normally
-   after the discard. Fogu code can then run, if C calls back again. So a task enters a marked state
+   after the discard. Fogu code can then run, if C calls back again. ~~So a task enters a marked state
    while a `fogu:ffi` callback is on its stack (a counter around the entry). A marked task is forgotten,
-   as today, and counted (§6), never unwound.
+   as today, and counted (§6), never unwound.~~ *Implemented otherwise (§10):* while the scheduler
+   discards, a callback returns 0 to C at once without running Fogu code, and a wait fails at once
+   instead of suspending, so the C code runs to its end and the task's stack is still unwound and freed.
 2. **No `catch_unwind` swallows the forced unwind.** Three sites can run inside a task: `ffi.rs` (callbacks),
    `http.rs` (handlers) and `rt.rs` (jobs). `http.rs` and `rt.rs` must recognise it and `resume_unwind` it.
-   `ffi.rs` cannot (A.1): its tasks are never unwound.
+   `ffi.rs` cannot (A.1): it lets C finish, as A.1 says (§10).
 3. **No `Drop` waits or panics.** A `Drop` that parks on the scheduler, or panics, during the unwind aborts
    the process (a panic while panicking). Any `Drop` reached this way must not call the scheduler. The
    scheduler is put in an "ending" state, and a wait asked for in it panics with a clear message in debug
@@ -164,9 +166,12 @@ The main program's end is not changed: its tasks are still forgotten (the proces
 
 ### 3.6 The thread
 
-- The worker keeps its thread's `JoinHandle`. `close` does not join (it never blocked, and must not start
+- ~~The worker keeps its thread's `JoinHandle`. `close` does not join (it never blocked, and must not start
   to): the handle is joined by the next creation or by the end of the program, whichever comes first, once
-  the reason has been written.
+  the reason has been written.~~ *Implemented otherwise (§10):* the thread is not joined. A count of
+  live worker threads goes up before the thread starts and down as the thread's last act, after its tasks,
+  its interpreter and its globals are freed and just before the reason is written; joining would add
+  nothing to that and would make `close` or a creation wait.
 - At the main program's end the process still exits without waiting for a worker in the middle of a call
   (as now, as Go). A worker whose end was asked for (`closed`) and whose reason is written has no thread
   left.
@@ -225,15 +230,17 @@ On the three engines (the interpreter, the JIT, `--engine=vm`), macOS and Linux:
 
 1. **Prototype of §3.5 A, measured** — done on macOS and Linux, with A.5's guard (§9); A is kept, with
    A.5, A.6 and A.7. Still open: the sockets of A.7.
-2. §3.3 (calls are always answered): small, independent, testable alone.
-3. §3.1, §3.2 and §3.4 (reason, `w.done`, failures end the worker), with the decisions of §8.
-4. §3.6 (thread joined and counted).
+2. §3.3 (calls are always answered): small, independent, testable alone. Done (§10).
+3. §3.1, §3.2 and §3.4 (reason, `w.done`, failures end the worker), with the decisions of §8. Done (§10).
+4. §3.6 (thread joined and counted). Counted, not joined (§10).
 5. The tests of §5 and the measurements of §6, then the record in `docs/analysis.md` with the four states
-   kept apart.
+   kept apart. Done on macOS and in a Linux VM (§10); Linux hardware and ARM64 pending.
 
-## 8. Open decisions
+## 8. Decisions
 
-| | Question | Recommended |
+Taken on 2026-12-11, as recommended when this note was written. Changing one is a change to this note first.
+
+| | Question | Decision |
 | --- | --- | --- |
 | Q1 | A panic of native code in a call: end the worker, or answer the call and go on (today)? | End it: its state cannot be trusted after a panic |
 | Q2 | `process.exit(n)` in a worker: end the worker, or the process (today)? | The worker (`exited`, `n`): a worker is an isolated unit; ending the process is the creator's choice, which it can make on `w.done`. One program of this repository relies on today's behaviour: the watchdog of `tests/stress/worker_lifecycle.fg` ends the process from a worker with `process.exit`; it would wait on `w.done` instead |
@@ -305,3 +312,70 @@ with the guard of A.5 and the drop. Resident memory per worker after 3 s, 300 wo
   leaks about 61 KB (63 KB with a second `map` nested in the literal), also when the tasks end normally.
   With the VM it leaks 9 KB, without the JIT nothing. It reproduces on the build before the prototype;
   recorded in `docs/analysis.md`.
+
+## 10. Implementation (2026-12-11)
+
+What was built, where it differs from §3, and what it measured. macOS x86-64 (the machine of §9) and Linux
+x86-64 in the Lima VM of §9.1.
+
+**Where.** `crates/fogu-core/src/runtime/sched.rs`: `discard` (drops the parked tasks, then the queued ones,
+then any a task queued meanwhile; while it runs a wait fails with "the worker ended" instead of suspending),
+the end request of a worker's thread (`request_end`, first request wins), and the sources polled by the
+scheduler (`add_source`), which is how `w.done` learns the end from another thread. `interpreter.rs`: the
+`CallEnd` guard of A.5. `crates/fogu-std/src/native/base/sync.rs`: the worker's thread (`run_worker`), the
+reason (`End`), `w.done`, the calls answered at the end, the count of live worker threads. `fogu:ffi`,
+`http.rs` and `fogu-std`'s `process.exit` know about the discard or the end request (A.1, A.2, Q2).
+
+**Different from §3.**
+
+- A.1: a task inside a `fogu:ffi` callback is not forgotten: it is dropped like the others. While the
+  scheduler discards, a callback returns 0 to C at once, so C runs to its end, and the task's stack is
+  unwound and freed. Checked with `qsort` calling a comparator that waits on a channel, on the three
+  engines: no abort, 0 live worker threads after, and no Fogu statement ran after the callback (a file write
+  and an endless loop placed after `qsort` did not run). Why the code after `qsort` does not run was not
+  traced; the test is what is relied on.
+- §3.6: the thread is not joined; the count of live worker threads stands for it (§3.6 above).
+- `w.done` is a channel of the creator's thread with room for one value, marked as fed from outside: a
+  receive or `select` on it polls the scheduler's sources first, so a `select` over several `done` channels
+  does not spin on the JIT and the VM (it did before that mark, since a closed channel is always ready).
+- Q5: the hooks are `sync.testPanic(msg)` and `sync.testLiveWorkers()`, present only when `FOGU_TEST_HOOKS=1`
+  (set by `tests/spec.rs`).
+
+**Tests (§5).** `tests/spec/worker_done.fg`: each reason seen by `w.done`, by a call pending at the end
+(three queued calls answered "the worker stopped (failed: …)") and by a call made after; `w.done` read after
+the end, once, then closed; a `select` over three workers' `done` with a `timeout`; a live worker's `done` in
+a `select` with `timeout(50ms)`; 0 live worker threads at the end. It passes on the three engines, on macOS
+and on Linux. 1 000 workers whose two tasks sleep, each closed and its `w.done` read: 1 000 `closed`, 0 live
+threads, 8–10 MB peak (macOS, three engines). `cargo test --release` passes on macOS except
+`sync_worker.fg`, which pins a worker to a CPU (Linux only), as before M3. `tests/stress` passes on macOS
+(every program, three engines) and the worker programs on Linux. `engines_diff.py`: 2 000 programs, 0
+differences. The two stress programs whose watchdog ended the process with `process.exit` from a worker now
+kill the process (Q2).
+
+**Measurements (§6).**
+
+| | Before (a69771a) | M3 |
+| --- | --- | --- |
+| `worker_lifecycle.fg`, 30 s, peak, macOS, three engines | 469–494 MB | 12–17 MB |
+| `worker_lifecycle.fg`, 20 s, peak, Linux VM, three engines | — | 21–25 MB |
+| sockets left by 100 / 200 / 400 workers whose task waited in `accept` (Linux) | 106 / 206 / 406 | 30 / 49 / 95 |
+
+- Time to end a worker on macOS, by its tasks waiting on a channel (minimum of 3): 0 tasks 0.06 ms, 10 tasks
+  0.7–1.0 ms, 1 000 tasks 74–93 ms, 100 000 tasks 7.4–8.6 s: linear, 75–90 µs a task (measured while a
+  build ran in the Linux VM on the same machine). It runs on the
+  worker's thread; no caller waits for it, and `w.done` comes after it.
+- Watching costs nothing measured at rest: 100 idle workers, 2 s, 0.03 s user CPU with or without their
+  `done` channels taken and one waited on in a `select`.
+- `bench/`, every program, three engines, macOS, interleaved, 10 rounds, against an A/A control of the
+  binary before: within the control's spread (0.989–1.015 on the minimum) except two, repeated with 20
+  rounds: `orders` 0.971 (faster) and `orders` on `--engine=vm` 1.025 (slower); the control 1.001 and 0.998.
+  `orders` starts no task, so only `CallEnd` is on its path. Instructions (callgrind, Linux VM): 44.82 →
+  44.65 G on the default engine, 13.69 → 13.33 G on the VM, nearly all of it in the VM's run loop
+  (9.84 → 9.48 G), which the compiler built differently. Wall time in the Linux VM, 12 interleaved runs:
+  0.984 and 0.987. So the VM's 2.5% on macOS is fewer instructions running slower, a code-layout effect of
+  that one function on that machine, not work added. Accepted, recorded in `docs/analysis.md`.
+
+**Open.** A.7: on Linux about one listening socket in four of the discarded tasks stays open (above; 15 of
+the 18 sockets left by 100 workers are in LISTEN, and the count does not move in 10 s, nor without the JIT).
+Something still holds those listeners. Before M3 all of them stayed. §3.7 waits for M2 (Q6). The measurements
+on Linux hardware and ARM64.

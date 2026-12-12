@@ -21,6 +21,11 @@ note comes before any architectural change; nothing below is a capability until 
   same (1 MB more on `orders` at one size only, already there in 0.8.10 and not a cost per order or call). The site's server
   gains nothing from the VM (its time is in native code); no memory cost was shown. The VM stays opt-in: Linux
   and the network benchmarks are not measured.
+- **`w.done`** on a `sync.Worker` (FDE M3, `docs/architecture/fde-m3.md`): a channel that yields once how
+  the worker ended — `{ reason: "closed" | "failed" | "exited", message, code }` — and is then closed. It can be
+  read in a `select` with other channels and `timeout`, and after the worker ended. A call waiting when the
+  worker ends, or made after, gets an error that says how it ended (`the worker stopped (failed: …)`).
+  `tests/spec/worker_done.fg`.
 - `bench/profile.py`: the profile of one binary — wall time, CPU time and peak memory of every program of
   `bench/` on the JIT, the interpreter and the VM, next to Go — and `bench/baselines/`, where a cycle's
   starting point is kept.
@@ -63,8 +68,23 @@ note comes before any architectural change; nothing below is a capability until 
   M1") keeps the four states apart. `tests/spec/sync_worker_tasks.fg`, `tests/stress/worker_wakeups.fg`,
   `tests/stress/worker_lifecycle.fg`, `bench/fde/`.
 
+- **Inside a `sync.Worker`, `process.exit(n)`, a panic of native code and a task's error under `--strict` end
+  the worker, not the process** (FDE M3, decisions Q1–Q3 of `docs/architecture/fde-m3.md`). `process.exit(n)`
+  ends it as `exited` with code `n`; a panic during a call answers that call with "the worker panicked" and ends
+  the worker as `failed` (it used to answer and go on); `--strict` ends it as `failed`. The creator learns it on
+  `w.done` and decides; a program that relied on a worker ending the whole process must now do it there.
+  `tests/stress/worker_lifecycle.fg` and `worker_wakeups.fg` changed their watchdogs accordingly.
+
 ### Fixed
 
+- **A `sync.Worker` that ended with tasks still suspended never freed them**, present in 0.8.10 and before, and
+  common since M1 (a worker's tasks live between calls): each kept its stack and, through it, the worker's
+  globals. `tests/stress/worker_lifecycle.fg` grew about 65 KB per worker, 469–494 MB peak in 30 s; now 12–17 MB
+  on the three engines (macOS). The worker's thread now drops the tasks it still has when it ends, which unwinds
+  their stacks without running Fogu code, then frees its interpreter and its globals (FDE M3, §3.5). A task
+  inside a `fogu:ffi` callback is unwound too: the C code that called back runs to its end, with each later
+  callback returning 0 at once. Not fixed: on Linux about one listening socket in four of the dropped tasks
+  stays open (`docs/analysis.md`).
 - **`cron.every` measured its intervals on the wall clock**, present in 0.8.10 and before: setting the system clock
   back (NTP correcting a drift, a VM resuming) made `every` jobs late by that much, and forward ran them at once.
   Intervals are now measured on the monotonic clock; `cron.schedule` keeps following the calendar. On Linux and
@@ -75,8 +95,7 @@ note comes before any architectural change; nothing below is a capability until 
   31 KB per worker, plus about 1 KB per top-level function or closure of its program, whether it was closed or
   dropped. The program's functions and its globals hold each other; the worker's thread now breaks that cycle
   when it ends, as `fogu:vm` does for an ended context. 4 000 workers: 131 MB → 8 MB (macOS).
-  `tests/stress/worker_ends.fg`. Not fixed yet: a worker that ends with tasks still running keeps them, and
-  through them its globals (`docs/analysis.md`).
+  `tests/stress/worker_ends.fg`. A worker that ends with tasks still suspended: the first entry of this section.
 - **A worker or a `fogu:vm` context whose function the JIT had compiled was not freed when it ended:** the
   JIT kept the compiled function, and with it the whole program and its globals — about 92 KB per worker with
   a program of 50 functions (37 KB plus about 1 KB per top-level function), about 27 KB per context. The JIT

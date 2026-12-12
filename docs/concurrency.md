@@ -121,13 +121,30 @@ w.close()
   a program's are when its main task ends. A worker with nothing to do sleeps.
   (Before 0.8.11 the tasks paused between calls, and a worker that served did
   it inside one long call, as `bench/net/tcp_workers.fg` still does.)
-- **A worker that ends with tasks still running does not give all its memory
-  back** (a known gap, in 0.8.10 too; `docs/analysis.md`): those tasks stay,
-  about 12 KB each and what they hold — the worker's globals included, about
-  31 KB plus about 1 KB per top-level function. (A worker without tasks gives
-  everything back since 0.8.11.) Keep long-lived workers — a pool made at start
-  — rather than creating and closing one per job: a program that does the
-  latter with workers that run tasks grows without bound.
+- **How a worker ended is a value** (0.8.11, FDE M3, `docs/architecture/fde-m3.md`):
+  `w.done` is a channel that yields `{ reason, message, code }` once, then reads
+  as closed — in `select` too, and kept if the worker ended before anyone
+  looked. `reason` is `"closed"` (`w.close()` or the worker dropped: the calls
+  already queued run first), `"failed"` (native code panicked, in a call or in a
+  task, or a task failed under `--strict`) or `"exited"` (its program called
+  `process.exit(code)`, which ends the worker, not the process). A worker that
+  failed or exited runs no more calls: every call queued or made after it gets an
+  error saying why, so no caller is left waiting. Reading `w.done` while the worker
+  lives keeps the creator from reporting a deadlock: the worker may still end.
+  ```fogu
+  const w = sync.Worker("./job.fg")?
+  select {
+      case end = <-w.done: print("worker ended:", end.reason, end.message)
+      case v = <-timeout(10s): w.close()
+  }
+  ```
+- **An ended worker gives its memory back**, the tasks it still had included
+  (0.8.11): they are discarded by unwinding their stacks, so what they held is
+  freed — no Fogu code of theirs runs again. Known limits (`docs/analysis.md`):
+  about 5 KB of machine code per worker that compiled something stays mapped; a
+  task waiting inside a `fogu:ffi` callback lets the C code that called it finish
+  (the callback returns 0) before it is dropped; on Linux some listening sockets
+  of discarded tasks were seen to stay open.
 - **From a function** (0.8.0): `sync.Worker(fn)` sends the function's
   *source* — a function value lives in its thread's heap with the environment
   it captured and cannot cross. `w.call(...args)` runs it with every

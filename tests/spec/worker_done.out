@@ -1,0 +1,20 @@
+1
+closed true 0
+nil
+closed
+nil error: Worker.call bye: the worker exited with code 3
+exited 3 the worker exited with code 3
+nil error: Worker.call: the worker stopped
+1
+exited 4
+boom: nil error: Worker.call boom: the worker panicked
+slow 0: nil error: Worker.call slow: the worker stopped (failed: the worker panicked: boom)
+slow 1: nil error: Worker.call slow: the worker stopped (failed: the worker panicked: boom)
+slow 2: nil error: Worker.call slow: the worker stopped (failed: the worker panicked: boom)
+failed the worker panicked: boom
+1
+failed the worker panicked: in a task
+ends seen 3 false
+still running
+closed
+live workers 0

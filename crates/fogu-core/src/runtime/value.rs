@@ -286,6 +286,9 @@ pub struct ChanValue {
     pub name: String,
     /// `timeout(d)` channels: deadline at which they receive a value.
     pub timer: Cell<Option<Instant>>,
+    /// Fed by another thread through the scheduler's sources (`w.done`, FDE M3): looking
+    /// at it polls them, so a value that arrived is seen without waiting first.
+    pub external: Cell<bool>,
     /// Tasks parked until a value arrives (or the channel closes).
     pub recv_waiters: Waiters,
     /// Tasks parked until there is room for a value (or the channel closes).
@@ -356,6 +359,7 @@ impl ChanValue {
             recvd: Cell::new(0),
             name: "chan".into(),
             timer: Cell::new(None),
+            external: Cell::new(false),
             recv_waiters: Waiters::default(),
             send_waiters: Waiters::default(),
             taken_waiters: RefCell::new(VecDeque::new()),
@@ -471,6 +475,9 @@ impl ChanValue {
 
     /// If the deadline of a `timeout` channel has passed, delivers the value.
     pub fn poll_timer(&self) {
+        if self.external.get() {
+            super::sched::poll_sources_now();
+        }
         if let Some(d) = self.timer.get() {
             if Instant::now() >= d {
                 self.timer.set(None);
