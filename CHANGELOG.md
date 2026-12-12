@@ -4,7 +4,14 @@ All notable changes to Fogu. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); before 1.0 there may
 be incompatible changes (spec §75).
 
-## [Unreleased] - 0.8.12
+## [0.8.12] - 2026-12-12
+
+A correction of 0.8.11, and the routes `fogu:web` and `fogu:http` lacked. **Programs that use `sync.Worker` with
+`fogu:sql` should leave 0.8.11.**
+
+FDE M1-M3 now have a first application under load (`tests/apps/ledger`: 1 800 245 movements and 366 injected crashes
+in 30 minutes, none lost, applied twice or wrong; macOS, the JIT engine). Still pending: native Linux and ARM64
+hardware, a long run on the other engines, a run of hours.
 
 ### Fixed
 
