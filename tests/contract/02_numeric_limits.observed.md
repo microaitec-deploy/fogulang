@@ -27,8 +27,8 @@
 | N-23 | comparing a large int with a float | false false true | — | language | same |
 | N-24 | math functions at the limits | 5 NaN -1 3 -3 1 2.0 -0.0 | — | runtime | same |
 | N-25 | math.abs of the smallest int | — | integer overflow | runtime | same |
-| N-26 | a sized return annotation refuses a result out of its range (text of the error) | 127 | type mismatch: function 'f' must return int8, got int out of range (int8 is -128..127) | language | DIFFER: jit, vm, vm-nojit |
-| N-26b | the line reported for a value refused by a return annotation | — | type mismatch: function 'f' must return int, got str | unspecified | DIFFER: vm, vm-nojit |
+| N-26 | a sized return annotation refuses a result out of its range (text of the error) | 127 | type mismatch: function 'f' must return int8, got int out of range (int8 is -128..127) | language | same |
+| N-26b | the line reported for a value refused by a return annotation | — | type mismatch: function 'f' must return int, got str | unspecified | same |
 | N-27 | a sized local declared with an annotation | 255<br>256 | — | language | same |
 | N-28 | a sized list refuses a value out of range | [1, 2, 255] | type mismatch: a list<u8> holds u8, got int out of range (u8 is 0..255) | language | same |
 | N-29 | recursion without end stops with an error, not a crash | — | stack overflow (recursion too deep) | language | same |

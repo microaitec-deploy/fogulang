@@ -1,0 +1,100 @@
+// Domain 7: the JIT and its fallback. Every function is called often enough to be compiled
+// (thresholds of tests/spec.rs) and then given what compiled code does not take.
+fn warm(f) {
+    let s = 0
+    for i in 1..50 { s = s + f(i, 3) }
+    return s
+}
+//## J-01 language | a function compiled for ints, then called with floats
+fn f(a, b) { return a * b + 1 }
+print(warm(f), f(1.5, 2), f(2, 0.5), typeof(f(1.0, 1)))
+//## J-02 language | then with texts: the same error as the interpreter
+fn f(a, b) { return a * b + 1 }
+warm(f)
+print(f("x", 2))
+//## J-03 language | then with nil
+fn f(a, b) { return a + b }
+warm(f)
+print(f(nil, 2))
+//## J-04 language | an overflow in compiled code: the line of the operation
+fn f(a, b) {
+    let x = a
+    x = x * b
+    return x
+}
+warm(f)
+print(f(9223372036854775807, 2))
+//## J-05 language | a loop whose values change type half way
+let xs = []
+for i in 0..40 { xs.push(i) }
+xs.push(0.5)
+for i in 0..40 { xs.push(i) }
+let s = 0
+for x in xs { s = s + x }
+print(s, typeof(s))
+//## J-06 language | a loop that meets a text half way: what was done before the error stays done
+let xs = []
+for i in 0..40 { xs.push(i) }
+xs.push("x")
+let s = 0
+let seen = 0
+fn run() {
+    for x in xs {
+        seen = seen + 1
+        s = s + x
+    }
+}
+const [_, err] = fn() { return nil, nil }()
+fg fn() { run() }()
+import time from "fogu:time"
+time.sleep(50ms)
+print(seen, s)
+//## J-07 language | side effects inside a compiled loop happen once and in order
+let log = []
+fn note(i) {
+    log.push(i)
+    return i
+}
+let s = 0
+for i in 0..30 { s = s + note(i) }
+print(s, len(log), log[0], log[29])
+//## J-08 language | division by zero in a compiled loop: the iterations before it are kept
+let done = 0
+fn run(n) {
+    let s = 0
+    for i in 0..n {
+        s = s + 100 / (25 - i)
+        done = i
+    }
+    return s
+}
+fg fn() { print(run(40)) }()
+import time from "fogu:time"
+time.sleep(50ms)
+print(done)
+//## J-09 language | recursion deep in compiled code ends with the same error
+fn f(n) { return f(n + 1) + 1 }
+for i in 0..3 { }
+print(f(0))
+//## J-10 language | a compiled function redefined by a closure variable of another type
+let k = 2
+fn f(a, b) { return a * k + b }
+print(warm(f))
+k = 0.5
+print(f(4, 1), typeof(f(4, 1)))
+k = "s"
+print(f(4, 1))
+//## J-11 language | a float written in a call to a function annotated int is refused before the program runs
+fn f(a: int, b: int): int { return a + b }
+warm(f)
+print(f(1, 2))
+print(f(1.5, 2))
+//## J-12 language | match and ranges in compiled code agree at the edges
+fn f(a, b) {
+    return match a % 4 {
+        0 => b
+        1 => b * 2
+        _ => 0 - b
+    }
+}
+print(warm(f), f(-1, 3), f(-4, 3), f(9223372036854775807, 3))

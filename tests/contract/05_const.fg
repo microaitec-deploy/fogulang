@@ -1,0 +1,142 @@
+// Domain 5: mutability and const.
+//## C-01 language | a const name cannot be assigned again
+const x = 1
+x = 2
+//## C-02 language | a list held by a const is frozen
+const xs = [1, 2]
+xs.push(3)
+//## C-03 language | an index write to a frozen list
+const xs = [1, 2]
+xs[0] = 9
+//## C-04 language | a map held by a const is frozen: field and index writes
+const m = { a: 1 }
+m.a = 2
+//## C-05 language | a new key on a frozen map
+const m = { a: 1 }
+m["b"] = 2
+//## C-06 language | everything reachable is frozen
+const m = { inner: { n: 1 }, list: [[1]] }
+m.list[0].push(2)
+//## C-07 language | frozen through another name
+let xs = [1, 2]
+const ys = xs
+xs.push(3)
+//## C-08 language | frozen inside a function that receives it
+fn add(l) { l.push(1) }
+const xs = []
+add(xs)
+//## C-09 language | a copy is a new value
+const xs = [1, [2]]
+let ys = xs.slice(0)
+ys.push(3)
+print(xs, ys)
+//## C-10 language | a shallow copy still shares the frozen inner values
+const xs = [1, [2]]
+let ys = xs.slice(0)
+ys[1].push(9)
+//## C-11 language | deepClone gives a value that can change everywhere
+const xs = [1, [2]]
+let ys = xs.deepClone()
+ys[1].push(9)
+print(xs, ys)
+//## C-12 language | a struct instance held by a const is frozen
+struct P { x = 0 }
+const p = new P()
+p.x = 1
+//## C-13 language | a method that changes this on a frozen instance
+struct C {
+    n = 0
+    fn inc() { this.n += 1 }
+}
+const c = new C()
+c.inc()
+//## C-14 language | reads of a frozen value are unchanged
+const m = { a: [1, 2], b: "x" }
+print(m.a[1], len(m.a), m.keys(), m.a.map((v) => v * 2), m.a.contains(2))
+//## C-15 language | a let variable holding a value is not frozen
+let xs = [1]
+xs.push(2)
+let m = { a: 1 }
+m.b = 2
+print(xs, m)
+//## C-16 language | const [a, b] = ... freezes what it takes
+fn two() { return [1], [2] }
+const [a, b] = two()
+a.push(9)
+//## C-17 language | let [a, b] = ... does not
+fn two() { return [1], [2] }
+let [a, b] = two()
+a.push(9)
+print(a, b)
+//## C-18 language | a loop variable and a parameter are not const declarations
+fn f(l) { l.push(1)
+    return l }
+for l in [[1], [2]] { l.push(0) }
+print(f([5]))
+//## C-19 language | not frozen: a channel, a buffer, a function held by a const
+const ch = chan(1)
+ch <- 1
+const b = bytes([1, 2])
+b[0] = 9
+print(<-ch, b[0])
+//## C-20 language | a value frozen once stays frozen after the const goes out of scope
+let xs = [1]
+fn hold() { const k = xs
+    return len(k) }
+hold()
+xs.push(2)
+print(xs)
+//## C-21 language | assigning a frozen value to a let does not unfreeze it
+const xs = [1]
+let ys = xs
+ys.push(2)
+//## C-22 language | a let name can take another value and another type
+let x = 1
+x = "now text"
+x = [1]
+print(x)
+//## C-23 language | a write to a frozen list inside a compiled loop
+const xs = [0, 0, 0]
+fn fill(l, n) {
+    for i in 0..n { l[i % 3] = i }
+    return l
+}
+let ys = [0, 0, 0]
+print(fill(ys, 50))
+print(fill(xs, 50))
+//## C-24 language | += on a field of a frozen map, and on a const number
+const m = { n: 1 }
+m.n += 1
+//## C-25 language | compound assignment to a const number
+const n = 1
+n += 1
+//## C-26 language | a const in a module frozen for whoever imports it (same file: a closure)
+const cfg = { port: 1 }
+const set = fn() { cfg.port = 2 }
+set()
+//## C-27 language | sort, reverse and friends on a frozen list
+const xs = [3, 1, 2]
+print(xs.sort(), xs)
+xs.reverse()
+print(xs)
+//## C-28 language | pop and clear on a frozen list
+const xs = [3, 1, 2]
+print(xs.pop())
+//## C-29 language | a frozen value sent on a channel arrives frozen or not
+const xs = [1]
+const ch = chan(1)
+ch <- xs
+let ys = <-ch
+ys.push(2)
+print(ys)
+//## C-30 language | redeclaring a name in the same scope
+let a = 1
+let a = 2
+//## C-31 language | shadowing in an inner scope is allowed
+const a = 1
+if true {
+    let a = 2
+    a = 3
+    print(a)
+}
+print(a)

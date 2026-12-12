@@ -80,6 +80,8 @@ def main():
                         print(f"  {m}: exit {res[m][2]} | {res[m][0].strip()!r} | {res[m][1].strip()[:300]!r}")
                 err = ref[1].strip().split("\n")[0] if ref[2] != 0 else ""
                 err = re.sub(r"^(error(\[\w+\])?: )", "", err)
+                if ref[2] not in (0, 1) or (ref[2] == 1 and not err):
+                    err = f"exit {ref[2]}" + (": " + err if err else "")
                 rows.append(f"| {c['id']} | {c['what']} | {cell(ref[0])} | {cell(err)} | {c['cat']} | {'same' if not diff else 'DIFFER: ' + ', '.join(diff)} |")
         if write:
             with open(os.path.join(HERE, name[:-3] + ".observed.md"), "w", encoding="utf-8") as o:

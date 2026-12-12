@@ -1,0 +1,77 @@
+# The tests, on real machines of the platforms Fogu names: Linux x86-64, Linux ARM64 and
+# macOS ARM64 (docs/maturation-post-0.8.11.md, steps 2 and 9).
+#
+#   - cargo test --release: the unit tests of every crate, tests/cli.rs and tests/spec
+#     (every program on the interpreter, the JIT and the VM);
+#   - tests/contract/run.py: the cases of the semantic contract on the four runs
+#     (docs/semantic-contract.md); a difference between engines fails the job;
+#   - tests/stress/engines_diff.py: generated programs, the same comparison.
+#
+# On a push to main, on a pull request, and by hand (Actions → "Tests" → Run workflow).
+# A job that fails is a finding to record, not a reason to drop the platform: each job runs
+# to its end whatever the others do.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-24.04
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+          - name: macos-arm64
+            os: macos-14
+    env:
+      CARGO_TERM_COLOR: never
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Machine
+        shell: bash
+        run: |
+          uname -a
+          rustup show active-toolchain
+          python3 --version
+          if [ "$(uname)" = Linux ]; then nproc; grep -m1 'model name\|Model' /proc/cpuinfo || true; free -m; else sysctl -n hw.ncpu machdep.cpu.brand_string hw.memsize; fi
+
+      - name: Build
+        run: cargo build --release --locked --features vendored-openssl
+
+      - name: cargo test
+        run: cargo test --release --locked --features vendored-openssl
+
+      - name: Semantic contract cases
+        if: always()
+        run: python3 tests/contract/run.py target/release/fogu
+
+      - name: Engines on generated programs
+        if: always()
+        run: python3 tests/stress/engines_diff.py target/release/fogu 1 400 "$RUNNER_TEMP/engines_diff"
+
+      - name: Keep the programs that differ
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engines-diff-${{ matrix.name }}
+          path: ${{ runner.temp }}/engines_diff/bad*
+          if-no-files-found: ignore

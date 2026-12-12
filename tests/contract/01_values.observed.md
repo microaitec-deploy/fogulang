@@ -36,7 +36,7 @@
 | V-29 | a missing map key reads as nil | nil nil 1 | — | language | same |
 | V-30 | a list index out of bounds is a runtime error | — | index 2 out of bounds (length 2) | language | same |
 | V-31 | negative list indices count from the end | 3 1 | — | language | same |
-| V-32 | maps keep insertion order | {a: 2, k: 3, z: 9} [a, k, z] | — | language | same |
+| V-32 | the order of a map's keys | {a: 2, k: 3, z: 9} [a, k, z] | — | language | same |
 | V-33 | sized conversions wrap | 127 -128 127 0 255 -25536 4294967295 -2147483648 | — | language | same |
 | V-34 | an annotation refuses a value of another type | — | type mismatch: parameter 'a' expects int, got str | language | same |
 | V-35 | an int annotation refuses a float; a float annotation takes an int | 1.0 float | — | language | same |

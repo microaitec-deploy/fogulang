@@ -47,6 +47,7 @@ restarts, memory and CPU over time).
 | 2026-12-12 | macOS x86-64, 8 logical CPUs, in ordinary use (other programs busy) | published 0.8.11, 5 s on each engine, a crash every 0.5 s | all promises held: about 26 000 movements and 8–9 crashes an engine |
 | 2026-12-12 | the same | published 0.8.11, 1 000/s, a crash every 5 s, JIT | **the process aborted within the first minute** (the transaction defect) |
 | 2026-12-12 | the same | with the fix, 1 800 s, 1 000/s, a crash every 5 s, JIT | all promises held: 1 800 245 movements, 366 crashes, 366 restarts, 3 554 sent again, 1 110 answered twice and applied once; 17–20 MB from the first minutes to the end; CPU 119% of one core; ms p50 2.5, p99 81, p99.9 202, max 366 |
+| 2026-12-12 | the same, while a release build and other tests ran | 0.8.12 (commit 402c23d, built here), **interpreter**, 1 800 s, 1 000/s, a crash every 5 s | all promises held: 1 800 238 movements, 349 crashes, 349 restarts, 2 991 sent again, 696 answered twice and applied once; peak 22 MB; CPU 110% of one core; ms p50 1.3, p99 66, p99.9 149, max 338 |
 
 The latencies are not a reference: the machine was loaded, and pauses of the same kind appeared without any
 crash and with SQLite's syncs off. **Not done:** native Linux, ARM64, a server of its own, a long run on the

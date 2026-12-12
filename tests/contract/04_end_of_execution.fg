@@ -1,0 +1,105 @@
+// Domain 4: panics and the end of execution. Exit codes other than 0 and 1 are shown.
+import time from "fogu:time"
+//## X-01 language | a program that ends normally exits with 0, with nothing on stderr
+print("done")
+//## X-02 language | Fogu.exit(n) ends the program with that code
+print("before")
+Fogu.exit(3)
+print("not reached")
+//## X-03 language | Fogu.exit runs pending defers or not
+fn f() {
+    defer print("deferred")
+    Fogu.exit(4)
+}
+f()
+//## X-04 language | a runtime error at the top level: exit code
+print(1 / (len("")))
+//## X-05 language | a panic in an fg task ends that task only; the program goes on and exits with 0
+fg fn() { panic("in task") }()
+time.sleep(100ms)
+print("main goes on")
+//## X-06 language | a runtime error in an fg task ends that task only
+fg fn() {
+    const xs = [1]
+    print(xs[3])
+}()
+time.sleep(100ms)
+print("main goes on")
+//## X-07 language | the program ends when the top level ends, without waiting for tasks
+fg fn() {
+    time.sleep(300ms)
+    print("task finished")
+}()
+print("main ends")
+//## X-08 language | a task that is ready runs before the program ends or not
+fg fn() { print("task ran") }()
+print("main ends")
+//## X-09 language | every task blocked for ever: deadlock is detected
+const ch = chan()
+print("waiting")
+<-ch
+print("not reached")
+//## X-10 language | a deadlock among tasks while main waits for them
+const a = chan()
+const b = chan()
+fg fn() { <-a
+    b <- 1 }()
+<-b
+//## X-11 language | a send on a closed channel
+const ch = chan(1)
+close(ch)
+ch <- 1
+print("not reached")
+//## X-12 language | a receive from a closed channel gives nil
+const ch = chan(1)
+ch <- 5
+close(ch)
+print(<-ch, <-ch, <-ch)
+//## X-13 language | closing a channel twice
+const ch = chan(1)
+close(ch)
+close(ch)
+print("after")
+//## X-14 language | a send on a closed channel inside a task ends that task only
+const ch = chan(1)
+close(ch)
+fg fn() {
+    ch <- 1
+    print("not reached")
+}()
+time.sleep(100ms)
+print("main goes on")
+//## X-16 language | stack overflow inside a task
+fn f(n) { return f(n + 1) + 1 }
+fg fn() { print(f(0)) }()
+time.sleep(1s)
+print("main goes on")
+//## X-17 language | output written before a runtime error is kept, and in order
+print("one")
+print("two")
+print([1][5])
+//## X-18 language | defer at the top level
+defer print("deferred at top")
+print("body")
+//## X-19 language | a panic inside a deferred function
+fn f() {
+    defer fn() { panic("in defer") }()
+    return 1
+}
+print(f())
+//## X-20 language | return value of the program: an error returned by the last expression is ignored
+fn f() { return nil, error("ignored") }
+f()
+//## X-21 language | a panic while another task holds a defer
+fg fn() {
+    defer print("task cleanup")
+    time.sleep(1s)
+}()
+time.sleep(50ms)
+panic("main stops")
+//## X-22 language | the program waits or not for a task blocked on a channel when main ends
+const ch = chan()
+fg fn() { <-ch
+    print("never") }()
+time.sleep(50ms)
+print("main ends")

@@ -1,0 +1,201 @@
+// Domain 3: errors and their propagation.
+//## E-01 language | an error value: typeof, message, printing
+const e = error("boom")
+print(typeof(e), e.message, e, str(e), e == nil, e != nil)
+//## E-02 language | an error with a cause
+const c = error("inner")
+const e = error("outer", c)
+print(e.message, e.cause.message, e.cause.cause, error("x").cause)
+//## E-03 unspecified | the trace of an error
+const e = error("boom")
+print(typeof(e.trace))
+//## E-04 language | two errors with the same message are equal or not
+print(error("a") == error("a"), error("a") == error("b"))
+const e = error("a")
+print(e == e)
+//## E-05 language | ? returns (nil, error) from a function without a declared type
+fn inner() { return nil, error("bad") }
+fn outer() {
+    const v = inner()?
+    print("not reached")
+    return v, nil
+}
+const [v, err] = outer()
+print(v, err.message)
+//## E-06 language | ? on a tuple ending in nil gives the value
+fn inner() { return 7, nil }
+fn outer() {
+    const v = inner()?
+    return v + 1, nil
+}
+print(outer())
+//## E-07 language | ? on a plain value gives the value, a list included
+fn inner() { return [1, 2] }
+fn outer() {
+    const v = inner()?
+    return len(v)
+}
+print(outer())
+//## E-08 language | ? on a bare error value
+fn inner() { return error("only") }
+fn outer() {
+    const v = inner()?
+    return "not reached"
+}
+const r = outer()
+print(typeof(r))
+const [a, b] = r
+print(a, b.message)
+//## E-09 language | ? with a declared tuple of three
+fn inner() { return nil, error("bad") }
+fn outer(): (int, str, error) {
+    inner()?
+    return 1, "a", nil
+}
+const r = outer()
+print(len(r), r[0], r[1], r[2].message)
+//## E-10 language | ? with a declared return type that is the error alone
+fn inner() { return nil, error("bad") }
+fn outer(): error {
+    inner()?
+    return nil
+}
+const r = outer()
+print(typeof(r), r.message)
+//## E-11 language | ? at the top level ends the program
+fn inner() { return nil, error("bad") }
+const v = inner()?
+print("not reached")
+//## E-12 language | ? keeps the same error value through several functions
+fn a() { return nil, error("deep") }
+fn b() { const v = a()?
+    return v, nil }
+fn c() { const v = b()?
+    return v, nil }
+const [v, err] = c()
+print(err.message, err.cause)
+//## E-13 language | an error that is not handled and not propagated is just a value
+fn f() { return nil, error("ignored") }
+f()
+const r = f()
+print("goes on", typeof(r))
+//## E-14 language | destructuring an error gives nil and the error
+const [v, err] = error("e")
+print(v, err.message)
+//## E-15 language | destructuring a tuple with more or fewer names
+fn three() { return 1, 2, 3 }
+const [a, b] = three()
+const [c, d, e, f] = three()
+print(a, b, c, d, e, f)
+//## E-16 language | using a failed result without checking: a method on nil
+fn f() { return nil, error("bad") }
+const [v, err] = f()
+print(v.name)
+//## E-17 language | ?. on nil gives nil; ?? gives the default
+const m = nil
+print(m?.name, m?.a?.b, m ?? "default", nil ?? nil ?? 3, false ?? 1)
+//## E-18 language | defer runs when the function returns, in reverse order
+fn f() {
+    defer print("first deferred")
+    defer print("second deferred")
+    print("body")
+    return 1
+}
+print(f())
+//## E-19 language | defer runs when ? propagates
+fn inner() { return nil, error("bad") }
+fn f() {
+    defer print("cleanup")
+    inner()?
+    return 1, nil
+}
+const [v, err] = f()
+print(v, err.message)
+//## E-20 language | defer runs when a runtime error ends the program
+fn f(n) {
+    defer print("cleanup")
+    return 1 / n
+}
+print(f(0))
+//## E-21 language | defer runs on panic
+fn f() {
+    defer print("cleanup")
+    panic("stop")
+}
+f()
+//## E-22 language | panic ends the program: text and exit code
+panic("impossible state")
+//## E-23 language | panic with a value that is not text
+panic({ code: 7 })
+//## E-24 language | a runtime error names the file and line of the failing operation
+fn g(xs) {
+    return xs[5]
+}
+fn f() {
+    return g([1])
+}
+print(f())
+//## E-25 language | an error value from a native function: file not found
+import fs from "fogu:fs"
+const [t, err] = fs.readText("/nonexistent/file.txt")
+print(t, err != nil, typeof(err))
+//## E-26 language | json.parse of bad text is an error value
+import json from "fogu:json"
+const [v, err] = json.parse("{bad")
+print(v, err != nil)
+//## E-27 language | a wrong argument type to a native function ends the program
+import fs from "fogu:fs"
+print(fs.readText(42))
+//## E-28 language | calling a value that is not a function
+const x = 5
+x()
+//## E-29 language | a name that does not exist is refused before the program runs
+print("before")
+print(undefinedName)
+//## E-30 language | an unknown method on a value
+print("abc".nope())
+//## E-31 language | an unknown field of a struct
+struct P { x = 1 }
+const p = new P()
+print(p.y)
+//## E-32 language | wrong number of arguments
+fn f(a, b) { return a }
+print(f(1))
+//## E-33 language | too many arguments
+fn f(a) { return a }
+print(f(1, 2))
+//## E-34 language | a non-exhaustive match
+fn f(x) {
+    return match x {
+        1 => "one"
+    }
+}
+print(f(1))
+print(f(2))
+//## E-35 language | error() with a value that is not text
+print(error(42).message)
+//## E-36 language | ? inside a closure returns from the closure only
+fn inner() { return nil, error("bad") }
+fn outer() {
+    const g = fn() {
+        inner()?
+        return 1, nil
+    }
+    const [v, err] = g()
+    return "outer goes on: " + err.message
+}
+print(outer())
+//## E-37 language | ? in a loop compiled by the JIT
+fn step(i) {
+    if i == 40 { return nil, error("at 40") }
+    return i, nil
+}
+fn run() {
+    let s = 0
+    for i in 0..100 {
+        s = s + step(i)?
+    }
+    return s, nil
+}
+const [v, err] = run()
+print(v, err.message)

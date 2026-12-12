@@ -1,0 +1,155 @@
+// Domain 6: concurrency and workers. Only what does not depend on timing.
+import time from "fogu:time"
+import sync from "fogu:sync"
+//## T-01 language | when a new fg task first runs
+fg fn() { print("task") }()
+print("main first")
+time.sleep(10ms)
+//## T-02 language | tasks started in order run in that order when the starter waits
+for i in 0..5 { fg fn(i) { print(i) }(i) }
+time.sleep(10ms)
+//## T-03 language | an unbuffered channel: the send waits for the receiver
+const ch = chan()
+fg fn() {
+    print("sending")
+    ch <- 1
+    print("sent")
+}()
+print("received", <-ch)
+time.sleep(10ms)
+//## T-04 language | a buffered channel keeps order and blocks when full
+const ch = chan(2)
+fg fn() {
+    for i in 0..4 {
+        ch <- i
+        print("sent", i)
+    }
+    close(ch)
+}()
+time.sleep(10ms)
+print("receiving")
+for v in ch { print("got", v) }
+//## T-05 language | for over a channel ends when it is closed
+const ch = chan(3)
+ch <- 1
+ch <- 2
+close(ch)
+let n = 0
+for v in ch { n += v }
+print(n)
+//## T-06 language | len of a channel
+const ch = chan(3)
+ch <- 1
+ch <- 2
+print(len(ch))
+//## T-07 language | select takes the ready case; default when none is ready
+const a = chan(1)
+const b = chan(1)
+b <- "b"
+select {
+    case v = <-a: print("a", v)
+    case v = <-b: print("b", v)
+}
+select {
+    case v = <-a: print("a", v)
+    default: print("none ready")
+}
+//## T-08 language | what a new task reads from a variable its starter changes next
+let x = 1
+fg fn() { print(x) }()
+x = 2
+time.sleep(10ms)
+//## T-09 language | a value sent on a channel is the same value, not a copy
+let xs = [1]
+const ch = chan(1)
+ch <- xs
+let ys = <-ch
+ys.push(2)
+print(xs)
+//## T-10 language | a WaitGroup waits for every task
+const wg = sync.WaitGroup()
+let total = 0
+for i in 1..5 {
+    wg.add(1)
+    fg fn(i) {
+        time.sleep(1ms)
+        total += i
+        wg.done()
+    }(i)
+}
+wg.wait()
+print(total)
+//## T-11 language | a Mutex serves waiters in the order they asked
+const m = sync.Mutex()
+m.lock()
+for i in 0..4 {
+    fg fn(i) {
+        m.lock()
+        print("got", i)
+        m.unlock()
+    }(i)
+}
+time.sleep(10ms)
+m.unlock()
+time.sleep(10ms)
+//## T-12 language | a worker has its own globals: nothing is shared
+let counter = 0
+const w = sync.Worker("let counter = 100\nfn bump() { counter += 1\n return counter }")?
+print(w.call("bump")?, w.call("bump")?, counter)
+w.close()
+//## T-13 language | what goes to a worker is copied
+let xs = [1, 2]
+const w = sync.Worker("fn grow(l) { l.push(9)\n return l }")?
+const back = w.call("grow", xs)?
+print(xs, back)
+w.close()
+//## T-14 language | a struct instance given to a worker call
+struct P { x = 1 }
+const w = sync.Worker("fn echo(v) { return v }")?
+const [v, err] = w.call("echo", new P())
+print(v, err)
+w.close()
+//## T-15 language | a function given to a worker call
+const w = sync.Worker("fn echo(v) { return v }")?
+const [v, err] = w.call("echo", fn() { return 1 })
+print(v, err)
+w.close()
+//## T-16 language | a runtime error inside a worker call is the call's error value
+const w = sync.Worker("fn bad() { return [1][5] }\nfn ok() { return 1 }")?
+const [v, err] = w.call("bad")
+print(v, err)
+print(w.call("ok")?)
+w.close()
+//## T-17 language | a call to a function the worker does not have
+const w = sync.Worker("fn ok() { return 1 }")?
+const [v, err] = w.call("nope")
+print(v, err)
+w.close()
+//## T-18 language | a worker whose source does not compile
+const [w, err] = sync.Worker("fn broken( {")
+print(w, err != nil)
+//## T-19 language | done after close: the reason, then closed; a call after close
+const w = sync.Worker("fn one() { return 1 }")?
+w.close()
+const r = <-w.done
+print(r.reason, r.code, <-w.done)
+const [v, err] = w.call("one")
+print(v, err)
+//## T-20 language | calls from several tasks to one worker are served one at a time, in order
+const w = sync.Worker("let log = []\nfn add(i) { log.push(i)\n return log }")?
+const out = chan(8)
+for i in 0..4 { fg fn(i) { out <- w.call("add", i)? }(i) }
+let last = nil
+for i in 0..4 { last = <-out }
+print(last)
+w.close()
+//## T-21 language | a sync.Channel carries copies between a worker and its creator
+const ch = sync.Channel(4)
+const w = sync.Worker("fn fill(c) { for i in 0..3 { c <- i * 10 }\n return 3 }")?
+print(w.call("fill", ch)?)
+print(<-ch, <-ch, <-ch)
+w.close()
+//## T-22 language | time.sleep(0) and yielding: other tasks run
+fg fn() { print("other") }()
+time.sleep(0ms)
+print("main")
