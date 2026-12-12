@@ -1265,10 +1265,15 @@ VM's run loop, compiled differently, runs 9.84 → 9.48 G), and in the Linux VM 
 A code-layout effect of that loop on that machine; accepted on 2026-12-11 on that ground, to be looked at
 again if a later build keeps it.
 
-**Not fixed.**
-- **Found in 0.8.11 (M3 prototype, then the implementation): on Linux about one listening socket in four of a
-  discarded task stays open.** 100 / 200 / 400 workers whose task waited in a socket's `accept`, closed: 30,
-  49 and 95 descriptors more than at the start, in LISTEN, the same after 10 s and without the JIT (106, 206
-  and 406 before M3, every one). Something still holds those listeners; not traced yet (`fde-m3.md` §3.5 A.7).
-  macOS not measured.
-- The machine code of an ended worker (above), a few KB.
+- **Found in 0.8.11 (M3 prototype, then the implementation), fixed in 0.8.11: the socket of a task dropped
+  while it waited on it stayed open.** On Linux about one listening socket in four of the discarded tasks
+  stayed open (100 / 200 / 400 workers whose task waited in `accept`, closed: 30, 49 and 95 descriptors more
+  than at the start, in LISTEN); with every task in `accept` before the close, all of them, on Linux and on
+  macOS (the share was only the tasks that had run). An `accept` — and on macOS any network wait, TLS on both —
+  runs as a future on the shared I/O runtime that holds the socket, and dropping the task never stopped it.
+  The poller now stops the future when it is dropped before taking the result (`rt::spawn_cancellable`,
+  `net.rs` `op`): Linux 106 → 6 descriptors (the I/O runtime's own, the same for 10 and 400 workers), macOS
+  100 → 0 listeners. `tests/spec/worker_end_sockets.fg` fails before the fix and passes after
+  (`fde-m3.md` §10.1). No cost detected: 20 000 TCP round trips on macOS, minimum 1.003, as an A/A control.
+
+**Not fixed.** The machine code of an ended worker (above), a few KB.

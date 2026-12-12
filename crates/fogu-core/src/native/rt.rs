@@ -341,6 +341,49 @@ where
     Pending { slot, done }
 }
 
+/// Stops the work of [`spawn_cancellable`] when dropped, unless it was [`disarm`](Cancel::disarm)ed.
+pub struct Cancel(Option<tokio::task::AbortHandle>);
+
+impl Cancel {
+    /// The work's result was taken: nothing to stop.
+    pub fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            h.abort();
+        }
+    }
+}
+
+/// [`spawn`], for work whose result nobody wants once its waiter is gone (an `accept`,
+/// a read): dropping the [`Cancel`] stops it, and with it what it holds — a socket kept
+/// open by an `accept` that would never end otherwise (a task dropped when its worker
+/// ended, FDE M3, `docs/architecture/fde-m3.md` §3.5 A.7). Its gate is set then too.
+pub fn spawn_cancellable<F>(fut: F) -> (Pending<F::Output>, Cancel)
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let slot = Arc::new(Mutex::new(None));
+    let out = Arc::clone(&slot);
+    let done = sched::Gate::default();
+    let guard = IoGuard::new();
+    let finished = Finished(sched::Gate::clone(&done));
+    let task = tokio().spawn(async move {
+        // moved in whole: an abort drops them, which sets the gate and lets the thread go
+        let (finished, guard) = (finished, guard);
+        let r = fut.await;
+        *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+        drop(finished);
+        drop(guard);
+    });
+    (Pending { slot, done }, Cancel(Some(task.abort_handle())))
+}
+
 /// Is there another task that could run while this one waits?
 pub fn concurrent() -> bool {
     sched::in_task() || sched::pending_tasks() > 0

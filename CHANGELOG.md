@@ -83,8 +83,9 @@ note comes before any architectural change; nothing below is a capability until 
   on the three engines (macOS). The worker's thread now drops the tasks it still has when it ends, which unwinds
   their stacks without running Fogu code, then frees its interpreter and its globals (FDE M3, §3.5). A task
   inside a `fogu:ffi` callback is unwound too: the C code that called back runs to its end, with each later
-  callback returning 0 at once. Not fixed: on Linux about one listening socket in four of the dropped tasks
-  stays open (`docs/analysis.md`).
+  callback returning 0 at once. A socket a dropped task waited on is closed too: its `accept` or read, running on
+  the I/O runtime, is stopped (it kept the socket open forever). `tests/spec/worker_done.fg`,
+  `tests/spec/worker_end_sockets.fg`.
 - **`cron.every` measured its intervals on the wall clock**, present in 0.8.10 and before: setting the system clock
   back (NTP correcting a drift, a VM resuming) made `every` jobs late by that much, and forward ran them at once.
   Intervals are now measured on the monotonic clock; `cron.schedule` keeps following the calendar. On Linux and

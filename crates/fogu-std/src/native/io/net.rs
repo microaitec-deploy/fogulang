@@ -186,7 +186,9 @@ where
     T: Send + 'static,
     F: std::future::Future<Output = std::io::Result<T>> + Send + 'static,
 {
-    let pending = rt::spawn(async move {
+    // dropped before its result is taken (its task was dropped), the poller stops the
+    // work: an `accept` would otherwise hold its listener open forever (FDE M3, A.7)
+    let (pending, mut cancel) = rt::spawn_cancellable(async move {
         match timeout {
             Some(d) => tokio::time::timeout(d, fut).await.unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into())),
             None => fut.await,
@@ -196,7 +198,9 @@ where
     fogu_core::runtime::sched::offer_gate(pending.gate());
     let mut finish = Some(finish);
     Box::new(move || {
-        Some(match pending.try_take()? {
+        let r = pending.try_take()?;
+        cancel.disarm();
+        Some(match r {
             Ok(v) => Ok(finish.take().expect("polled after completion")(v)),
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(io_err!("{}: timed out", what)),
             Err(e) => Err(io_err!("{}: {}", what, e)),

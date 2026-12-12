@@ -4,7 +4,7 @@
 | --- | --- |
 | **Purpose** | Design of FDE's milestone M3 (`fde.md` §4: "failure is a value, also when nobody is calling"), and of the end of a worker it rests on: what ends a worker, how its creator learns it, what happens to calls still waiting and to the tasks the worker still had |
 | **Kind of change** | Architectural: the worker's thread loop, the end of a thread's scheduler, a channel fed from another thread (`engineering-principles.md`: this note, acceptance tests written first, measurements before and after, the full suite) |
-| **Status** | **Implemented on 2026-12-11** (§10), except §3.7, which waits for M2 (Q6), and the sockets of §3.5 A.7 (open). The decisions of §8 were taken on 2026-12-11. A prototype of §3.5 A was measured first (§9) |
+| **Status** | **Implemented on 2026-12-11** (§10), except §3.7, which waits for M2 (Q6). The decisions of §8 were taken on 2026-12-11. A prototype of §3.5 A was measured first (§9) |
 | **Builds on** | M1 (a worker runs its scheduler; its tasks live between calls), `fde.md` §3 (invariants) |
 
 ## 1. Scope
@@ -151,7 +151,8 @@ prototype and by a test:
 7. **What a task holds outside memory is released too.** On Linux, after the drop, about one listening
    socket in seven of the dropped tasks stayed open (§9); without the drop every one stays open. Why is not
    known. A resource held by a task (a socket, a file, a child process) must be released by its value's
-   `Drop` when the task is dropped, and a test counts the process's descriptors.
+   `Drop` when the task is dropped, and a test counts the process's descriptors. *Found and fixed (§10.1):
+   the `accept` ran as a future on the shared I/O runtime that nothing stopped, and it held the listener.*
 
 **B. Cancel them cooperatively.** Every wait of every task returns an error ("the worker ended"), and the
 scheduler runs until each task returns. Fogu code then runs after the end — error handlers, a loop that
@@ -229,7 +230,7 @@ On the three engines (the interpreter, the JIT, `--engine=vm`), macOS and Linux:
 ## 7. Order of the work
 
 1. **Prototype of §3.5 A, measured** — done on macOS and Linux, with A.5's guard (§9); A is kept, with
-   A.5, A.6 and A.7. Still open: the sockets of A.7.
+   A.5, A.6 and A.7 (A.7's sockets: §10.1).
 2. §3.3 (calls are always answered): small, independent, testable alone. Done (§10).
 3. §3.1, §3.2 and §3.4 (reason, `w.done`, failures end the worker), with the decisions of §8. Done (§10).
 4. §3.6 (thread joined and counted). Counted, not joined (§10).
@@ -375,7 +376,33 @@ kill the process (Q2).
   0.984 and 0.987. So the VM's 2.5% on macOS is fewer instructions running slower, a code-layout effect of
   that one function on that machine, not work added. Accepted, recorded in `docs/analysis.md`.
 
-**Open.** A.7: on Linux about one listening socket in four of the discarded tasks stays open (above; 15 of
-the 18 sockets left by 100 workers are in LISTEN, and the count does not move in 10 s, nor without the JIT).
-Something still holds those listeners. Before M3 all of them stayed. §3.7 waits for M2 (Q6). The measurements
-on Linux hardware and ARM64.
+**Open.** §3.7 waits for M2 (Q6). The measurements on Linux hardware and ARM64.
+
+### 10.1 A.7: the sockets of dropped tasks
+
+With the implementation above, on Linux about one listening socket in four of the discarded tasks stayed open
+(the table above; 15 of the 18 sockets left by 100 workers were in LISTEN, the count did not move in 10 s, nor
+without the JIT). The share was timing: a task still queued when its worker ended had never listened. With the
+creator waiting 20 ms after each start, so that every task reached `accept`, all 100 stayed open, on M3 as
+before it, and on macOS too (100 in LISTEN, `lsof`).
+
+The cause: `accept` (and on macOS every network wait, and TLS on both systems) runs as a future on the shared
+I/O runtime (`net.rs`, `op`), holding a clone of the listener; the task's poller only takes its result. Dropping
+the task dropped the poller, never the future, and an `accept` nobody connects to never ends. Fix:
+`rt::spawn_cancellable` (`crates/fogu-core/src/native/rt.rs`) also returns a `Cancel`, which `op`'s poller
+holds and disarms once it has the result; dropped before that, it aborts the future. A result nobody would
+take is all that is lost, and it was already thrown away when it came.
+
+| 100 workers whose task waited in `accept`, closed | M3 | M3 with the fix |
+| --- | --- | --- |
+| Linux, descriptors more than at the start | 106 | 6 (also with 10 and 400 workers: the I/O runtime's own) |
+| macOS, sockets in LISTEN | 100 | 0 |
+
+`tests/spec/worker_end_sockets.fg`: a worker's task waits in `accept`, the worker is closed, and the creator
+binds the same port again (retrying for up to 2 s: the runtime drops the future on its own thread). It fails
+on the build before the fix and passes after, three engines, macOS and Linux.
+
+Cost: on macOS every network wait goes through `op`. 20 000 TCP round trips of 8 bytes over loopback, 10
+interleaved runs each: the minimum 46.71 → 46.87 µs a round trip (1.003), and an A/A control of the build
+before, 1.003. The medians spread 11% between identical binaries, so they do not tell. The full suite, the
+unit tests of every crate and `tests/spec/worker_end_sockets.fg` pass (macOS; the new test also on Linux).

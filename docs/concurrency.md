@@ -143,8 +143,8 @@ w.close()
   freed — no Fogu code of theirs runs again. Known limits (`docs/analysis.md`):
   about 5 KB of machine code per worker that compiled something stays mapped; a
   task waiting inside a `fogu:ffi` callback lets the C code that called it finish
-  (the callback returns 0) before it is dropped; on Linux some listening sockets
-  of discarded tasks were seen to stay open.
+  (the callback returns 0) before it is dropped. A socket a discarded task was
+  waiting on (`accept`, a read) is closed.
 - **From a function** (0.8.0): `sync.Worker(fn)` sends the function's
   *source* — a function value lives in its thread's heap with the environment
   it captured and cannot cross. `w.call(...args)` runs it with every

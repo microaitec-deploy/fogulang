@@ -1,0 +1,38 @@
+// FDE M3 (docs/architecture/fde-m3.md §3.5 A.7): a worker's task waiting in `accept`
+// when the worker ends is dropped, and its listener is closed with it: the port can
+// be bound again. The listener is let go on the I/O runtime, so binding is retried.
+import sync from "fogu:sync"
+import net from "fogu:net"
+import time from "fogu:time"
+
+const code = "
+import net from \"fogu:net\"
+let port = 0
+fn serve(l) { l.accept() }
+fn start() {
+    const l = net.tcpListen(\"127.0.0.1:0\")?
+    port = l.port
+    fg serve(l)
+    return port
+}
+"
+for round in 0..3 {
+    const w = sync.Worker(code)?
+    const port = w.call("start")?
+    time.sleep(0.05) // the task is waiting in accept
+    w.close()
+    print((<-w.done).reason)
+    let bound = false
+    let tries = 0
+    while !bound && tries < 200 {
+        const [l, err] = net.tcpListen("127.0.0.1:" + str(port))
+        if err == nil {
+            bound = true
+            l.close()
+        } else {
+            tries += 1
+            time.sleep(0.01)
+        }
+    }
+    print("port free again:", bound)
+}
