@@ -1,0 +1,64 @@
+// Checks each movement and gives it to the shard of its account. One queue and one
+// task per shard, so a shard being restarted does not stop the other until its queue
+// is full. The program replaces a shard's channel with route() when it restarts it.
+import sync from "fogu:sync"
+import process from "fogu:process"
+
+let routes = []
+let queues = []
+let rerouted = 0
+
+fn route(i, ch) {
+    const old = routes[i]
+    routes[i] = { ch: ch, gone: chan (0) }
+    close(old.gone)
+    rerouted += 1
+    return true
+}
+
+// nobody receives from the channel of a shard that ended, and it is not closed (the
+// program holds it too): the sender also waits for its replacement
+fn feed(i) {
+    for m in queues[i] {
+        let sent = false
+        while !sent {
+            const to = routes[i]
+            select {
+                case to.ch <- m: sent = true
+                case <-to.gone: sent = false
+            }
+        }
+    }
+}
+
+fn shardOf(account) {
+    let h = 7
+    for c in account { h = (h * 31 + c.code()) % 1000003 }
+    return h % routes.len()
+}
+
+fn start(input, output, channels) {
+    for ch in channels {
+        routes.push({ ch: ch, gone: chan (0) })
+        queues.push(chan (256))
+    }
+    for i in 0..channels.len() { fg feed(i) }
+    fg fn() {
+        for m in input {
+            const [amount, err] = int(m[2])
+            if err != nil || amount == 0 {
+                output <- [m[0], "NO", "bad amount"]
+            } else {
+                queues[shardOf(m[1])] <- [m[0], m[1], amount]
+            }
+        }
+    }()
+    return true
+}
+
+fn stats() { return { queues: queues.map((q) => len(q)), rerouted: rerouted } }
+
+fn crash(how) {
+    if how == "panic" { sync["testPanic"]("injected") }
+    process.exit(3)
+}

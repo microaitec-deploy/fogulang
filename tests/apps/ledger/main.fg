@@ -1,0 +1,267 @@
+// A ledger served over TCP, built as a program of 0.8.11 would be (FDE M1-M3):
+//
+//   connections → dispatcher (worker) → shard 0, shard 1 (workers, each with its SQLite file)
+//        ↑                                      │
+//        └──────────── answers ←────────────────┘        all over sync.Channel
+//
+// A line "<id> <account> <amount>" is answered "OK <id> <balance>" once it is committed,
+// or "NO <id> <reason>". Every worker is restarted by the supervisor library; what was in
+// flight is sent again, and a shard applies an id once. --chaos=S ends a random worker
+// every S seconds on average. A line "STOP" drains, stops and prints a report as JSON.
+import supervisor from "supervisor"
+import sync from "fogu:sync"
+import net from "fogu:net"
+import time from "fogu:time"
+import math from "fogu:math"
+import json from "fogu:json"
+import fs from "fogu:fs"
+import process from "fogu:process"
+import { options } from "./_options.fg"
+
+const o = options({ port: 0, data: "out", chaos: 0.0, intensity: 1000, keep: 60, sample: 5.0 })?
+const SHARDS = 2
+const IN_FLIGHT = 1024
+const STUCK = 10.0
+
+let pending = {}                        // id → { m, conn, at }
+const room = sync.Semaphore(IN_FLIGHT)  // connections stop being read while it is empty
+const outbox = chan (4 * IN_FLIGHT)      // to the dispatcher, whichever runs
+let routes = []                         // the channel of each shard running now
+let intake = nil                        // { ch, gone }: the dispatcher's channel
+let dispatcher = nil
+let count = { received: 0, answered: 0, refused: 0, again: 0, late: 0, stuck: 0, crashes: 0, starts: 0, failedStarts: 0 }
+let peak = { pending: 0, outbox: 0, intake: 0, shards: 0, rss: 0 }
+let stopping = false
+
+fs.mkdir(o.data)?
+let samples = ["seconds,received,answered,pending,outbox,intake,shard0,shard1,starts,again,late,rss_kb,cpu_seconds"]
+
+fn answer(a) {
+    const p = pending[a[0]]
+    if p == nil {
+        count.late += 1                 // sent again, and both were answered
+        return
+    }
+    pending.remove(a[0])
+    room.release()
+    count.answered += 1
+    if a[1] == "NO" { count.refused += 1 }
+    if !p.conn.closed { p.conn.out <- `${a[1]} ${a[0]} ${a[2]}` }
+}
+
+// reads the answers of one worker until it ends (its channel then closes)
+fn answers(ch) { for a in ch { answer(a) } }
+
+// sends what is in flight again: a worker that ended may have held any of it
+fn again() {
+    let all = []
+    for id, p in pending { all.push(p.m) }
+    for m in all {
+        if pending[m[0]] != nil {
+            count.again += 1
+            outbox <- m
+        }
+    }
+}
+
+// One per dispatcher. The channel closes when the dispatcher ends, and a send on a closed
+// channel ends the task that sends (it cannot be handled): so this is a task of its own,
+// and the movement it held is sent again with the rest.
+fn feed(to) {
+    loop {
+        select {
+            case m = <-outbox:
+            if intake != to {
+                outbox <- m
+                return
+            }
+            to.ch <- m
+            case <-to.gone: return
+        }
+    }
+}
+
+fn startShard(i) {
+    const input = sync.Channel(256)
+    const output = sync.Channel(256)
+    const w = sync.Worker("./shard.fg")?
+    const [_, err] = w.call("start", `${o.data}/shard${i}.db`, input, output, o.keep)
+    if err != nil {
+        w.close()
+        return nil, err
+    }
+    routes[i] = input
+    fg answers(output)
+    fg fn() {
+        if dispatcher != nil { dispatcher.call("route", i, input) }
+        again()
+    }()
+    return w
+}
+
+fn startDispatcher() {
+    const input = sync.Channel(256)
+    const output = sync.Channel(256)
+    const w = sync.Worker("./dispatcher.fg")?
+    const given = routes.slice(0)
+    const [_, err] = w.call("start", input, output, given)
+    if err != nil {
+        w.close()
+        return nil, err
+    }
+    dispatcher = w
+    const old = intake
+    const to = { ch: input, gone: chan (0) }
+    intake = to
+    if old != nil { close(old.gone) }
+    fg answers(output)
+    fg feed(to)
+    fg fn() {
+        // a shard restarted while this one was starting: it has the old channel
+        for i in 0..SHARDS { if routes[i] != given[i] { w.call("route", i, routes[i]) } }
+        if old != nil { again() }
+    }()
+    return w
+}
+
+for i in 0..SHARDS { routes.push(nil) }
+let children = []
+for i in 0..SHARDS { children.push({ name: "shard" + str(i), start: fn() { return startShard(i) } }) }
+children.push({ name: "dispatcher", start: startDispatcher })
+const sup = supervisor.start(children, { intensity: o.intensity, period: 5s, onEvent: fn(e) {
+    if e.type == "start" { count.starts += 1 }
+    if e.type == "startFailed" {
+        count.failedStarts += 1
+        print("start failed:", str(e))
+    }
+} })?
+
+const server = net.tcpListen("127.0.0.1:" + str(o.port))?
+
+fn serve(stream) {
+    let conn = { closed: false, out: chan (2 * IN_FLIGHT) }
+    fg fn() {
+        for first in conn.out {
+            let lines = [first]
+            while len(conn.out) > 0 { lines.push(<-conn.out) }
+            const [_, err] = stream.write(lines.join("\n") + "\n")
+            if err != nil { conn.closed = true }
+        }
+        stream.close()
+    }()
+    loop {
+        const [line, err] = stream.readLine()
+        if err != nil || line == nil { break }
+        if line == "STOP" {
+            stopping = true
+            break
+        }
+        const m = line.split(" ")
+        if m.len() != 3 {
+            conn.out <- "NO - bad line"
+            continue
+        }
+        room.acquire()
+        count.received += 1
+        pending[m[0]] = { m: m, conn: conn, at: time.monotonic() }
+        outbox <- m
+    }
+}
+
+fg fn() {
+    loop {
+        const [stream, err] = server.accept()
+        if err != nil { return }
+        fg serve(stream)
+    }
+}()
+
+// this process: resident KB and CPU seconds
+fn usage() {
+    const r = process.run("ps", ["-o", "rss=,time=", "-p", str(process.pid)])?
+    const f = r.stdout.trim().split(" ").filter((x) => x != "")
+    let cpu = 0.0
+    for part in f[1].replace("-", ":").split(":") { cpu = cpu * 60 + float(part)? }
+    return { rss: int(f[0])?, cpu: cpu }
+}
+
+const t0 = time.monotonic()
+let cpu = 0.0
+fg fn() {
+    loop {
+        time.delay(50ms)
+        const now = { pending: pending.len(), outbox: len(outbox), intake: len(intake.ch), shards: math.max(len(routes[0]), len(routes[1])) }
+        for k, v in now { if v > peak[k] { peak[k] = v } }
+    }
+}()
+fn sample() {
+    const [u, err] = usage()
+    if err != nil { return }
+    cpu = u.cpu
+    if u.rss > peak.rss { peak.rss = u.rss }
+    samples.push([int(time.monotonic() - t0), count.received, count.answered, pending.len(), len(outbox), len(intake.ch), len(routes[0]), len(routes[1]), count.starts, count.again, count.late, u.rss, u.cpu].map((x) => str(x)).join(","))
+}
+fg fn() {
+    loop {
+        sample()
+        for id, p in pending {
+            if time.monotonic() - p.at > STUCK && p.told != true {
+                p.told = true
+                count.stuck += 1
+                print("stuck:", id)
+            }
+        }
+        time.delay(o.sample * 1s)
+    }
+}()
+
+if o.chaos > 0.0 {
+    fg fn() {
+        const names = ["shard0", "shard1", "dispatcher"]
+        while !stopping {
+            time.delay(math.random() * 2.0 * o.chaos * 1s)
+            const w = sup.worker(names[math.randomInt(0, 2)])
+            if w != nil && !stopping {
+                count.crashes += 1
+                fg fn() { w.call("crash", ["panic", "exit"][math.randomInt(0, 1)]) }()
+            }
+        }
+    }()
+}
+
+print("listening", server.port)
+let gaveUp = nil
+fg fn() {
+    const end = <-sup.done
+    if !stopping {
+        print("supervisor:", end.reason, end.message)
+        process.exit(5)
+    }
+    gaveUp = end
+}()
+while !stopping { time.delay(20ms) }
+
+// drain, look at the workers once more, stop
+server.close()
+const drain = time.monotonic()
+while pending.len() > 0 && time.monotonic() - drain < 30 { time.delay(5ms) }
+sample()
+let workers = {}
+for name in ["shard0", "shard1", "dispatcher"] {
+    const w = sup.restarted(name, nil) ?? sup.worker(name)
+    if w != nil {
+        const [s, err] = w.call("stats")
+        workers[name] = err == nil ? s : str(err)
+    }
+}
+const closing = time.monotonic()
+sup.close()
+while gaveUp == nil && time.monotonic() - closing < 30 { time.delay(1ms) }
+time.delay(50ms)
+fs.writeText(o.data + "/samples.csv", samples.join("\n") + "\n")?
+print("REPORT " + json.stringify({
+    count: count, peak: peak, left: pending.len(), restarts: sup.restarts(), workers: workers,
+    ended: gaveUp == nil ? "no" : gaveUp.reason, closeMs: math.round((time.monotonic() - closing - 0.05) * 1000),
+    live: sync["testLiveWorkers"] == nil ? - 1 : sync["testLiveWorkers"](), seconds: time.monotonic() - t0, cpu: cpu,
+})?)
+process.exit(0)

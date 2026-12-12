@@ -1,0 +1,105 @@
+// Runs the ledger and its clients on each engine and checks what neither can see alone:
+// what the clients were told against what is in the files.
+//
+//   fogu run.fg                                       a short run of everything (the test)
+//   fogu run.fg --seconds=1800 --rate=2000 --chaos=5 --engine=jit
+import process from "fogu:process"
+import math from "fogu:math"
+import json from "fogu:json"
+import sql from "fogu:sql"
+import fs from "fogu:fs"
+import path from "fogu:path"
+import time from "fogu:time"
+import { options } from "./_options.fg"
+
+const o = options({ seconds: 5.0, rate: 0.0, chaos: 0.5, engine: "all", conns: 8, accounts: 32, keep: 60, sample: 5.0, out: "out" })?
+const FOGU = Fogu.env["FOGU_BIN"] ?? "fogu"
+const FLAGS = { interp: ["--no-jit"], jit: [], vm: ["--engine=vm"] }
+let failures = 0
+
+fn last(text, mark) {
+    for line in text.split("\n") { if line.starts_with(mark) { return json.parse(line.slice(mark.len())) } }
+    return nil, error("no " + mark.trim() + " line in:\n" + text)
+}
+
+fn files(dir) {
+    let sum = { movements: 0, amount: 0, balances: 0, intact: true }
+    for i in 0..2 {
+        const db = sql.open(`sqlite://${dir}/shard${i}.db`)?
+        const t = db.one("SELECT movements, amount FROM totals")?
+        sum.movements += t.movements
+        sum.amount += t.amount
+        sum.balances += db.one("SELECT COALESCE(SUM(balance), 0) AS n FROM accounts")?.n
+        if db.one("PRAGMA integrity_check")?.integrity_check != "ok" { sum.intact = false }
+        db.close()
+    }
+    return sum
+}
+
+fn check(engine) {
+    const dir = path.join(o.out, engine)
+    if fs.exists(dir) { fs.removeAll(dir)? }
+    fs.mkdir(dir)?
+    const log = path.join(dir, "service.log")
+    let args = ["-c", `exec "$0" "$@" > '${log}' 2>&1`, FOGU]
+    args = args.concat(FLAGS[engine]).concat(["main.fg", "--data=" + dir, "--chaos=" + str(o.chaos), "--keep=" + str(o.keep), "--sample=" + str(o.sample)])
+    let ended = nil
+    fg fn() {
+        const [r, err] = process.run("sh", args, { env: { FOGU_TEST_HOOKS: "1" }, timeout: (o.seconds + 120) * 1s })
+        ended = err != nil ? str(err) : r.timedOut ? "killed: it did not stop" : "code " + str(r.code)
+    }()
+    let port = nil
+    for k in 0..200 {
+        time.delay(50ms)
+        const text = fs.isFile(log) ? fs.readText(log)? : ""
+        const at = text.split("listening ")
+        if at.len() > 1 && at[1].contains("\n") {
+            port = at[1].split("\n")[0]
+            break
+        }
+        if ended != nil { return nil, error("the service ended: " + ended + "\n" + text) }
+    }
+    const load = process.run(FOGU, ["load.fg", "--port=" + str(port), "--seconds=" + str(o.seconds), "--rate=" + str(o.rate), "--conns=" + str(o.conns), "--accounts=" + str(o.accounts)], { timeout: (o.seconds + 60) * 1s })?
+    while ended == nil { time.delay(20ms) }
+    const text = fs.readText(log)?
+    const c = last(load.stdout + load.stderr, "LOAD ")?
+    const s = last(text, "REPORT ")?
+    const f = files(dir)?
+    const valid = c.answered - c.invalid
+
+    // each is a promise of the design; a false one fails the run
+    const promises = {
+        "the service stopped by itself": ended == "code 0",
+        "every movement was answered, once": c.sent == c.answered && c.silent == 0 && c.extra == 0 && c.unknown == 0,
+        "every answer carried the right balance": c.wrong == 0,
+        "the files hold what the clients were told": f.movements == valid && f.amount == c.total && f.balances == c.total && f.intact,
+        "nothing was left or stuck": s.left == 0 && s.count.stuck == 0,
+        "every crash was followed by a restart": s.count.starts == 3 + s.restarts && (o.chaos == 0 || s.restarts > 0),
+        "the supervisor closed and no worker is left": s.ended == "closed" && s.live == 0,
+    }
+    print(`${engine}: ${c.answered} answers, ${c.perSecond}/s · ms p50 ${c.ms.p50} p99 ${c.ms.p99} p99.9 ${c.ms.p999} max ${c.ms.max} · ${s.count.crashes} crashes, ${s.restarts} restarts, ${s.count.again} sent again, ${s.count.late} answered twice · peak: ${s.peak.pending} in flight, ${s.peak.shards} in a shard's queue, ${math.round(s.peak.rss / 1024)} MB · CPU ${math.round(s.cpu / s.seconds * 100)}%`)
+    let other = {}
+    for line in text.split("\n") {
+        if line.starts_with("error: ") || line.starts_with("shard: ") || line.starts_with("stuck: ") || line.starts_with("start failed") || line.contains("Tokio context") {
+            other[line] = (other[line] ?? 0) + 1
+        }
+    }
+    for line, n in other { print(`  log: ${n} x ${line}`) }
+    for what, held in promises {
+        if !held {
+            failures += 1
+            print("  FAILED:", what, "\n   ", json.stringify({ clients: c, service: s, files: f, ended: ended })?)
+        }
+    }
+    return true
+}
+
+for engine in (o.engine == "all" ?["interp", "jit", "vm"] : [o.engine]) {
+    const [_, err] = check(engine)
+    if err != nil {
+        failures += 1
+        print(engine + ":", err)
+    }
+}
+print(failures == 0 ? "ok" : str(failures) + " failed")
+process.exit(failures == 0 ? 0 : 1)

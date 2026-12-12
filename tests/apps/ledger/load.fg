@@ -1,0 +1,130 @@
+// Clients of the ledger, in a process of their own. Every account has one client that
+// sends its next movement only after the last was answered, so it knows the balance each
+// answer must carry: one movement lost, applied twice or given to another account shows.
+//
+// --rate=N movements per second in all (0: as fast as answers come). A latency counts from
+// the moment the movement was due, so a pause of the service is not hidden.
+import net from "fogu:net"
+import sync from "fogu:sync"
+import time from "fogu:time"
+import math from "fogu:math"
+import json from "fogu:json"
+import { options } from "./_options.fg"
+
+const o = options({ port: 0, seconds: 10.0, conns: 8, accounts: 32, rate: 0.0 })?
+const clients = o.conns * o.accounts
+let hist = []                        // latencies in µs by power of two, 16 steps each
+for i in 0..512 { hist.push(0) }
+let max = 0.0
+let sent = 0
+let answered = 0
+let invalid = 0
+let wrong = 0
+let unknown = 0
+let silent = 0
+let total = 0
+const t0 = time.monotonic()
+
+fn note(s) {
+    if s > max { max = s }
+    hist[math.min(511, int(math.log2(math.max(1.0, s * 1000000)) * 16))] += 1
+}
+
+fn fail(what) {
+    wrong += 1
+    if wrong <= 10 { print("wrong:", what) }
+}
+
+const all = sync.WaitGroup()
+let inboxes = {}
+let streams = []
+
+fn client(stream, k) {
+    const name = "acc" + str(k)
+    const inbox = inboxes[name]
+    let balance = 0
+    let n = 0
+    const every = o.rate > 0 ? clients / o.rate : 0.0
+    let due = time.monotonic() + every * math.random()
+    while time.monotonic() - t0 < o.seconds {
+        if every > 0 {
+            const wait = due - time.monotonic()
+            if wait > 0 { time.delay(wait * 1s) }
+        } else {
+            due = time.monotonic()
+        }
+        n += 1
+        const id = name + "-" + str(n)
+        const bad = math.randomInt(0, 99) == 0
+        const amount = bad ? 0 : math.randomInt(1, 1000)
+        sent += 1
+        const [_, err] = stream.write(`${id} ${name} ${amount}\n`)
+        if err != nil { return fail("write " + str(err)) }
+        let a = nil
+        select {
+            case x = <-inbox: a = x
+            case <-timeout(30s): a = nil
+        }
+        if a == nil {
+            silent += 1
+            return fail("no answer to " + id)
+        }
+        note(time.monotonic() - due)
+        due += every
+        answered += 1
+        if a[1] != id {
+            fail(`${id} got the answer of ${a[1]}`)
+        } else if bad {
+            invalid += 1
+            if a[0] != "NO" { fail(id + " should be refused") }
+        } else {
+            balance += amount
+            total += amount
+            if a[0] != "OK" || a[2] != str(balance) { fail(`${id}: ${a}, the balance is ${balance}`) }
+        }
+    }
+}
+
+for c in 0..o.conns {
+    const stream = net.tcpConnect("127.0.0.1:" + str(o.port), 5s)?
+    streams.push(stream)
+    for i in 0..o.accounts { inboxes["acc" + str(c * o.accounts + i)] = chan (8) }
+    fg fn() {
+        loop {
+            const [line, err] = stream.readLine()
+            if err != nil || line == nil { return }
+            const a = line.split(" ")
+            const inbox = inboxes[a[1].split("-")[0]]
+            if inbox == nil { unknown += 1 } else { inbox <- a }
+        }
+    }()
+    for i in 0..o.accounts {
+        all.add(1)
+        const k = c * o.accounts + i
+        fg fn() {
+            client(stream, k)
+            all.done()
+        }()
+    }
+}
+all.wait()
+const seconds = time.monotonic() - t0
+time.delay(200ms)
+let extra = 0
+for k, inbox in inboxes { extra += len(inbox) }
+streams[0].write("STOP\n")?
+
+fn quantile(q) {
+    let seen = 0
+    for i in 0..512 {
+        seen += hist[i]
+        if seen >= q * answered { return math.round(math.pow(2.0, (i + 1) / 16.0)) / 1000.0 }
+    }
+    return 0.0
+}
+print("LOAD " + json.stringify({
+    sent: sent, answered: answered, invalid: invalid, wrong: wrong, unknown: unknown, silent: silent, extra: extra,
+    total: total, seconds: seconds, perSecond: math.round(answered / seconds),
+    ms: { p50: quantile(0.5), p99: quantile(0.99), p999: quantile(0.999), max: math.round(max * 1000000) / 1000.0 },
+})?)
+for s in streams { s.close() }

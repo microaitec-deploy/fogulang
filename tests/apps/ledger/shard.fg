@@ -1,0 +1,91 @@
+// A shard of the ledger: the balances of its accounts in a SQLite file of its own.
+// Movements arrive on a channel; a task of this worker takes what is there, up to a
+// batch, commits it in one transaction and only then answers. A movement already
+// applied (the program sends again what was in flight when a worker ended) gets the
+// answer it had. Another task forgets old answers.
+import sql from "fogu:sql"
+import sync from "fogu:sync"
+import time from "fogu:time"
+import process from "fogu:process"
+
+const BATCH = 128
+let db = nil
+let batches = 0
+let applied = 0
+let repeated = 0
+let swept = 0
+
+fn apply(m) {
+    const id = m[0]
+    const account = m[1]
+    const amount = m[2]
+    const old = db.one("SELECT balance FROM applied WHERE id = ?", [id])?
+    if old != nil {
+        repeated += 1
+        return old.balance
+    }
+    db.run("INSERT INTO accounts (name, balance) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET balance = balance + excluded.balance", [account, amount])?
+    const balance = db.one("SELECT balance FROM accounts WHERE name = ?", [account])?.balance
+    db.run("INSERT INTO applied (id, balance, at) VALUES (?, ?, ?)", [id, balance, int(time.now() / 1000)])?
+    db.run("UPDATE totals SET movements = movements + 1, amount = amount + ?", [amount])?
+    applied += 1
+    return balance
+}
+
+fn commit(batch) {
+    let answers = []
+    db.begin()?
+    for m in batch { answers.push([m[0], "OK", apply(m)?]) }
+    db.commit()?
+    batches += 1
+    return answers
+}
+
+// keep: for how many seconds an answer is remembered
+fn start(file, input, output, keep) {
+    db = sql.open("sqlite://" + file)?
+    db.query("PRAGMA busy_timeout = 5000")?
+    db.query("PRAGMA journal_mode = WAL")?
+    db.exec("CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, balance INT NOT NULL);
+        CREATE TABLE IF NOT EXISTS applied (id TEXT PRIMARY KEY, balance INT NOT NULL, at INT NOT NULL);
+        CREATE INDEX IF NOT EXISTS applied_at ON applied (at);
+        CREATE TABLE IF NOT EXISTS totals (one INT PRIMARY KEY, movements INT NOT NULL, amount INT NOT NULL);
+        INSERT OR IGNORE INTO totals VALUES (1, 0, 0);")?
+    fg fn() {
+        loop {
+            const first = <-input
+            if first == nil { return }
+            let batch = [first]
+            let more = true
+            while more && batch.len() < BATCH {
+                select {
+                    case m = <-input:
+                    if m == nil { more = false } else { batch.push(m) }
+                    default: more = false
+                }
+            }
+            const [answers, err] = commit(batch)
+            if err != nil {
+                // the supervisor starts this shard again from what was committed
+                print("shard: " + str(err))
+                process.exit(4)
+            }
+            for a in answers { output <- a }
+        }
+    }()
+    fg fn() {
+        loop {
+            time.delay(1s)
+            const [n, err] = db.run("DELETE FROM applied WHERE at < ?", [int(time.now() / 1000) - keep])
+            if err == nil { swept += n }
+        }
+    }()
+    return true
+}
+
+fn stats() { return { batches: batches, applied: applied, repeated: repeated, swept: swept } }
+
+fn crash(how) {
+    if how == "panic" { sync["testPanic"]("injected") }
+    process.exit(3)
+}

@@ -1,0 +1,12 @@
+{
+  "lockfileVersion": 1,
+  "packages": {
+    "supervisor": {
+      "spec": "https://github.com/microaitec-deploy/fogu-libs/releases/download/supervisor-v0.1.0/supervisor-0.1.0.tar.gz",
+      "resolved": "https://github.com/microaitec-deploy/fogu-libs/releases/download/supervisor-v0.1.0/supervisor-0.1.0.tar.gz",
+      "commit": "f70c15d07784694b3dd3777530248586d324671cc8e518f0291dee27a2bf5d55",
+      "version": "0.1.0",
+      "integrity": "sha256-8138555f071c6e5dd99a699175beb90b10f960e54f1f8423f831525257ec934d"
+    }
+  }
+}

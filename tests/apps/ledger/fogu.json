@@ -1,0 +1,10 @@
+{
+  "name": "ledger",
+  "version": "0.1.0",
+  "description": "Validation application of FDE M1-M3: a TCP ledger on supervised workers",
+  "entry": "main.fg",
+  "scripts": { "test": "fogu run.fg" },
+  "dependencies": {
+    "supervisor": "https://github.com/microaitec-deploy/fogu-libs/releases/download/supervisor-v0.1.0/supervisor-0.1.0.tar.gz"
+  }
+}
