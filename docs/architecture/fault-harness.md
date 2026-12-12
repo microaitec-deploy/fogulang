@@ -35,7 +35,7 @@ One JSON line per event, appended to `out/<run>/events.jsonl`:
 | `workers` | `sync.testLiveWorkers` (test hooks) |
 | `restart` | the supervisor's `onEvent` |
 | `err` | the message of the error value |
-| `seed` | **missing**: the ledger's `--chaos` draws from `math.random()` without a seed, so a run cannot be repeated exactly |
+| `seed` | `math.seed(n)`; the ledger has `--seed` since 2026-12-12 (printed, kept in `out/<engine>/seed`; the same seed gives the same plan of crashes, checked on two runs: 17 injections alike). The timing of each still depends on the machine |
 
 ## 3. First scenarios
 

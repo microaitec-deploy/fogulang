@@ -12,7 +12,11 @@ import path from "fogu:path"
 import time from "fogu:time"
 import { options } from "./_options.fg"
 
-const o = options({ seconds: 5.0, rate: 0.0, chaos: 0.5, engine: "all", conns: 8, accounts: 32, keep: 60, sample: 5.0, out: "out" })?
+let o = options({ seconds: 5.0, rate: 0.0, chaos: 0.5, engine: "all", conns: 8, accounts: 32, keep: 60, sample: 5.0, out: "out", seed: 0 })?
+// every run has a seed, printed and kept in out/<engine>/seed: --seed=N draws the same
+// crashes and the same movements again (their timing still depends on the machine)
+if o.seed == 0 { o.seed = 1 + int(time.now() * 1000.0) % 2000000000 }
+print("seed", o.seed)
 const FOGU = Fogu.env["FOGU_BIN"] ?? "fogu"
 const FLAGS = { interp: ["--no-jit"], jit: [], vm: ["--engine=vm"] }
 let failures = 0
@@ -42,7 +46,8 @@ fn check(engine) {
     fs.mkdir(dir)?
     const log = path.join(dir, "service.log")
     let args = ["-c", `exec "$0" "$@" > '${log}' 2>&1`, FOGU]
-    args = args.concat(FLAGS[engine]).concat(["main.fg", "--data=" + dir, "--chaos=" + str(o.chaos), "--keep=" + str(o.keep), "--sample=" + str(o.sample)])
+    args = args.concat(FLAGS[engine]).concat(["main.fg", "--data=" + dir, "--chaos=" + str(o.chaos), "--keep=" + str(o.keep), "--sample=" + str(o.sample), "--seed=" + str(o.seed)])
+    fs.writeText(path.join(dir, "seed"), str(o.seed) + "\n")?
     let ended = nil
     fg fn() {
         const [r, err] = process.run("sh", args, { env: { FOGU_TEST_HOOKS: "1" }, timeout: (o.seconds + 120) * 1s })
@@ -59,7 +64,7 @@ fn check(engine) {
         }
         if ended != nil { return nil, error("the service ended: " + ended + "\n" + text) }
     }
-    const load = process.run(FOGU, ["load.fg", "--port=" + str(port), "--seconds=" + str(o.seconds), "--rate=" + str(o.rate), "--conns=" + str(o.conns), "--accounts=" + str(o.accounts)], { timeout: (o.seconds + 60) * 1s })?
+    const load = process.run(FOGU, ["load.fg", "--port=" + str(port), "--seconds=" + str(o.seconds), "--rate=" + str(o.rate), "--conns=" + str(o.conns), "--accounts=" + str(o.accounts), "--seed=" + str(o.seed + 1)], { timeout: (o.seconds + 60) * 1s })?
     while ended == nil { time.delay(20ms) }
     const text = fs.readText(log)?
     const c = last(load.stdout + load.stderr, "LOAD ")?

@@ -11,6 +11,10 @@ FOGU_BIN=../../../target/release/fogu fogu run.fg              # 5 s on each eng
 fogu run.fg --engine=jit --seconds=1800 --rate=1000 --chaos=5 --sample=10
 ```
 
+Every run prints its seed and keeps it in `out/<engine>/seed`. `--seed=N` draws the same crashes again (which
+worker, which kind, the pauses between them: the `inject` lines of `service.log`) and the same movements; when
+each one lands still depends on the machine, so two runs with one seed are the same plan, not the same run.
+
 | file | |
 |---|---|
 | `main.fg` | the service: connections, what is in flight, supervision, `--chaos` (ends a random worker: an exit or a native panic) |

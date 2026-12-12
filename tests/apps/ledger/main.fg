@@ -18,7 +18,9 @@ import fs from "fogu:fs"
 import process from "fogu:process"
 import { options } from "./_options.fg"
 
-const o = options({ port: 0, data: "out", chaos: 0.0, intensity: 1000, keep: 60, sample: 5.0 })?
+const o = options({ port: 0, data: "out", chaos: 0.0, intensity: 1000, keep: 60, sample: 5.0, seed: 0 })?
+// --seed=N: the same N draws the same crashes (which worker, which kind, the pauses between them)
+if o.seed != 0 { math.seed(o.seed) }
 const SHARDS = 2
 const IN_FLIGHT = 1024
 const STUCK = 10.0
@@ -218,12 +220,21 @@ fg fn() {
 if o.chaos > 0.0 {
     fg fn() {
         const names = ["shard0", "shard1", "dispatcher"]
+        let planned = 0
         while !stopping {
-            time.delay(math.random() * 2.0 * o.chaos * 1s)
-            const w = sup.worker(names[math.randomInt(0, 2)])
-            if w != nil && !stopping {
+            // the three draws are made every round, whatever happens next, so a seed gives the
+            // same plan again; each line says whether the crash could be delivered
+            const pause = math.random() * 2.0 * o.chaos
+            const name = names[math.randomInt(0, 2)]
+            const kind = ["panic", "exit"][math.randomInt(0, 1)]
+            planned += 1
+            time.delay(pause * 1s)
+            if stopping { break }
+            const w = sup.worker(name)
+            print("inject", planned, name, kind, w != nil ? "sent" : "skipped: being restarted")
+            if w != nil {
                 count.crashes += 1
-                fg fn() { w.call("crash", ["panic", "exit"][math.randomInt(0, 1)]) }()
+                fg fn() { w.call("crash", kind) }()
             }
         }
     }()

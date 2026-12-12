@@ -11,7 +11,8 @@ import math from "fogu:math"
 import json from "fogu:json"
 import { options } from "./_options.fg"
 
-const o = options({ port: 0, seconds: 10.0, conns: 8, accounts: 32, rate: 0.0 })?
+const o = options({ port: 0, seconds: 10.0, conns: 8, accounts: 32, rate: 0.0, seed: 0 })?
+if o.seed != 0 { math.seed(o.seed) }
 const clients = o.conns * o.accounts
 let hist = []                        // latencies in µs by power of two, 16 steps each
 for i in 0..512 { hist.push(0) }
