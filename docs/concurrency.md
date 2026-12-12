@@ -27,7 +27,7 @@ process
 | Runs in parallel with | nothing on its thread; with the tasks of other workers | the main thread and the other workers |
 | Scheduled by | the Fogu scheduler of its thread (cooperative) | the operating system (preemptive) |
 | Cost to start | ~9 KB and a few µs | a thread, an interpreter and the program's top level |
-| Shares Fogu values with | every task of its thread (same heap) | nothing — values cross as JSON |
+| Shares Fogu values with | every task of its thread (same heap) | nothing — values cross as copies |
 | Use it for | many concurrent waits: connections, requests, timers | CPU work on several cores; a server per core |
 
 The design rule: **code may cross workers; state and execution context do not
@@ -100,13 +100,34 @@ w.close()
   the worker is created; errors there are the error of `sync.Worker(...)`.
 - **`w.call(name, ...args)`** runs a global function of the worker and waits
   for the result *cooperatively*: the caller's other tasks keep running.
-  Arguments and results are JSON values (numbers, texts, bools, nil, lists,
-  maps); a failure comes back as an error value. Calls to one worker run one
-  at a time, in order.
+  Arguments and results are copied, exactly (0.8.11, FDE M2): nil, bools,
+  numbers (NaN, the infinities and `-0.0` too), text, buffers, durations,
+  ranges, lists, sized lists of their kind, maps, tuples, errors with their
+  cause, and `sync.Channel`s. A function, a struct instance, a `chan` or a
+  native object is refused, naming its type. A failure comes back as an error
+  value. Calls to one worker run one at a time, in order; at most `queue`
+  wait (`{ queue: n }`, 1024 by default), and a call beyond that waits for room
+  in the order the callers came (`w.queued` is how many wait now).
 - **`{ core: n }`** pins the worker's thread to CPU `n`.
 - **Sharing.** Nothing of the Fogu heap is shared. To share state, pass it in
   calls, or keep it outside: a database or `fogu:kv` file, Redis, NATS, a
-  socket. Channels belong to one thread and cannot be sent to a worker.
+  socket. A `chan(n)` belongs to one thread and cannot be sent to a worker.
+- **`sync.Channel(n)`** (0.8.11, FDE M2, `docs/architecture/fde-m2.md`) is a
+  channel that can: give it to a worker in a call (or inside a list, a map, its
+  result, another `sync.Channel`) and both threads use it as a `chan(n)` —
+  send, receive, `for v in ch`, `select`, `close`, `len`. What is sent is
+  copied as for `w.call`. A full channel makes the sender wait, so a slow
+  receiver keeps memory flat (1 000 values of 1 MB through a `sync.Channel(4)`:
+  15 MB). A task waiting on one is never reported as a deadlock, since another
+  thread may still send: use `timeout` if a wait must end. When every other
+  thread that held the channel has ended, it is closed: the values already sent
+  are received, then `for v in ch` ends.
+  ```fogu
+  const results = sync.Channel(16)
+  const w = sync.Worker("fn run(out) {\n fg fn() { for i in 0..3 { out <- i * i }\n close(out) }()\n return 1 }")?
+  w.call("run", results)?
+  for v in results { print(v) }   // 0 1 4
+  ```
 - **The worker's own tasks keep running between calls** (0.8.11, FDE M1 — in
   validation: its tests pass on macOS and Linux, 300-second stress runs and
   ThreadSanitizer included; the measurements of `docs/architecture/fde.md` §7

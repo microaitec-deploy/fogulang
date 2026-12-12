@@ -1277,3 +1277,55 @@ again if a later build keeps it.
   (`fde-m3.md` §10.1). No cost detected: 20 000 TCP round trips on macOS, minimum 1.003, as an A/A control.
 
 **Not fixed.** The machine code of an ended worker (above), a few KB.
+
+## 0.8.11 — FDE M2: messages across workers (implemented)
+
+`docs/architecture/fde-m2.md`. `sync.Channel(n)` is a channel that can be given to a worker and that every thread
+uses as a `chan(n)`; what crosses — through it and through `w.call` — is a message, a tree of owned nodes copied
+exactly, no longer JSON text; a worker's call queue has a limit (1 024 by default). The end of a shared channel
+when every other thread that held it has ended is M3's second bullet (`fde-m3.md` §3.7).
+
+| State | Where it stands |
+|---|---|
+| implemented | `crates/fogu-core/src/runtime/message.rs`, `shared.rs` (the channel's core, one handle per thread), `interpreter.rs` (send, receive, `select`), `value.rs`; `crates/fogu-std/src/native/base/sync.rs` (`sync.Channel`, `w.call` on messages, the queue) |
+| tested | macOS x86-64 and Linux x86-64 (a Lima VM), the three engines (below) |
+| measured | **provisional**: macOS x86-64; not on Linux hardware, not on ARM64 |
+| validated | no: no real program has used it |
+
+**Tested.** `tests/spec/worker_messages.fg` (NaN, the infinities, `-0.0`, ints beyond 2^53 and at the extremes,
+text with NUL, nested and empty containers, a tuple inside a list, a `list<f32>` that stays one, a duration, a
+range, an error and its cause, a 64 MB buffer; a function, a struct instance, a `chan`, a native object refused by
+type, also inside a list), `tests/spec/shared_channel.fg` (a worker sends until `close`; order per sender with 4
+workers × 10 000 values; `select` over a local and a shared channel, on the creator and in a worker; `close` seen by
+receivers on 3 threads; an unbuffered send waits for its receiver on the other thread; the same handle however the
+channel arrived; a channel sent through a channel; a worker that held one ends and the creator's `for` ends; a
+channel never shared stays open), `tests/spec/worker_queue.fg` (`{ queue: 2 }` with 8 callers: never more than 2
+waiting, every call answered; callers waiting for room when the worker fails each get the error). Each passes on
+the three engines on macOS (the first two 5 times in a row) and in the Linux VM. `tests/stress/shared_channels.fg`
+(4 workers, buffers drawn among 0, 1 and 64, a worker holding a channel closed while it is waited on, a watchdog
+on stalls): 20 s per engine, 0 wrong rounds, 12–14 MB on macOS, 21–26 MB in the Linux VM. In the Linux VM the
+stress programs of channels and workers (`run.fg channel worker`) all passed; one run of `shared_channels` on the
+JIT reported 602 s of wall time with the right output and no timeout, which three repeats (20.0 s each) did not
+reproduce: the VM was most likely paused while the host slept. `cargo test --release` on macOS: all but `sync_worker.fg`
+(CPU pinning, as before); two expected outputs changed on purpose — the refusal's list of what crosses, and a call
+made after the worker exited, which now says how it ended (`worker_done.fg`). `engines_diff.py`: 2 000 programs,
+0 differences. Back-pressure: 1 000 values of 1 MB through a `sync.Channel(4)` drained by the creator, 15 MB peak on
+the three engines.
+
+**Measured, provisional** (macOS x86-64, interleaved runs):
+- `w.call`, JSON against messages, one binary (the minimum of 6 runs of `bench/fde/calls.fg`, µs a call): flat text
+  1 KB 9 → 2, 64 KB 192 → 16, 1 MB 3 410 → 192; a list of small maps of 1 KB 34 → 31, 64 KB 1 774 → 1 344, 1 MB
+  29 904 → 27 079; 8 B within 1 µs. Messages were faster on every payload, so `w.call` moved to them (§3.5's rule)
+  and the JSON path was removed.
+- A shared channel (`bench/fde/channels.fg`): a round trip to a worker and back 1 µs at 8 B, 17 µs with 64 KB of
+  text, 203 µs with 1 MB; from a worker into the creator about 450 000 messages a second unbuffered, 400 000 with a
+  buffer of 1, 1.3 million with a buffer of 64.
+- No cost without shared channels: every program of `bench/`, three engines, against the build before M2 with an
+  A/A control (control 0.987–1.025 on the minimum): the build after within 0.980–1.028; `records`, `sort` and `fib`,
+  just above the control, repeated with 20 runs: 0.998, 0.991, 0.987 (control 1.001–1.002). Local channels:
+  `tests/stress/channel_flood.fg` 0.979–0.986, `channel_waiters.fg` 0.995–1.002 on the three engines.
+
+**Not done.** A timeout or cancellation of one call (decision E6: a `sync.Channel` with `select` covers it). A
+deadlock between workers is not detected: a task waiting on a shared channel is never reported as one; the wait
+ends when the channel is closed, which happens at the latest when every other thread that held it has ended.
+The measurements on Linux hardware and ARM64.

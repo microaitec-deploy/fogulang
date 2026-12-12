@@ -144,7 +144,10 @@ impl NativeContext {
             Value::Tuple(t) => Ok(Value::Int(t.len() as i64)),
             Value::Buffer(b) => Ok(Value::Int(b.borrow().len() as i64)),
             Value::Map(m) => Ok(Value::Int(m.borrow().len() as i64)),
-            Value::Chan(c) => Ok(Value::Int(c.queue.borrow().len() as i64)),
+            Value::Chan(c) => Ok(Value::Int(match &c.shared {
+                Some(core) => crate::runtime::shared::len(core),
+                None => c.queue.borrow().len(),
+            } as i64)),
             other => Err(format!("'len' not applicable to '{}'", other.type_name())),
         });
 

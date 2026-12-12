@@ -15,12 +15,14 @@ pub mod jit;
 #[path = "jit_wasm.rs"]
 pub mod jit;
 pub mod lexer;
+pub mod message;
 pub mod module;
 pub mod ops;
 pub mod parser;
 #[cfg(target_os = "linux")]
 pub mod reactor;
 pub mod resolver;
+pub mod shared;
 #[cfg(not(target_family = "wasm"))]
 pub mod sched;
 pub mod symbol;

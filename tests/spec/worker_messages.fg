@@ -1,0 +1,58 @@
+// FDE M2 (docs/architecture/fde-m2.md §3.5): what crosses to a worker arrives as it
+// was sent — through w.call's arguments and its result.
+import sync from "fogu:sync"
+import math from "fogu:math"
+import vm from "fogu:vm"
+
+const w = sync.Worker("fn echo(x) { return x }\nfn pair() { return [1, 2], 3 }\nfn grow(xs) { xs.push(0.1)\n return xs }")?
+
+fn back(v) {
+    return w.call("echo", v)?
+}
+
+// numbers: NaN, the infinities, -0.0, beyond 2^53, the extremes of int
+print(back(math.NAN), back(math.INF), back(-math.INF), back(-0.0), 1.0 / back(-0.0))
+print(back(9007199254740993), back(-9223372036854775807 - 1), back(9223372036854775807))
+print(back(0.1 + 0.2) == 0.1 + 0.2)
+
+// text with NUL and non-ASCII
+const t = back("a\0b é ✓")
+print(len(t), t == "a\0b é ✓")
+
+// containers: empty, nested, a tuple inside a list, a map's keys
+fn two() { return 1, 2 }
+const c = back({ a: [], b: {}, c: [[1], { d: nil }], t: [two()] })
+print(c.a, c.b, c.c, typeof(c.t[0]), c.t[0])
+const [x, y] = w.call("pair")?
+print(typeof(w.call("pair")?), x, y)
+
+// a sized list keeps its kind: a float pushed into a list<f32> is stored as an f32
+let f: list<f32> = [0.5]
+const g = w.call("grow", f)?
+print(typeof(g), g[1] == 0.1, g[1])
+
+// a duration, a range
+print(typeof(back(5s)), back(5s), typeof(back(0..3)), back(0..3))
+
+// an error and its cause (inside a list: an error returned by a call is the call's failure)
+const e = back([error("outer", error("inner"))])[0]
+print(typeof(e), e.message, e.cause.message)
+
+// a buffer of 64 MB
+let big = bytes(64 * 1024 * 1024)
+big[12345] = 7
+const bb = back(big)
+print(typeof(bb), len(bb), bb[12345])
+
+// what cannot cross is refused at the send, by type
+fn refused(what) {
+    const r = vm.runInNewContext("import sync from \"fogu:sync\"\nstruct P { x = 0 }\nconst w = sync.Worker(\"fn echo(x) { return x }\")?\nw.call(\"echo\", " + what + ")")
+    print(typeof(r) == "error" ? str(r).split("runtime error: ")[1] : "NOT REFUSED: " + what)
+}
+refused("fn() { return 1 }")
+refused("new P()")
+refused("chan(1)")
+refused("sync.Mutex()")
+refused("[1, [2, fn() { return 1 }]]")
+
+w.close()

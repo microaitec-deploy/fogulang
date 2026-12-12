@@ -302,6 +302,17 @@ pub struct ChanValue {
     /// The type of its values when declared `chan<int>` / `chan<str>`… (0: any).
     /// See [`ChanValue::elem_code`].
     pub elem: Cell<u8>,
+    /// `sync.Channel`: this thread's handle on a channel other threads may hold
+    /// (FDE M2, `super::shared`); its own queue and lists are then unused.
+    pub shared: Option<std::sync::Arc<super::shared::SharedChan>>,
+}
+
+impl Drop for ChanValue {
+    fn drop(&mut self) {
+        if let Some(core) = self.shared.take() {
+            super::shared::handle_dropped(core);
+        }
+    }
 }
 
 /// The `fg` tasks parked on one side of a channel, each behind its gate: a
@@ -365,6 +376,7 @@ impl ChanValue {
             taken_waiters: RefCell::new(VecDeque::new()),
             parked: Cell::new(false),
             elem: Cell::new(0),
+            shared: None,
         }
     }
 
@@ -429,6 +441,10 @@ impl ChanValue {
     /// `close(ch)`: receives drain the buffer and then end; sends fail. Every
     /// parked task wakes up to see it.
     pub fn close(&self) {
+        if let Some(core) = &self.shared {
+            super::shared::close(core);
+            return;
+        }
         self.closed.set(true);
         self.recv_waiters.wake_all();
         self.send_waiters.wake_all();

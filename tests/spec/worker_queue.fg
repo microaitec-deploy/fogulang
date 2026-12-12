@@ -1,0 +1,60 @@
+// FDE M2 (docs/architecture/fde-m2.md §3.7): a worker's call queue has a limit; a
+// caller beyond it waits for room, and every call is answered.
+import sync from "fogu:sync"
+import time from "fogu:time"
+
+const code = "import time from \"fogu:time\"\nimport sync from \"fogu:sync\"\nfn slow(i) { time.sleep(0.02)\n return i }\nfn boom() { time.sleep(0.05)\n sync.testPanic(\"boom\") }"
+
+const w = sync.Worker(code, { queue: 2 })?
+print("limit", w.queue, "queued", w.queued)
+
+// 8 tasks call at once: never more than 2 calls wait
+let most = 0
+let running = true
+fg fn() {
+    while running {
+        if w.queued > most { most = w.queued }
+        time.sleep(0.001)
+    }
+}()
+const wg = sync.WaitGroup()
+let answers = []
+for i in 0..8 {
+    wg.add(1)
+    fg fn() {
+        answers.push(w.call("slow", i)?)
+        wg.done()
+    }()
+}
+wg.wait()
+running = false
+print("most waiting", most <= 2, "answers", answers.sort())
+
+// the default limit
+const d = sync.Worker(code)?
+print("default", d.queue)
+d.close()
+
+// callers waiting for room when the worker fails: each gets the error
+const f = sync.Worker(code, { queue: 1 })?
+const fg2 = sync.WaitGroup()
+let errors = []
+fg2.add(1)
+fg fn() {
+    const [v, err] = f.call("boom")
+    fg2.done()
+}()
+time.sleep(0.01)
+for i in 0..4 {
+    fg2.add(1)
+    fg fn() {
+        const [v, err] = f.call("slow", i)
+        errors.push(str(err))
+        fg2.done()
+    }()
+}
+fg2.wait()
+print(len(errors), errors.sort()[0])
+print((<-f.done).reason)
+
+w.close()

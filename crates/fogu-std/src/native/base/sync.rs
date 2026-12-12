@@ -31,125 +31,14 @@
 //! w.close()
 //! ```
 //!
-//! Arguments and results cross as JSON (numbers, texts, bools, nil, lists and
-//! maps): the two programs share nothing else.
+//! Arguments and results cross as copies (`runtime::message`: numbers, text, bools,
+//! nil, buffers, lists, maps, tuples, errors), and a `sync.Channel(n)` can be given to
+//! a worker: the two programs share nothing else.
 //!
 //! Tasks are cooperative, so blocking operations (`lock`, `wait`) wait by
 //! yielding to the other tasks: the interpreter asks the object for its wait
 //! condition (`FoguObject::wait_for`) and only then calls the method. Waiting
 //! forever is reported as a deadlock.
-
-/// Prefix of a worker's answer that holds a tuple (`return a, b`) as a JSON array:
-/// JSON cannot tell a tuple from a list, and `const [v, err] = w.call(…)` must
-/// see the tuple the worker returned.
-const TUPLE_MARK: &str = "\u{1}tuple:";
-
-/// Prefix of JSON whose maps `{"\u{1}error": message}` and `{"\u{1}float": "nan"}`
-/// stand for what JSON cannot hold: an error value, NaN, an infinity. Only a value
-/// that has one of them is sent this way; every other goes as plain JSON.
-const RICH_MARK: &str = "\u{1}rich:";
-const RICH_ERROR: &str = "\u{1}error";
-const RICH_FLOAT: &str = "\u{1}float";
-/// `{"\u{1}bytes": base64}`: a buffer, which arrives as a buffer (not a list of ints).
-const RICH_BYTES: &str = "\u{1}bytes";
-
-/// `v` as the text that crosses to another thread. What cannot cross (a function,
-/// a channel, a native object) is an error — never its printed form.
-fn pack(v: &fogu_core::runtime::value::Value) -> Result<String, String> {
-    crate::native::json::take_lossy();
-    crate::native::json::take_saw_buffer();
-    let plain = crate::native::json::stringify_value(v);
-    let buffers = crate::native::json::take_saw_buffer();
-    if crate::native::json::take_lossy().is_none() && !buffers {
-        return Ok(plain);
-    }
-    Ok(format!("{}{}", RICH_MARK, crate::native::json::stringify_value(&portable(v)?)))
-}
-
-#[cold]
-fn portable(v: &fogu_core::runtime::value::Value) -> Result<fogu_core::runtime::value::Value, String> {
-    use fogu_core::runtime::value::Value;
-    if !crate::runtime::sched::stack_ok() {
-        return Err("the value contains itself or is nested too deeply".to_string());
-    }
-    Ok(match v {
-        Value::Error(e) => crate::native::util::map(vec![(RICH_ERROR, Value::str(e.message.as_str()))]),
-        Value::Float(f) if !f.is_finite() => {
-            let name = if f.is_nan() { "nan" } else if *f > 0.0 { "inf" } else { "-inf" };
-            crate::native::util::map(vec![(RICH_FLOAT, Value::str(name))])
-        }
-        Value::List(l) => crate::native::util::list(l.borrow().iter().map(portable).collect::<Result<_, _>>()?),
-        Value::Tuple(t) => crate::native::util::list(t.iter().map(portable).collect::<Result<_, _>>()?),
-        Value::Map(m) => {
-            let mut out = HashMap::new();
-            for (k, item) in m.borrow().iter() {
-                out.insert(k.clone(), portable(item)?);
-            }
-            Value::Map(Rc::new(std::cell::RefCell::new(out)))
-        }
-        Value::Buffer(b) => {
-            use base64::Engine;
-            crate::native::util::map(vec![(RICH_BYTES, Value::str(base64::engine::general_purpose::STANDARD.encode(&*b.borrow())))])
-        }
-        Value::Nil | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Array(_) => v.clone(),
-        other => {
-            return Err(format!(
-                "a value of type '{}' cannot cross to another thread (numbers, text, bools, nil, lists, maps and errors do)",
-                other.type_name()
-            ))
-        }
-    })
-}
-
-/// The value of a text made by [`pack`].
-fn unpack(text: &str) -> Result<fogu_core::runtime::value::Value, String> {
-    match text.strip_prefix(RICH_MARK) {
-        Some(json) => crate::native::json::parse_value(json).map(restore),
-        None => crate::native::json::parse_value(text),
-    }
-}
-
-#[cold]
-fn restore(v: fogu_core::runtime::value::Value) -> fogu_core::runtime::value::Value {
-    use fogu_core::runtime::value::{ErrorValue, Value};
-    match &v {
-        Value::List(l) => {
-            let items: Vec<Value> = l.borrow_mut().drain(..).map(restore).collect();
-            *l.borrow_mut() = items;
-        }
-        Value::Map(m) => {
-            let single = {
-                let b = m.borrow();
-                if b.len() == 1 {
-                    if let Some(Value::Str(data)) = b.get(RICH_BYTES) {
-                        use base64::Engine;
-                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()) {
-                            return Value::buffer(bytes);
-                        }
-                    }
-                    match (b.get(RICH_ERROR), b.get(RICH_FLOAT)) {
-                        (Some(Value::Str(msg)), _) => Some(Value::Error(Rc::new(ErrorValue { message: msg.to_string(), cause: Value::Nil, trace: Vec::new() }))),
-                        (_, Some(Value::Str(name))) => Some(Value::Float(match &**name {
-                            "inf" => f64::INFINITY,
-                            "-inf" => f64::NEG_INFINITY,
-                            _ => f64::NAN,
-                        })),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            };
-            if let Some(v) = single {
-                return v;
-            }
-            let items: Vec<_> = m.borrow_mut().drain().map(|(k, item)| (k, restore(item))).collect();
-            m.borrow_mut().extend(items);
-        }
-        _ => {}
-    }
-    v
-}
 
 use std::cell::Cell;
 use ahash::AHashMap as HashMap;
@@ -187,6 +76,17 @@ pub fn build() -> ModuleValue {
     // Worker(file | code, { core }): its own interpreter on its own OS thread
     #[cfg(not(target_family = "wasm"))]
     e.insert("Worker".into(), nfn_var("Worker", 1, worker::new));
+    // Channel(n): a channel that can be given to a worker (FDE M2, docs/architecture/fde-m2.md)
+    #[cfg(not(target_family = "wasm"))]
+    e.insert("Channel".into(), nfn_var("Channel", 0, |a| {
+        max_args(a, 1, "sync.Channel")?;
+        let n = match a.first() {
+            None => 0,
+            Some(Value::Int(n)) if *n >= 0 => *n as usize,
+            Some(other) => return Err(format!("sync.Channel(n) expects an int >= 0, got {}", other.to_display_string())),
+        };
+        Ok(fogu_core::runtime::shared::new_channel(n))
+    }));
     // what only the test suite reaches (FDE M3, decision Q5): a native panic, and the
     // count of worker threads still running
     #[cfg(not(target_family = "wasm"))]
@@ -534,20 +434,27 @@ mod worker {
     use crate::runtime::value::{Value, ERR_VALUE_PREFIX};
     use crate::runtime::{Interpreter, Lexer, Parser, MAIN_STACK};
 
-    type Slot = Arc<Mutex<Option<Result<String, String>>>>;
+    use fogu_core::runtime::message::Message;
 
-    /// A call: the function, its arguments (a JSON array), where the result
-    /// goes and the guard that wakes the caller's scheduler when it is there.
+    /// The calls that may wait for one worker unless `sync.Worker(…, { queue })` says
+    /// otherwise (FDE M2, decision E5).
+    const QUEUE_LIMIT: usize = 1024;
+
+    type Slot = Arc<Mutex<Option<Result<Message, String>>>>;
+
+    /// A call: the function, its arguments, where the result goes and the
+    /// guard that wakes the caller's scheduler when it is there.
     struct Call {
         name: String,
-        args: String,
+        /// The arguments, as they cross (FDE M2, `docs/architecture/fde-m2.md` §3.5).
+        args: Message,
         slot: Slot,
         #[allow(dead_code)] // held: dropping it wakes the caller, after the answer
         guard: IoGuard,
     }
 
     impl Call {
-        fn answer(self, out: Result<String, String>) {
+        fn answer(self, out: Result<Message, String>) {
             *self.slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(out);
         }
     }
@@ -654,8 +561,73 @@ mod worker {
         ch.close();
     }
 
+    /// The calls waiting for a worker, and the callers waiting for room (FDE M2,
+    /// `docs/architecture/fde-m2.md` §3.7): at most `limit` calls wait; a caller beyond
+    /// that takes a ticket and is admitted in its turn.
+    struct Queue {
+        limit: usize,
+        st: Mutex<QueueState>,
+    }
+
+    #[derive(Default)]
+    struct QueueState {
+        queued: usize,
+        waiting: std::collections::VecDeque<(u64, Arc<sched::Signal>)>,
+        next: u64,
+        /// The worker ended: how, for the callers still waiting.
+        ended: Option<String>,
+    }
+
+    impl Queue {
+        fn lock(&self) -> std::sync::MutexGuard<'_, QueueState> {
+            self.st.lock().unwrap_or_else(|p| p.into_inner())
+        }
+
+        /// The worker took a call: room for the first caller waiting.
+        fn taken(&self) {
+            let mut s = self.lock();
+            s.queued = s.queued.saturating_sub(1);
+            if let Some((_, t)) = s.waiting.front() {
+                t.wake();
+            }
+        }
+
+        /// The worker ended: every caller still waiting learns it.
+        fn end(&self, how: String) {
+            let mut s = self.lock();
+            s.ended = Some(how);
+            for (_, t) in s.waiting.iter() {
+                t.wake();
+            }
+        }
+    }
+
+    /// A caller's place in the line; given up if its task goes away first.
+    struct Ticket {
+        queue: Arc<Queue>,
+        number: u64,
+        admitted: bool,
+    }
+
+    impl Drop for Ticket {
+        fn drop(&mut self) {
+            if self.admitted {
+                return;
+            }
+            let mut s = self.queue.lock();
+            let first = s.waiting.front().is_some_and(|(n, _)| *n == self.number);
+            s.waiting.retain(|(n, _)| *n != self.number);
+            if first {
+                if let Some((_, t)) = s.waiting.front() {
+                    t.wake();
+                }
+            }
+        }
+    }
+
     pub struct WorkerValue {
         tx: Option<Sender<Call>>,
+        queue: Arc<Queue>,
         ending: Ending,
         done: std::cell::RefCell<Option<Rc<crate::runtime::value::ChanValue>>>,
         /// The worker thread's wake-up: a call, a close or this value's drop
@@ -840,13 +812,22 @@ mod worker {
             }
             other => return Err(format!("sync.Worker(file | code | fn, opts) expects a str or a function, got '{}'", other.type_name())),
         };
-        let core = match a.get(1) {
-            None | Some(Value::Nil) => None,
-            Some(Value::Map(m)) => match m.borrow().get("core") {
-                None | Some(Value::Nil) => None,
-                Some(Value::Int(n)) if *n >= 0 => Some(*n as usize),
-                Some(other) => return Err(format!("sync.Worker: 'core' must be an int >= 0, got {}", other.to_display_string())),
-            },
+        let (core, limit) = match a.get(1) {
+            None | Some(Value::Nil) => (None, QUEUE_LIMIT),
+            Some(Value::Map(m)) => {
+                let m = m.borrow();
+                let core = match m.get("core") {
+                    None | Some(Value::Nil) => None,
+                    Some(Value::Int(n)) if *n >= 0 => Some(*n as usize),
+                    Some(other) => return Err(format!("sync.Worker: 'core' must be an int >= 0, got {}", other.to_display_string())),
+                };
+                let limit = match m.get("queue") {
+                    None | Some(Value::Nil) => QUEUE_LIMIT,
+                    Some(Value::Int(n)) if *n >= 1 => *n as usize,
+                    Some(other) => return Err(format!("sync.Worker: 'queue' must be an int >= 1, got {}", other.to_display_string())),
+                };
+                (core, limit)
+            }
             Some(other) => return Err(format!("sync.Worker: options must be a map, got '{}'", other.type_name())),
         };
         if let Some(c) = core {
@@ -872,6 +853,8 @@ mod worker {
         let dir = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
 
         let (tx, rx) = channel::<Call>();
+        let queue = Arc::new(Queue { limit, st: Mutex::new(QueueState::default()) });
+        let queue_w = Arc::clone(&queue);
         let (ready_tx, ready_rx) = channel::<Result<Arc<sched::Signal>, String>>();
         // until it has started the worker is an operation in flight (it wakes this thread)
         let starting = IoGuard::new();
@@ -886,8 +869,11 @@ mod worker {
                 sched::init_main_stack(MAIN_STACK);
                 sched::mark_worker_thread();
                 // no end goes unreported (FDE M3, §3.2): a panic anywhere is `failed`
-                let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_worker(core, dir, name, code, rx, ready_tx, starting)))
+                let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_worker(core, dir, name, code, rx, &queue_w, ready_tx, starting)))
                     .unwrap_or_else(|p| End::failed(format!("the worker panicked: {}", panic_text(&*p))));
+                queue_w.end(end.describe());
+                // its shared channels learn it is gone before its creator does (FDE M2 §3.6)
+                fogu_core::runtime::shared::thread_ended();
                 finish(&ending_w, end);
             });
         if let Err(e) = spawned {
@@ -912,7 +898,7 @@ mod worker {
             Some(Err(e)) => return Err(io_err!("sync.Worker: {}", e)),
             None => return Err(io_err!("sync.Worker: the worker thread stopped while starting")),
         };
-        Ok(NativeObjectRef::new(WorkerValue { tx: Some(tx), ending, done: Default::default(), signal, core, source: file, entry }).to_value())
+        Ok(NativeObjectRef::new(WorkerValue { tx: Some(tx), queue, ending, done: Default::default(), signal, core, source: file, entry }).to_value())
     }
 
     /// The life of a worker's thread (FDE M1, M3): its program's top level, then its
@@ -926,6 +912,7 @@ mod worker {
         name: String,
         code: String,
         rx: std::sync::mpsc::Receiver<Call>,
+        queue: &Queue,
         ready_tx: Sender<Result<Arc<sched::Signal>, String>>,
         starting: IoGuard,
     ) -> End {
@@ -970,7 +957,10 @@ mod worker {
                 sched::wait_for_work(|| {
                     if next.is_none() {
                         next = match rx.try_recv() {
-                            Ok(call) => Some(Some(call)),
+                            Ok(call) => {
+                                queue.taken();
+                                Some(Some(call))
+                            }
                             Err(std::sync::mpsc::TryRecvError::Empty) => None,
                             Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
                         };
@@ -995,20 +985,17 @@ mod worker {
                 end = Some(e);
                 break;
             }
-            let Some(Some(call)) = next else { break };
+            let Some(Some(mut call)) = next else { break };
             let run = std::panic::AssertUnwindSafe(|| {
                 let f = interp.global(&call.name).ok_or_else(|| format!("the worker has no function '{}'", call.name))?;
-                let args = match super::unpack(&call.args)? {
-                    Value::List(l) => l.borrow().clone(),
+                let args = match std::mem::replace(&mut call.args, Message::Nil) {
+                    Message::List(items) => items.into_iter().map(Message::into_value).collect(),
                     _ => Vec::new(),
                 };
                 match interp.call_value(f, args, Rc::clone(&globals)) {
                     Ok(Value::Error(e)) => Err(e.message.clone()),
-                    // `return a, b`: marked, so the caller gets a tuple back
-                    Ok(Value::Tuple(t)) => {
-                        super::pack(&crate::native::util::list(t.to_vec())).map(|items| format!("{}{}", super::TUPLE_MARK, items)).map_err(|e| format!("result: {}", e))
-                    }
-                    Ok(v) => super::pack(&v).map_err(|e| format!("result: {}", e)),
+                    // a tuple (`return a, b`) stays a tuple
+                    Ok(v) => Message::from_value(&v).map_err(|e| format!("result: {}", e)),
                     Err(e) => Err(plain(e)),
                 }
             });
@@ -1035,6 +1022,7 @@ mod worker {
             }
         }
         let end = end.unwrap_or_else(End::closed);
+        queue.end(end.describe());
         // the calls it will not run: answered now, and the queue closed (a call made
         // after this is answered when its value is dropped)
         while let Ok(call) = rx.try_recv() {
@@ -1113,6 +1101,8 @@ mod worker {
                 "core" => Some(self.core.map(|c| Value::Int(c as i64)).unwrap_or(Value::Nil)),
                 "source" => Some(Value::Str(self.source.clone().into())),
                 "closed" => Some(Value::Bool(self.tx.is_none())),
+                "queued" => Some(Value::Int(self.queue.lock().queued as i64)),
+                "queue" => Some(Value::Int(self.queue.limit as i64)),
                 "done" => Some(self.done_channel()),
                 _ => None,
             }
@@ -1149,22 +1139,71 @@ mod worker {
                 let slot: Slot = Arc::new(Mutex::new(None));
                 let call = Call {
                     name: name.clone(),
-                    args: super::pack(&crate::native::util::list(rest.to_vec())).map_err(|e| format!("Worker.call {}: argument: {}", name, e))?,
+                    args: rest
+                        .iter()
+                        .map(Message::from_value)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(Message::List)
+                        .map_err(|e| format!("Worker.call {}: argument: {}", name, e))?,
                     slot: Arc::clone(&slot),
                     guard: IoGuard::new(),
                 };
-                tx.send(call).map_err(|_| io_err!("Worker.call: the worker stopped"))?;
-                self.signal.wake();
+                // room in the queue (FDE M2 §3.7): sent now; else a ticket, and sent in its turn
+                let queue = Arc::clone(&self.queue);
+                let mut ticket = {
+                    let mut s = queue.lock();
+                    if let Some(how) = &s.ended {
+                        return Err(io_err!("Worker.call {}: the worker stopped ({})", name, how));
+                    }
+                    if s.queued < queue.limit && s.waiting.is_empty() {
+                        s.queued += 1;
+                        None
+                    } else {
+                        let number = s.next;
+                        s.next += 1;
+                        s.waiting.push_back((number, sched::this_thread()));
+                        Some(Ticket { queue: Arc::clone(&queue), number, admitted: false })
+                    }
+                };
+                let mut pending = Some((call, tx.clone(), Arc::clone(&self.signal)));
+                if ticket.is_none() {
+                    let (call, tx, signal) = pending.take().expect("a call");
+                    tx.send(call).map_err(|_| io_err!("Worker.call: the worker stopped"))?;
+                    signal.wake();
+                }
                 Ok(Box::new(move || {
+                    if let Some(t) = &mut ticket {
+                        let mut s = t.queue.lock();
+                        if let Some(how) = s.ended.clone() {
+                            drop(s);
+                            pending = None;
+                            return Some(Err(io_err!("Worker.call {}: the worker stopped ({})", name, how)));
+                        }
+                        let first = s.waiting.front().is_some_and(|(n, _)| *n == t.number);
+                        if !first || s.queued >= t.queue.limit {
+                            return None;
+                        }
+                        s.waiting.pop_front();
+                        s.queued += 1;
+                        // room for the next one too: let it look
+                        if s.queued < t.queue.limit {
+                            if let Some((_, th)) = s.waiting.front() {
+                                th.wake();
+                            }
+                        }
+                        drop(s);
+                        t.admitted = true;
+                        let (call, tx, signal) = pending.take().expect("a call");
+                        if tx.send(call).is_err() {
+                            return Some(Err(io_err!("Worker.call {}: the worker stopped", name)));
+                        }
+                        signal.wake();
+                        ticket = None;
+                        return None;
+                    }
                     let out = slot.lock().unwrap_or_else(|p| p.into_inner()).take()?;
                     Some(match out {
-                        Ok(json) => match json.strip_prefix(super::TUPLE_MARK) {
-                            Some(items) => match super::unpack(items) {
-                                Ok(Value::List(l)) => Ok(Value::tuple(l.borrow().clone())),
-                                other => other,
-                            },
-                            None => super::unpack(&json),
-                        },
+                        Ok(m) => Ok(m.into_value()),
                         Err(e) => Err(io_err!("Worker.call {}: {}", name, e)),
                     })
                 }) as Poller)

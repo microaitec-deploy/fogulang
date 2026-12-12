@@ -1424,15 +1424,22 @@ impl Interpreter {
 
         let is_ready = |r: &Ready| -> bool {
             match r {
-                Ready::Recv(c) => {
-                    c.poll_timer();
-                    !c.queue.borrow().is_empty() || c.closed.get()
-                }
-                Ready::Send(c, _) => {
-                    c.closed.get() || c.queue.borrow().len() < c.capacity()
-                }
+                Ready::Recv(c) => match &c.shared {
+                    Some(core) => crate::runtime::shared::ready_recv(core),
+                    None => {
+                        c.poll_timer();
+                        !c.queue.borrow().is_empty() || c.closed.get()
+                    }
+                },
+                Ready::Send(c, _) => match &c.shared {
+                    Some(core) => crate::runtime::shared::ready_send(core),
+                    None => c.closed.get() || c.queue.borrow().len() < c.capacity(),
+                },
             }
         };
+        let any_shared = evaluated.iter().any(|r| match r {
+            Ready::Recv(c) | Ready::Send(c, _) => c.shared.is_some(),
+        });
 
         loop {
             // Uniform choice among the ready cases (like Go).
@@ -1444,17 +1451,31 @@ impl Interpreter {
                 let r = &evaluated[idx];
                 match (&cases[idx], r) {
                     (SelectCase::Recv { var, body, .. }, Ready::Recv(ch)) => {
-                        let v = match chan_recv(ch) {
-                            Ok(v) => v,
-                            Err(RecvError::Closed) => Value::Nil,
-                            Err(RecvError::Other(e)) => return Err(e),
+                        let v = match &ch.shared {
+                            // another thread may have taken it meanwhile: look again
+                            Some(core) => match crate::runtime::shared::try_recv(core) {
+                                Some(v) => v.unwrap_or(Value::Nil),
+                                None => continue,
+                            },
+                            None => match chan_recv(ch) {
+                                Ok(v) => v,
+                                Err(RecvError::Closed) => Value::Nil,
+                                Err(RecvError::Other(e)) => return Err(e),
+                            },
                         };
                         let case_env = Environment::with_parent(env.clone());
                         case_env.borrow_mut().define(var.clone(), v, false);
                         return self.exec_block(body, case_env);
                     }
                     (SelectCase::Send { body, .. }, Ready::Send(ch, v)) => {
-                        chan_push(ch, v.clone())?;
+                        match &ch.shared {
+                            Some(core) => {
+                                if !crate::runtime::shared::try_send(core, v)? {
+                                    continue;
+                                }
+                            }
+                            None => chan_push(ch, v.clone())?,
+                        }
                         return self.exec_block(body, env);
                     }
                     _ => unreachable!(),
@@ -1470,28 +1491,41 @@ impl Interpreter {
 
             // Block until some case is ready: a task parks behind one gate
             // added to every channel of the select.
-            if !can_park() {
+            if !can_park() && !any_shared {
                 self.keep_loc(|| sched::wait_until(|| evaluated.iter().any(|r| is_ready(r))))?;
                 continue;
             }
-            let gate = sched::new_local_gate();
+            // with a shared channel the gate is opened from other threads too: not local
+            let gate = if any_shared { sched::Gate::default() } else { sched::new_local_gate() };
+            let in_flight = if any_shared { Some(sched::IoGuard::new()) } else { None };
             let mut timers = Vec::new();
             for r in &evaluated {
                 match r {
-                    Ready::Recv(c) => {
-                        c.recv_waiters.add(&gate);
-                        c.note_parked();
-                        if let Some(d) = c.timer.get() {
-                            timers.push(sched::open_at(d, &gate));
+                    Ready::Recv(c) => match &c.shared {
+                        Some(core) => crate::runtime::shared::wait_recv(core, &gate),
+                        None => {
+                            c.recv_waiters.add(&gate);
+                            c.note_parked();
+                            if let Some(d) = c.timer.get() {
+                                timers.push(sched::open_at(d, &gate));
+                            }
                         }
-                    }
-                    Ready::Send(c, _) => {
-                        c.send_waiters.add(&gate);
-                        c.note_parked();
-                    }
+                    },
+                    Ready::Send(c, _) => match &c.shared {
+                        Some(core) => crate::runtime::shared::wait_send(core, &gate),
+                        None => {
+                            c.send_waiters.add(&gate);
+                            c.note_parked();
+                        }
+                    },
                 }
             }
+            // a case that became ready while the gate was being added would not open it
+            if any_shared && evaluated.iter().any(|r| is_ready(r)) {
+                gate.store(true, std::sync::atomic::Ordering::Release);
+            }
             let r = self.keep_loc(|| sched::wait_until_on(Some(&gate), || gate.load(std::sync::atomic::Ordering::Acquire)));
+            drop(in_flight);
             for k in timers {
                 sched::cancel_open_at(k);
             }
@@ -1500,6 +1534,8 @@ impl Interpreter {
             // will not take: hand it on to the next task waiting on that channel
             for r in &evaluated {
                 match r {
+                    Ready::Recv(c) if c.shared.is_some() => crate::runtime::shared::pass_on(c.shared.as_ref().expect("shared"), true),
+                    Ready::Send(c, _) if c.shared.is_some() => crate::runtime::shared::pass_on(c.shared.as_ref().expect("shared"), false),
                     Ready::Recv(c) if !c.queue.borrow().is_empty() || c.closed.get() => c.wake_receiver(),
                     Ready::Send(c, _) if c.closed.get() || c.queue.borrow().len() < c.capacity() => c.wake_sender(),
                     _ => {}
@@ -2544,7 +2580,12 @@ impl Interpreter {
 
     #[inline(never)]
     fn call_bound(&self, receiver: NativeObjectRef, method: String, arg_vals: Vec<Value>, env: Rc<RefCell<Environment>>) -> Result<Value, String> {
-        let arg_vals = lists_for_natives(arg_vals);
+        // a sized list crosses to a worker as it is (FDE M2, `docs/architecture/fde-m2.md` §3.5)
+        let arg_vals = if method == "call" && arg_vals.iter().any(|v| matches!(v, Value::Array(_))) && receiver.with_name(|n| n == "Worker") {
+            arg_vals
+        } else {
+            lists_for_natives(arg_vals)
+        };
         // methods that need the interpreter (`Agent.run`, `GrpcServer.serve`)
         if let Some(r) = crate::host::get().and_then(|h| h.intercept_method(&receiver, &method, &arg_vals, self, &env)) {
             return self.native_result(r);
@@ -3405,6 +3446,9 @@ fn chan_wait(ch: &ChanValue, waiters: &crate::runtime::value::Waiters, timer: Op
 
 /// Blocking (cooperative) send.
 pub fn chan_send(ch: &Rc<ChanValue>, v: Value) -> Result<(), String> {
+    if let Some(core) = &ch.shared {
+        return shared_send(core, &v);
+    }
     // WebAssembly: a task cannot be suspended, so sends never wait (see sched_wasm.rs)
     if cfg!(target_family = "wasm") {
         return chan_push(ch, v);
@@ -3437,6 +3481,9 @@ pub fn chan_send(ch: &Rc<ChanValue>, v: Value) -> Result<(), String> {
 
 /// Blocking (cooperative) receive.
 pub fn chan_recv(ch: &Rc<ChanValue>) -> Result<Value, RecvError> {
+    if let Some(core) = &ch.shared {
+        return shared_recv(core);
+    }
     chan_wait(ch, &ch.recv_waiters, ch.timer.get(), || {
         ch.poll_timer();
         !ch.queue.borrow().is_empty() || ch.closed.get()
@@ -3459,6 +3506,23 @@ pub fn chan_recv(ch: &Rc<ChanValue>) -> Result<Value, RecvError> {
             ch.wake_receiver();
             Err(RecvError::Closed)
         }
+    }
+}
+
+/// A `sync.Channel` (FDE M2): out of line, so a local channel's paths stay as they were.
+#[cold]
+#[inline(never)]
+fn shared_send(core: &std::sync::Arc<crate::runtime::shared::SharedChan>, v: &Value) -> Result<(), String> {
+    crate::runtime::shared::send(core, v)
+}
+
+#[cold]
+#[inline(never)]
+fn shared_recv(core: &std::sync::Arc<crate::runtime::shared::SharedChan>) -> Result<Value, RecvError> {
+    match crate::runtime::shared::recv(core) {
+        Ok(Some(v)) => Ok(v),
+        Ok(None) => Err(RecvError::Closed),
+        Err(e) => Err(RecvError::Other(e)),
     }
 }
 

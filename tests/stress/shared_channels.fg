@@ -1,0 +1,129 @@
+// Shared channels under load (FDE M2, docs/architecture/fde-m2.md §5): 4 workers whose
+// tasks take numbers from a sync.Channel and send their squares back on another, while
+// 2 tasks of this program send and one sums the answers. Each round draws the buffers
+// (0, 1 or 64), and a worker that holds a third channel is closed while the program
+// waits on it (the channel must end, not hang). A lost wake-up stops the program
+// moving: a watchdog in a worker of its own ends the process after 10 s without progress.
+//
+// FOGU_STRESS_SECONDS sets how long it runs (default 20).
+import sync from "fogu:sync"
+import fs from "fogu:fs"
+import math from "fogu:math"
+import time from "fogu:time"
+
+const seconds = int(Fogu.env["FOGU_STRESS_SECONDS"] ?? "20")
+const beat = "shared_channels.tmp.beat"
+fs.writeText(beat, "0")?
+
+// the watchdog: one call that never returns while the program moves
+const watchdog = sync.Worker("
+import fs from \"fogu:fs\"
+import time from \"fogu:time\"
+import process from \"fogu:process\"
+fn watch(file) {
+    let last = \"\"
+    let still = 0
+    while true {
+        time.delay(500ms)
+        const [now, err] = fs.readText(file)
+        if err == nil && now == \"done\" { return \"stopped\" }
+        if err == nil && now != last {
+            last = now
+            still = 0
+        } else {
+            still = still + 1
+        }
+        if still >= 20 {
+            print(\"STALL: no progress for 10 s, last beat \" + last)
+            // the process, not only this worker (FDE M3: process.exit ends the worker)
+            process.run(\"kill\", [\"-KILL\", str(process.pid)])
+        }
+    }
+}
+")?
+fg fn() { watchdog.call("watch", beat) }()
+
+const code = "
+import math from \"fogu:math\"
+import time from \"fogu:time\"
+fn serve(jobs, results) {
+    for t in 0..2 {
+        fg fn() {
+            while true {
+                let v = nil
+                if math.randomInt(0, 4) == 0 {
+                    select {
+                        case x = <-jobs: v = x
+                        case x = <-timeout(1s): v = -1
+                    }
+                    if v == -1 { continue }
+                } else {
+                    v = <-jobs
+                }
+                if v == nil { return }
+                if math.randomInt(0, 50) == 0 { time.delay(1) }
+                results <- v * v
+            }
+        }()
+    }
+    return 1
+}
+fn hold(ch) {
+    fg fn() {
+        ch <- 1
+        time.sleep(60)
+    }()
+    return 1
+}
+"
+let workers = []
+for i in 0..4 { workers.push(sync.Worker(code)?) }
+
+const n = 2000
+let expected = 0
+for i in 0..n { expected += i * i }
+const start = time.monotonic()
+let rounds = 0
+let bad = 0
+while time.monotonic() - start < seconds {
+    const sizes = [0, 1, 64]
+    const jobs = sync.Channel(sizes[math.randomInt(0, 2)])
+    const results = sync.Channel(sizes[math.randomInt(0, 2)])
+    for w in workers { w.call("serve", jobs, results)? }
+    const sent = sync.WaitGroup()
+    sent.add(2)
+    for p in 0..2 {
+        fg fn() {
+            let i = p
+            while i < n {
+                jobs <- i
+                i += 2
+            }
+            sent.done()
+        }()
+    }
+    fg fn() {
+        sent.wait()
+        close(jobs)
+    }()
+    let sum = 0
+    for k in 0..n { sum += <-results }
+    if sum != expected { bad += 1 }
+    // a worker holding a channel ends while this program waits on it
+    const held = sync.Channel(1)
+    const h = sync.Worker(code)?
+    h.call("hold", held)?
+    fg fn() {
+        time.delay(math.randomInt(0, 5))
+        h.close()
+    }()
+    let got = 0
+    for v in held { got += v }
+    if got != 1 { bad += 1 }
+    rounds += 1
+    fs.writeText(beat, str(rounds))?
+}
+fs.writeText(beat, "done")?
+for w in workers { w.close() }
+fs.remove(beat)
+print("rounds", rounds > 0, "wrong", bad)

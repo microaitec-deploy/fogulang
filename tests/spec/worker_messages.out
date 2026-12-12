@@ -1,0 +1,15 @@
+NaN inf -inf -0.0 -inf
+9007199254740993 -9223372036854775808 9223372036854775807
+true
+7 true
+[] {} [[1], {d: nil}] tuple [1, 2]
+tuple [1, 2] 3
+list false 0.10000000149011612
+duration 5s range 0..3
+error outer inner
+buffer 67108864 7
+Worker.call echo: argument: a value of type 'fn' cannot cross to another thread (numbers, text, bools, nil, buffers, lists, maps, tuples, errors and sync.Channel do)
+Worker.call echo: argument: a value of type 'struct' cannot cross to another thread (numbers, text, bools, nil, buffers, lists, maps, tuples, errors and sync.Channel do)
+Worker.call echo: argument: a value of type 'chan' cannot cross to another thread (numbers, text, bools, nil, buffers, lists, maps, tuples, errors and sync.Channel do)
+Worker.call echo: argument: a value of type 'object' cannot cross to another thread (numbers, text, bools, nil, buffers, lists, maps, tuples, errors and sync.Channel do)
+Worker.call echo: argument: a value of type 'fn' cannot cross to another thread (numbers, text, bools, nil, buffers, lists, maps, tuples, errors and sync.Channel do)

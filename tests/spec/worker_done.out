@@ -4,7 +4,7 @@ nil
 closed
 nil error: Worker.call bye: the worker exited with code 3
 exited 3 the worker exited with code 3
-nil error: Worker.call: the worker stopped
+nil error: Worker.call one: the worker stopped (exited with code 3)
 1
 exited 4
 boom: nil error: Worker.call boom: the worker panicked

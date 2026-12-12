@@ -1,0 +1,13 @@
+chan 0
+sum 4950
+in order true [9999, 9999, 9999, 9999]
+shared 7
+shared 9
+received 300
+before receive 0
+hello sent
+same true
+through a channel
+closed
+after the end [1, 2]
+5

@@ -21,6 +21,16 @@ note comes before any architectural change; nothing below is a capability until 
   same (1 MB more on `orders` at one size only, already there in 0.8.10 and not a cost per order or call). The site's server
   gains nothing from the VM (its time is in native code); no memory cost was shown. The VM stays opt-in: Linux
   and the network benchmarks are not measured.
+- **`sync.Channel(n)`** (FDE M2, `docs/architecture/fde-m2.md`): a channel that can be given to a worker — in a
+  call, its result, a list or a map, another `sync.Channel` — and that every thread uses as a `chan(n)`: send,
+  receive, `for v in ch`, `select`, `close`, `len`, a buffer of `n` (0: the send waits for its receiver). Values are
+  copied; a full channel makes the sender wait (1 000 values of 1 MB through a `sync.Channel(4)`: 15 MB peak). A
+  task waiting on one is not reported as a deadlock. When every other thread that held it has ended, it is closed.
+  About 450 000 messages a second from a worker unbuffered, 1.3 million with a buffer of 64 (macOS x86-64,
+  `bench/fde/channels.fg`). `tests/spec/shared_channel.fg`, `tests/stress/shared_channels.fg`.
+- **`sync.Worker(…, { queue: n })`**: at most `n` calls wait for a worker (1 024 by default); a call beyond that
+  waits for room, in the order the callers came. `w.queued` is how many wait, `w.queue` the limit. Before, the
+  queue had no limit. `tests/spec/worker_queue.fg`.
 - **`w.done`** on a `sync.Worker` (FDE M3, `docs/architecture/fde-m3.md`): a channel that yields once how
   the worker ended — `{ reason: "closed" | "failed" | "exited", message, code }` — and is then closed. It can be
   read in a `select` with other channels and `timeout`, and after the worker ended. A call waiting when the
@@ -74,6 +84,13 @@ note comes before any architectural change; nothing below is a capability until 
   the worker as `failed` (it used to answer and go on); `--strict` ends it as `failed`. The creator learns it on
   `w.done` and decides; a program that relied on a worker ending the whole process must now do it there.
   `tests/stress/worker_lifecycle.fg` and `worker_wakeups.fg` changed their watchdogs accordingly.
+
+- **`w.call`'s arguments and results are copied exactly, and faster** (FDE M2): no longer through JSON text. NaN,
+  the infinities, `-0.0`, a tuple inside a list, a sized list (of its kind), a duration, a range and an error's cause
+  arrive as they were sent (before: a tuple inside a list arrived as a list, a sized list as a list, and a duration
+  or a range was refused). A call with 1 MB of text: 3.4 ms → 0.19 ms; 64 KB: 192 → 16 µs; a list of 2 000
+  small maps: 1.77 → 1.34 ms (macOS x86-64, `bench/fde/calls.fg`). What cannot cross is refused as before, by
+  type. `tests/spec/worker_messages.fg`.
 
 ### Fixed
 

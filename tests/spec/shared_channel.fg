@@ -1,0 +1,146 @@
+// FDE M2 (docs/architecture/fde-m2.md): sync.Channel(n), a channel a worker can hold.
+import sync from "fogu:sync"
+import time from "fogu:time"
+
+const code = "
+fn produce(ch, n) {
+    fg fn() {
+        for i in 0..n { ch <- i }
+        close(ch)
+    }()
+    return 1
+}
+fn tagged(ch, id, n) {
+    fg fn() { for i in 0..n { ch <- [id, i] } }()
+    return 1
+}
+fn consume(ch, results) {
+    fg fn() {
+        let count = 0
+        for v in ch { count += 1 }
+        results <- count
+    }()
+    return 1
+}
+fn echo(x) { return x }
+fn pick(local, shared) {
+    let got = nil
+    select {
+        case v = <-shared: got = \"shared \" + str(v)
+        case v = <-timeout(2s): got = \"timeout\"
+    }
+    return got
+}
+fn unbuffered(ch, done) {
+    fg fn() {
+        ch <- \"hello\"
+        done <- \"sent\"
+    }()
+    return 1
+}
+fn hold(ch) {
+    fg fn() {
+        ch <- 1
+        ch <- 2
+        time.sleep(60)
+    }()
+    return 1
+}
+fn inner(outer) {
+    fg fn() {
+        const ch = <-outer
+        ch <- \"through a channel\"
+    }()
+    return 1
+}
+"
+const prelude = "import time from \"fogu:time\"\n"
+
+// a worker sends, the creator receives until close
+const ch = sync.Channel(4)
+print(typeof(ch), len(ch))
+const w1 = sync.Worker(prelude + code)?
+w1.call("produce", ch, 100)?
+let sum = 0
+for v in ch { sum += v }
+print("sum", sum)
+
+// order per sender: 4 workers, 10 000 values each
+const tags = sync.Channel(16)
+let ws = []
+for id in 0..4 {
+    const w = sync.Worker(prelude + code)?
+    w.call("tagged", tags, id, 10000)?
+    ws.push(w)
+}
+let last = [-1, -1, -1, -1]
+let inOrder = true
+for k in 0..40000 {
+    const pair = <-tags
+    const id = pair[0]
+    const i = pair[1]
+    if i != last[id] + 1 { inOrder = false }
+    last[id] = i
+}
+print("in order", inOrder, last)
+
+// select over a local and a shared channel, on the creator
+const local = chan(1)
+const shared = sync.Channel(1)
+w1.call("echo", shared)?
+shared <- 7
+select {
+    case v = <-local: print("local?", v)
+    case v = <-shared: print("shared", v)
+}
+// ... and inside a worker
+const s2 = sync.Channel(1)
+s2 <- 9
+print(w1.call("pick", nil, s2)?)
+
+// close seen by every receiver on every thread
+const work = sync.Channel(8)
+const results = sync.Channel(3)
+for i in 0..3 { ws[i].call("consume", work, results)? }
+for i in 0..300 { work <- i }
+close(work)
+let total = 0
+for i in 0..3 { total += <-results }
+print("received", total)
+
+// unbuffered: the send waits for its receiver on the other thread
+const u = sync.Channel(0)
+const done = sync.Channel(1)
+w1.call("unbuffered", u, done)?
+time.sleep(0.05)
+print("before receive", len(done))
+print(<-u, <-done)
+
+// the same channel however it arrived
+print("same", w1.call("echo", ch)? == ch)
+
+// a channel sent through a channel
+const outer = sync.Channel(1)
+const reply = sync.Channel(1)
+ws[3].call("inner", outer)?
+outer <- reply
+print(<-reply)
+
+// the other side is gone: a worker holding the channel ends, the receives end
+const g = sync.Channel(4)
+const holder = sync.Worker(prelude + code)?
+holder.call("hold", g)?
+time.sleep(0.05)
+holder.close()
+print((<-holder.done).reason)
+let got = []
+for v in g { got.push(v) }
+print("after the end", got)
+
+// a channel never shared is an ordinary channel
+const alone = sync.Channel(1)
+alone <- 5
+print(<-alone)
+
+w1.close()
+for w in ws { w.close() }

@@ -1,0 +1,71 @@
+// FDE M2 (docs/architecture/fde-m2.md §6): a message's round trip through two
+// sync.Channels to a worker and back, by payload (the cases of calls.fg), and the
+// throughput of a worker sending into this program, by buffer size. Prints one line
+// per case: the median and the best over rounds (the least µs a round trip, the most
+// messages a second).
+import sync from "fogu:sync"
+import time from "fogu:time"
+
+const rounds = int(Fogu.env["FDE_ROUNDS"] ?? "7")
+
+fn median(xs) {
+    const s = xs.sort()
+    return s[s.len() / 2]
+}
+
+const code = "
+fn echo(to, back) {
+    fg fn() { for v in to { back <- v } }()
+    return 1
+}
+fn produce(out, n) {
+    fg fn() {
+        for i in 0..n { out <- i }
+        close(out)
+    }()
+    return 1
+}
+"
+const w = sync.Worker(code)?
+const to = sync.Channel(1)
+const back = sync.Channel(1)
+w.call("echo", to, back)?
+
+fn flat(bytes) { return "x".repeat(bytes) }
+fn nested(bytes) {
+    let out = []
+    for i in 0..(bytes / 32 + 1) { out.push({ id: i, name: "n" + str(i), ok: true }) }
+    return out
+}
+for size in [8, 1024, 65536, 1048576] {
+    for kind in ["flat", "nested"] {
+        const v = kind == "flat" ? flat(size) : nested(size)
+        const n = size >= 1048576 ? 5 : size >= 65536 ? 50 : 1000
+        let per = []
+        for r in 0..rounds {
+            const t0 = time.monotonic()
+            for i in 0..n {
+                to <- v
+                <-back
+            }
+            per.push((time.monotonic() - t0) * 1000000 / n)
+        }
+        print("round trip", kind, size, "B", "·", int(median(per)), "·", int(per.sort()[0]))
+    }
+}
+
+for buffer in [0, 1, 64] {
+    const n = 100000
+    let rates = []
+    for r in 0..rounds {
+        const out = sync.Channel(buffer)
+        const t0 = time.monotonic()
+        w.call("produce", out, n)?
+        let got = 0
+        for v in out { got += 1 }
+        rates.push(n / (time.monotonic() - t0))
+    }
+    print("throughput buffer", buffer, "·", int(median(rates)), "·", int(rates.sort()[rates.len() - 1]))
+}
+close(to)
+w.close()

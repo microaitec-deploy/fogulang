@@ -4,7 +4,7 @@
 | --- | --- |
 | **Purpose** | Design of FDE's milestone M2 (`fde.md` §4: "a channel that two threads can hold, carrying copies"): `sync.Channel(n)`, the form a value takes to cross threads, the limit of a worker's call queue, and the part of M3 that waited for it (`fde-m3.md` §3.7) |
 | **Kind of change** | Architectural: a channel reachable from several threads, a new encoding of what crosses, a bound on `w.call` (`engineering-principles.md`: this note, acceptance tests written first, measurements before and after, the full suite) |
-| **Status** | **Design.** Decisions of §8 taken on 2026-12-12 |
+| **Status** | **Implemented on 2026-12-12**: tested on macOS and in a Linux VM, measured on macOS (`docs/analysis.md`, "0.8.11 — FDE M2"); `w.call` moved to messages after the measurement of §3.5. Decisions of §8 taken on 2026-12-12; E4 revised while implementing (§3.6) |
 | **Builds on** | M1 (a worker runs its scheduler), M3 (a worker's end frees what its tasks held), `fde.md` §3 (invariants) and §9 (D2, D3) |
 
 ## 1. Scope
@@ -21,8 +21,9 @@ crossing (D3), overlapping calls (M4), several processes (`fde.md` §8), a deadl
   moves the task from `PARKED` to `OPENED`, both thread-local. Giving one to a worker is an error.
 - What crosses a thread is `w.call`'s arguments and result: JSON text (`sync.rs`, `pack` / `unpack`), with
   marked maps for what JSON cannot hold (NaN, infinities, buffers, errors) and a mark for a tuple at the top.
-  A tuple inside a list arrives as a list; a sized list arrives as a plain list; `-0.0` arrives as `0`;
-  a `Duration` as its nanoseconds.
+  A tuple inside a list arrives as a list; a sized list arrives as a plain list; a `Duration` and a range
+  are refused. (*Corrected on 2026-12-12:* this line first said that `-0.0` arrived as `0` and a `Duration`
+  as its nanoseconds; checked on the build before M2, `-0.0` crossed exactly and a `Duration` was refused.)
 - A worker's calls go through an unbounded `std::sync::mpsc` queue. Each calling task waits for its own call,
   so the queue holds at most one call per calling task: with many tasks and a slow worker, without limit.
 - Waiting for another thread already exists: a task parks behind a gate that is *not* local (it stays in the run
@@ -92,12 +93,20 @@ and the exact round trips of §5 hold for both.
 
 ### 3.6 The end of a shared channel (M3's second bullet)
 
-The core counts the threads that hold a handle. A thread's handle is dropped when its last reference goes:
-the program let it go, or its worker ended and M3 freed its tasks and globals. When the count falls from two
-or more to one, the other side is gone: the channel is closed, as `close(ch)` closes it — the remaining
-values are still received, then a receive gives nil and a send is the error `send on a closed channel`. It does
-not close before it has been shared: a `sync.Channel` used on its own thread is an ordinary channel. A
-creator that sees `w.done` can rely on the count: M3 frees a worker's handles before its reason is written.
+The core keeps the threads that have held a handle and have not ended, and counts the messages carrying the
+channel. A thread that lets go of its handle still counts: it may get the channel again (a worker's function
+that took it as an argument and returned). A thread leaves when it ends — a worker's thread does so after M3
+has freed its tasks and globals, and before its reason is written. When every thread but one that held the
+channel has ended, and no message carries it, the other side is gone: the channel is closed, as `close(ch)`
+closes it — the remaining values are still received, then a receive gives nil and a send is the error `send on
+a closed channel`. It does not close before a second thread has held it: a `sync.Channel` used on its own
+thread is an ordinary channel. A creator that sees `w.done` sees the channel closed when that worker was its
+last other side.
+
+*Changed while implementing (2026-12-12):* the first version of this section closed the channel when the
+threads *holding a handle* fell to one. The first test showed why not: a worker's function that took the channel
+as an argument and returned let go of its handle, and the channel closed under its creator — the end of a
+channel depended on when a local variable was dropped. A peer is gone when its thread is.
 
 ### 3.7 The call queue of a worker
 
@@ -113,7 +122,7 @@ one call (a program that needs one sends the work through a `sync.Channel` and `
 | Change | Who could notice |
 | --- | --- |
 | `sync.Channel` (new) | nobody |
-| `w.call` arguments and results as messages (if §3.5's measurement says so) | a program that relied on today's losses: a tuple inside a list arriving as a list, a sized list as a list, `-0.0` as `0`, a `Duration` as an int. Each now arrives as it was sent |
+| `w.call` arguments and results as messages (if §3.5's measurement says so) | a program that relied on today's losses: a tuple inside a list arriving as a list, a sized list as a list. Each now arrives as it was sent; a `Duration` and a range, refused before, now cross |
 | the call queue's limit (default 1 024) | a program with more than 1 024 tasks calling one worker at once: the extra tasks wait to enqueue instead of enqueuing |
 
 ## 5. Acceptance tests (written before the code)
@@ -168,6 +177,21 @@ Taken on 2026-12-12, as recommended when this note was written. Changing one is 
 | E1 | A shared channel: a new value type, or a `ChanValue` with a shared core? | A `ChanValue` with a shared core (§3.2): every channel operation, `select` and `for` keep one code path, and `typeof` is `chan` |
 | E2 | Waiting across threads: a scheduler change (a per-thread inbox of opened gates) or the existing non-local gate with an `IoGuard`? | The existing mechanism (§3.3): no scheduler change; a waiting task's gate is looked at in each pass of its thread, which is what tasks waiting for I/O already cost |
 | E3 | What crosses beyond `fde.md`'s list | `Duration`, range, sized list (exactly), error's cause; not its trace (positions in another program) |
-| E4 | The end of a shared channel | Closed when the threads holding it fall from two or more to one (§3.6), as M3 §3.7 asks; not when the creator alone holds a channel it has not shared yet |
+| E4 | The end of a shared channel | Closed when every thread but one that held it has ended and no message carries it (§3.6), as M3 §3.7 asks ("every peer on the other side is gone"); not before a second thread has held it. Revised on 2026-12-12 from "holding a handle" (§3.6) |
 | E5 | The call queue's default limit | 1 024: far above any calling pattern of the repository (the most is 8 tasks per worker), finite. An option of `sync.Worker` (`queue`) |
 | E6 | Timeout and cancellation of one call | Not in M2: a `sync.Channel` with `select` covers it; revisit with M4 |
+
+## 9. Implementation (2026-12-12)
+
+- Messages: `crates/fogu-core/src/runtime/message.rs` (`Message::from_value`, `into_value`); `w.call` encodes its
+  arguments and its result with them, and the JSON encoding of `sync.rs` was removed (§3.5's measurement:
+  `docs/analysis.md`).
+- The shared core: `crates/fogu-core/src/runtime/shared.rs`. A `ChanValue` with `shared: Some(core)` sends its
+  operations there through cold functions of `interpreter.rs`, so a local channel's path gains one branch. A message
+  carrying a channel holds an `InTransit` count; each thread keeps one handle per core (a registry of weak
+  references) and the list of cores it held, which it leaves when it ends (`shared::thread_ended`, called by the
+  worker before its end is published).
+- Waiting: non-local gates and an `IoGuard` (E2); a woken receiver that finds the value taken by another thread
+  passes the wake-up on (`pass_on`). The scheduler was not changed.
+- The queue: `{ queue: n }`, tickets served in order; a call made after the worker ended says how it ended.
+- Tests and measurements: `docs/analysis.md`, "0.8.11 — FDE M2". Linux hardware and ARM64 are pending.

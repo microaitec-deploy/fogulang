@@ -50,6 +50,17 @@ pub fn add_timer(deadline: Instant) {
 
 pub fn wake() {}
 
+/// One thread only on WebAssembly: there is no other thread to wake.
+pub struct Signal;
+
+impl Signal {
+    pub fn wake(&self) {}
+}
+
+pub fn this_thread() -> std::sync::Arc<Signal> {
+    std::sync::Arc::new(Signal)
+}
+
 /// Work "off the thread" runs inline on WebAssembly.
 pub struct IoGuard(());
 

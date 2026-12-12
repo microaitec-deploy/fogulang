@@ -1,0 +1,5 @@
+limit 2 queued 0
+most waiting true answers [0, 1, 2, 3, 4, 5, 6, 7]
+default 1024
+4 error: Worker.call slow: the worker stopped (failed: the worker panicked: boom)
+failed
