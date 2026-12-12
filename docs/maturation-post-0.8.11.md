@@ -158,11 +158,15 @@ Only what has evidence that can be pointed at. This table is updated when eviden
 
 | Capability | Level | Evidence | Missing for the next level |
 |---|---|---|---|
-| Engines agree on the conformance suite | N1 | `tests/spec`: every program on the three engines (306 programs; Linux x86-64 and macOS) | the contract; the differential suite in CI |
+| Engines agree on the conformance suite | N1 | `tests/spec`: every program on the three engines (308 programs; Linux x86-64 and macOS) | a workflow that runs it on every push (`.github/workflows/test.yml`, written, not yet run) |
+| Engines agree on the contract cases | N1 | `tests/contract`: 211 cases, four runs each, the same on macOS and Linux x86-64; one difference found and fixed (D-01) | ARM64, Windows; the decisions of `semantic-contract.md` §9 |
 | Engines agree on generated programs | N1 | `tests/stress/engines_diff.py` (deterministic programs; no tasks, clock or I/O) | concurrency and I/O in the comparison; a recorded campaign per release |
-| M1 tasks between calls, M2 channels, M3 `w.done`, `supervisor` 0.1.0 | N1, with one N2 run on the JIT | `tests/spec`, `tests/stress`; `tests/apps/ledger`: 30 min, 1 000 movements/s, 366 induced crashes, nothing lost or applied twice (macOS, JIT, a loaded machine) | the same run on the interpreter and the VM; hours; native Linux and ARM64; latency on a quiet machine |
+| M1 tasks between calls, M2 channels, M3 `w.done`, `supervisor` 0.1.0 | N1, with N2 runs on the JIT and the interpreter | `tests/spec`, `tests/stress`; `tests/apps/ledger`: 30 min, 1 000 movements/s, a crash every 5 s, nothing lost or applied twice, on the JIT (366 crashes) and on the interpreter (349), macOS, a loaded machine | the VM; hours; native Linux and ARM64; latency on a quiet machine; I/O faults and hung workers ([architecture/fault-harness.md](architecture/fault-harness.md) §5) |
 | Send on a channel whose peer is gone | Unspecified | ends the sending task and cannot be handled (found by the ledger) | a decision and a design note |
-| FNI (pointers, addresses, C structs by pointer) | N1 | `tests/spec` | negative tests and fuzzing at the boundary; real C libraries |
-| `hardware` library: `serial`, `modbus`, `usb`, HDMI CEC | N1 | its tests (virtual serial pairs, a Modbus simulator) | the fault harness; physical devices |
-| Libraries of `../libs` | N1 each, by its own tests | per library | `gpio` and `mqtt-broker` had tests failing under absolute `const` (0.8.9); use in real applications |
-| Native Linux, ARM64 | not classified | release builds exist for both; the suite ran on Linux x86-64 in a virtual machine | runs on real hardware |
+| FNI (pointers, addresses, C structs by pointer) | N1 | `tests/spec` (libc and libm only) | negative tests and fuzzing at the boundary; real C libraries |
+| `hardware` library: `serial`, `modbus` | N1 | its tests (virtual serial pairs, a Modbus simulator), six fault cases on the three engines; a real virtual COM port opened, read and written on macOS | the fault scenarios 2 to 4; a device that answers; unplugging |
+| `hardware` library: `usb` | N1 | a real device listed, opened, its interfaces and endpoints read, closed (ST-Link, macOS) | transfers; unplugging; Linux |
+| `hardware` library: HDMI CEC | N1 | its tests against a fake `cec-client` | a real adapter |
+| Libraries `gpio`, `mqtt-broker`, `desktop`, `mcu`, `fpga`, `robotics` | N1 each, by its own tests | all pass on 0.8.12 after the fixes for absolute `const` (the first five had failing tests) | use in real applications; `mqtt-broker` against Paho and mosquitto (skipped: not installed) |
+| Libraries `anydoc`, `datascience`, `face` | not classified on macOS | no native library for macOS in the package: their tests cannot run here | a macOS build, or runs on Linux |
+| Native Linux, ARM64 | not classified | release builds exist for both; the suites ran on Linux x86-64 in a virtual machine | runs on real hardware (the test workflow's runners are a first step) |

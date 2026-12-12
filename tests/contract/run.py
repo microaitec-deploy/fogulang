@@ -63,7 +63,7 @@ def main():
     only = [a for a in args if not a.startswith("--")]
     bad = total = 0
     for name in sorted(os.listdir(HERE)):
-        if not name.endswith(".fg") or (only and name[:-3] not in only and not any(o in name for o in only)):
+        if not name.endswith(".fg") or name.startswith(".") or (only and name[:-3] not in only and not any(o in name for o in only)):
             continue
         rows = []
         with tempfile.TemporaryDirectory() as tmp:

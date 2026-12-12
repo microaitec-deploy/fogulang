@@ -309,8 +309,13 @@ Draft:
 | `tests/stress/engines_diff.py` (generated programs × 5 runs) | numeric code, loops, recursion, strings, lists, maps, structs, closures, errors; stdout, stderr, exit code | tasks, channels, workers, the clock, I/O; return annotations that fail (D-01 was not found by it) |
 | `tests/contract` (211 cases × 4 runs) | the seven domains, one behaviour a case | anything that depends on timing; modules of the standard library beyond `int float str json fs sync time math`; `--strict`; Linux and ARM64 |
 
-Not exercised anywhere yet, as far as this inventory knows: the contract cases on Linux
-and ARM64 (the runs above were on macOS x86-64); a differential comparison of programs
+Platforms: the 211 cases were run on macOS x86-64 and on Linux x86-64 (Ubuntu in a virtual
+machine, the code of 0.8.12): what the interpreter prints and how each case ends are the
+same on both, case by case; the only difference there was D-01, which that build still had.
+`engines_diff.py`, seeds 1 to 300 on macOS with the fix: 0 programs differ.
+
+Not exercised anywhere yet, as far as this inventory knows: the contract cases on ARM64
+and on Windows; a differential comparison of programs
 with tasks, channels and workers generated at random; error lines of every kind of error
 (D-01 was found by the first case that looked at one).
 
