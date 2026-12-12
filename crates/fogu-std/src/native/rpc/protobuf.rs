@@ -188,7 +188,32 @@ pub(crate) fn message_from_value(desc: MessageDescriptor, v: &Value) -> Result<D
     let mut de = serde_json::Deserializer::from_str(&json);
     let m = DynamicMessage::deserialize(desc, &mut de).map_err(|e| io_err!("protobuf: {}", e))?;
     de.end().map_err(|e| io_err!("protobuf: {}", e))?;
+    check_required(&m)?;
     Ok(m)
+}
+
+/// A proto2 message is complete only with every `required` field set, in it and in the
+/// messages it holds: neither written nor read otherwise.
+pub(crate) fn check_required(m: &DynamicMessage) -> Result<(), String> {
+    use prost_reflect::{Cardinality, ReflectMessage, Value as Pv};
+    let desc = m.descriptor();
+    for f in desc.fields() {
+        if f.cardinality() == Cardinality::Required && !m.has_field(&f) {
+            return Err(io_err!("protobuf: {}: the required field '{}' is missing", desc.full_name(), f.name()));
+        }
+    }
+    fn inside(v: &Pv) -> Result<(), String> {
+        match v {
+            Pv::Message(m) => check_required(m),
+            Pv::List(l) => l.iter().try_for_each(inside),
+            Pv::Map(mm) => mm.values().try_for_each(inside),
+            _ => Ok(()),
+        }
+    }
+    for (_, v) in m.fields() {
+        inside(v)?;
+    }
+    Ok(())
 }
 
 /// A message → a Fogu map; `o` holds the `decode` options (defaults, protoNames, enumNumbers).
@@ -212,7 +237,9 @@ pub(crate) fn encode_message(m: &DynamicMessage) -> Vec<u8> {
 
 /// Decodes bytes as a message of type `desc`.
 pub(crate) fn decode_message(desc: MessageDescriptor, data: &[u8]) -> Result<DynamicMessage, String> {
-    DynamicMessage::decode(desc, data).map_err(|e| io_err!("protobuf: cannot decode {}: {}", "message", e))
+    let m = DynamicMessage::decode(desc, data).map_err(|e| io_err!("protobuf: cannot decode {}: {}", "message", e))?;
+    check_required(&m)?;
+    Ok(m)
 }
 
 impl FoguObject for Schema {
@@ -269,14 +296,14 @@ impl FoguObject for Schema {
                 max_args(a, 3, "decode")?;
                 let desc = self.message(&str_arg(a, 0, "decode")?)?;
                 let data = bytes_of(a.get(1).unwrap_or(&Value::Nil), "decode")?;
-                let m = DynamicMessage::decode(desc, data.as_slice()).map_err(|e| io_err!("protobuf: cannot decode: {}", e))?;
+                let m = decode_message(desc, data.as_slice())?;
                 self.to_value(&m, a.get(2))
             }
             // toJson(type, bytes) → str (proto3 JSON) · fromJson(type, str) → bytes
             "toJson" => {
                 let desc = self.message(&str_arg(a, 0, "toJson")?)?;
                 let data = bytes_of(a.get(1).unwrap_or(&Value::Nil), "toJson")?;
-                let m = DynamicMessage::decode(desc, data.as_slice()).map_err(|e| io_err!("protobuf: cannot decode: {}", e))?;
+                let m = decode_message(desc, data.as_slice())?;
                 serde_json::to_string(&m).map(Value::str).map_err(|e| io_err!("protobuf: {}", e))
             }
             "fromJson" => {
@@ -284,6 +311,7 @@ impl FoguObject for Schema {
                 let text = str_arg(a, 1, "fromJson")?;
                 let mut de = serde_json::Deserializer::from_str(&text);
                 let m = DynamicMessage::deserialize(desc, &mut de).map_err(|e| io_err!("protobuf: {}", e))?;
+                check_required(&m)?;
                 Ok(bytes_value(m.encode_to_vec()))
             }
             // validate(type, map) → true or error value

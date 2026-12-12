@@ -24,6 +24,14 @@ Maturation, not features ([docs/maturation-post-0.8.11.md](docs/maturation-post-
   rollback fails). `fogu:orm` is covered, and so is the direct HTTP server of Linux, where one task serves many
   requests. Reported by two applications ([docs/field-reports.md](docs/field-reports.md) §3.2). Test
   `sql_tx_task_end`.
+- **`fogu:protobuf` wrote and read proto2 messages without their `required` fields.** `encode`, `validate` and
+  `fromJson` accepted a map without a `required` field, and `decode` / `toJson` accepted such bytes. All five now
+  give an error value (`protobuf: Item: the required field 'id' is missing`), also when the incomplete message is
+  inside another (a field, a list, a map); `fogu:grpc` uses the same check, so an incomplete proto2 message is refused there too. proto3 is unchanged. A program that was writing incomplete messages without noticing now gets the error. Reported by an
+  application ([docs/field-reports.md](docs/field-reports.md), B2). Test `protobuf_required`.
+- **`web.text(buffer)` and `http.text(buffer)` sent the buffer's description.** The body was the text
+  `<buffer 4 bytes: 00 ff 80 0a>`. The buffer's bytes are now the body, as they are, with the text content type.
+  Reported by an application ([docs/field-reports.md](docs/field-reports.md), B6). Test `web_text_buffer`.
 
 ### Added
 

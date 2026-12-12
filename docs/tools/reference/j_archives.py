@@ -59,7 +59,7 @@ print(zip.gunzip(zip.gzip("hello hello hello"))?)
                     ("protobuf.parse(source, { name, imports: { \"file.proto\": source } })", "ProtoSchema · error", "Google's well-known types are built in."),
                     ("protobuf.loadDescriptor(path | bytes)", "ProtoSchema · error", "A FileDescriptorSet (<code>protoc --descriptor_set_out</code>, <code>buf build</code>)."),
                     ("schema.messages · schema.enums · schema.services", "list", "Services: <code>{ name, methods: [{ name, input, output, clientStreaming, serverStreaming }] }</code>."),
-                    ("schema.encode(type, map) · schema.decode(type, bytes, { defaults, protoNames, enumNumbers })", "buffer · map", "Unknown fields and wrong types are error values."),
+                    ("schema.encode(type, map) · schema.decode(type, bytes, { defaults, protoNames, enumNumbers })", "buffer · map", "Unknown fields and wrong types are error values; so is a proto2 message without one of its <code>required</code> fields, written or read."),
                     ("schema.toJson(type, bytes) · schema.fromJson(type, json) · schema.validate(type, map)", "", "proto3 JSON."),
                     ("schema.fields(type) · schema.enumValues(enum)", "list · map", "<code>[{ name, jsonName, number, type, repeated, map }]</code>."),
                     ("schema.descriptor() · schema.saveDescriptor(path)", "buffer · nil", ""),

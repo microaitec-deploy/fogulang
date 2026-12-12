@@ -687,6 +687,13 @@ pub(crate) fn response_opts(content_type: &str, args: &[Value]) -> Result<(i64, 
     Ok((status, headers))
 }
 
+/// `text(buffer)` / `html(buffer)`: the bytes are the text, sent as they are.
+pub(crate) fn buffer_response(content_type: &str, args: &[Value]) -> Result<Value, String> {
+    let body = crate::native::util::bytes_of(&args[0], "text")?;
+    let (status, headers) = response_opts(content_type, args)?;
+    Ok(NativeObjectRef::new(BytesResponse { status, headers, body }).to_value())
+}
+
 fn response(body: String, content_type: &str, args: &[Value]) -> Result<Value, String> {
     let (status, headers) = response_opts(content_type, args)?;
     Ok(NativeObjectRef::new(ResponseValue { status, headers, body }).to_value())
@@ -707,6 +714,7 @@ pub fn build() -> ModuleValue {
         nfn_opts("text", |args| {
             let body = match &args[0] {
                 Value::Str(s) => s.clone(),
+                Value::Buffer(_) => return buffer_response("text/plain; charset=utf-8", args),
                 other => other.to_display_string().into(),
             };
             response(body.into_string(), "text/plain; charset=utf-8", args)

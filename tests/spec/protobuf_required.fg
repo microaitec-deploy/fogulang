@@ -1,0 +1,28 @@
+// A proto2 message is complete only with its `required` fields: not written, not read, not valid without them
+import protobuf from "fogu:protobuf"
+
+const s = protobuf.parse("syntax = \"proto2\"; message Item { required string id = 1; optional int32 n = 2; } message Box { optional Item one = 1; repeated Item many = 2; map<string, Item> named = 3; }")?
+
+// complete: as before
+const ok = s.encode("Item", { id: "a", n: 1 })?
+print("complete:", ok.hex(), s.decode("Item", ok)?, s.validate("Item", { id: "a" }))
+
+// the required field is missing
+const [enc, e1] = s.encode("Item", { n: 1 })
+print("encode:", enc, e1)
+print("validate:", s.validate("Item", { n: 1 }))
+print("decode:", s.decode("Item", bytes("1001", "hex")))
+print("toJson:", s.toJson("Item", bytes("1001", "hex")))
+print("fromJson:", s.fromJson("Item", "{\"n\": 1}"))
+
+// … inside another message: a field, a list, a map
+print("field:", s.validate("Box", { one: { n: 1 } }))
+print("list:", s.validate("Box", { many: [{ id: "a" }, { n: 2 }] }))
+print("map:", s.validate("Box", { named: { k: { n: 3 } } }))
+print("all there:", s.validate("Box", { one: { id: "a" }, many: [{ id: "b" }], named: { k: { id: "c" } } }))
+// bytes of a Box whose Item has no id: 0a 02 10 01
+print("decode inside:", s.decode("Box", bytes("0a021001", "hex")))
+
+// proto3 has no required fields: an empty message is complete
+const s3 = protobuf.parse("syntax = \"proto3\"; message P { string id = 1; }")?
+print("proto3:", s3.encode("P", {})?.hex() == "", s3.validate("P", {}))

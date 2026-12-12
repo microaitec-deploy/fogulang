@@ -1,0 +1,6 @@
+web raw: 200 text/plain; charset=utf-8 4 true
+web utf: 201 1 text/plain; charset=utf-8 olá
+web str: 200 text/plain; charset=utf-8 olá
+web num: 42
+http raw: 200 text/plain; charset=utf-8 4 true
+http utf: olá

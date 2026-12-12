@@ -121,6 +121,7 @@ pub fn build() -> ModuleValue {
         fogu_http::nfn_opts("text", |args| {
             let body = match &args[0] {
                 Value::Str(s) => s.clone(),
+                Value::Buffer(_) => return fogu_http::buffer_response("text/plain; charset=utf-8", args),
                 other => other.to_display_string().into(),
             };
             web_response(body.into_string(), "text/plain; charset=utf-8", args)

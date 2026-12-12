@@ -1,0 +1,12 @@
+complete: 0a01611001 {id: a, n: 1} true
+encode: nil error: protobuf: Item: the required field 'id' is missing
+validate: error: protobuf: Item: the required field 'id' is missing
+decode: error: protobuf: Item: the required field 'id' is missing
+toJson: error: protobuf: Item: the required field 'id' is missing
+fromJson: error: protobuf: Item: the required field 'id' is missing
+field: error: protobuf: Item: the required field 'id' is missing
+list: error: protobuf: Item: the required field 'id' is missing
+map: error: protobuf: Item: the required field 'id' is missing
+all there: true
+decode inside: error: protobuf: Item: the required field 'id' is missing
+proto3: true true

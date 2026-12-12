@@ -1,0 +1,26 @@
+// text(buffer): the bytes are the text, sent as they are (not the buffer's description)
+import http from "fogu:http"
+import web from "fogu:web"
+
+const raw = bytes("00ff800a", "hex")
+const utf = bytes("olá")
+
+const app = web.app()
+app.get("/raw", (ctx) => web.text(raw))
+app.get("/utf", (ctx) => web.text(utf, { status: 201, headers: { "x-a": "1" } }))
+app.get("/str", (ctx) => web.text("olá"))
+app.get("/num", (ctx) => web.text(42))
+app.listen(18611, { quiet: true })?
+const a = http.get("http://127.0.0.1:18611/raw")?
+print("web raw:", a.status, a.headers["content-type"], len(a.bytes()), a.bytes() == raw)
+const b = http.get("http://127.0.0.1:18611/utf")?
+print("web utf:", b.status, b.headers["x-a"], b.headers["content-type"], b.body)
+const c = http.get("http://127.0.0.1:18611/str")?
+print("web str:", c.status, c.headers["content-type"], c.body)
+print("web num:", http.get("http://127.0.0.1:18611/num")?.body)
+
+http.serve(18612, (req) => req.path == "/raw" ? http.text(raw) : http.text(utf), { quiet: true })?
+const d = http.get("http://127.0.0.1:18612/raw")?
+print("http raw:", d.status, d.headers["content-type"], len(d.bytes()), d.bytes() == raw)
+print("http utf:", http.get("http://127.0.0.1:18612/utf")?.body)
+Fogu.exit(0)

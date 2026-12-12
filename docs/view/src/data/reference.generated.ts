@@ -2540,7 +2540,7 @@ export const REFERENCE: Record<string, RefData> = {
      [
       "http.text(body, opts?) · http.json(value, opts?) · http.html(body, opts?) · http.bytes(buffer, opts?)",
       "Response",
-      "<code>opts: { status, headers }</code>; <code>bytes</code> also takes <code>type</code> (the content type, <code>application/octet-stream</code> by default) and sends the bytes as they are."
+      "<code>opts: { status, headers }</code>; <code>bytes</code> also takes <code>type</code> (the content type, <code>application/octet-stream</code> by default) and sends the bytes as they are. <code>text(buffer)</code> sends the buffer's bytes as the text (so does <code>web.text</code>)."
      ]
     ],
     "example": "import http from \"fogu:http\"\n\nhttp.serve(8080, (req) => {\n    if req.path == \"/hello\" {\n        return http.json({ hello: \"world\", method: req.method })\n    }\n    return http.text(\"not found\", { status: 404 })\n})\nFogu.signal.wait()    // serves requests until Ctrl+C / SIGTERM"
@@ -5694,7 +5694,7 @@ export const REFERENCE: Record<string, RefData> = {
      [
       "schema.encode(type, map) · schema.decode(type, bytes, { defaults, protoNames, enumNumbers })",
       "buffer · map",
-      "Unknown fields and wrong types are error values."
+      "Unknown fields and wrong types are error values; so is a proto2 message without one of its <code>required</code> fields, written or read."
      ],
      [
       "schema.toJson(type, bytes) · schema.fromJson(type, json) · schema.validate(type, map)",

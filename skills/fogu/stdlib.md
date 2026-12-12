@@ -1791,7 +1791,7 @@ An HTTP server — one handler for every request, or a map of routes, WebSocket 
 - `req.cookies · req.signedCookies(secret) · http.cookie(name, value, opts)` → map · str — The request's cookies (values decoded); `signedCookies` keeps only those signed with `secret` (see `web.setCookie`). `http.cookie` makes a `Set-Cookie` line; several go out as a list: `headers: { "set-cookie": [a, b] }`.
 - `req.header(name) · req.json() · req.form({ toDisk }) · req.bytes() · req.protobuf(schema, message)` — `form()`: urlencoded and multipart bodies. `form({ toDisk: dir })` — and any body that went to disk — reads a multipart body in 64 KiB blocks and writes each file part into `dir` as it is read (an `UploadedFile` with `path`; `save` moves it); text fields stay in memory (1 MiB each).
 - `req.stream({ lines }) · req.save(path) · req.size · req.spooled · req.bodyPath` → ReadStream · str — The body as a stream (`for chunk in req.stream()`, `read`, `pipe`), or into a file (a body on disk is moved there). `spooled`: whether it went to disk (`bodyToDisk`).
-- `http.text(body, opts?) · http.json(value, opts?) · http.html(body, opts?) · http.bytes(buffer, opts?)` → Response — `opts: { status, headers }`; `bytes` also takes `type` (the content type, `application/octet-stream` by default) and sends the bytes as they are.
+- `http.text(body, opts?) · http.json(value, opts?) · http.html(body, opts?) · http.bytes(buffer, opts?)` → Response — `opts: { status, headers }`; `bytes` also takes `type` (the content type, `application/octet-stream` by default) and sends the bytes as they are. `text(buffer)` sends the buffer's bytes as the text (so does `web.text`).
 
 ```fogu
 import http from "fogu:http"
@@ -4451,7 +4451,7 @@ Protocol Buffers without code generation: `.proto` files are compiled at run tim
 - `protobuf.parse(source, { name, imports: { "file.proto": source } })` → ProtoSchema · error — Google's well-known types are built in.
 - `protobuf.loadDescriptor(path | bytes)` → ProtoSchema · error — A FileDescriptorSet (`protoc --descriptor_set_out`, `buf build`).
 - `schema.messages · schema.enums · schema.services` → list — Services: `{ name, methods: [{ name, input, output, clientStreaming, serverStreaming }] }`.
-- `schema.encode(type, map) · schema.decode(type, bytes, { defaults, protoNames, enumNumbers })` → buffer · map — Unknown fields and wrong types are error values.
+- `schema.encode(type, map) · schema.decode(type, bytes, { defaults, protoNames, enumNumbers })` → buffer · map — Unknown fields and wrong types are error values; so is a proto2 message without one of its `required` fields, written or read.
 - `schema.toJson(type, bytes) · schema.fromJson(type, json) · schema.validate(type, map)` — proto3 JSON.
 - `schema.fields(type) · schema.enumValues(enum)` → list · map — `[{ name, jsonName, number, type, repeated, map }]`.
 - `schema.descriptor() · schema.saveDescriptor(path)` → buffer · nil
