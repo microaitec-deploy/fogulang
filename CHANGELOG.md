@@ -19,6 +19,10 @@ Maturation, not features ([docs/maturation-post-0.8.11.md](docs/maturation-post-
 
 ### Added
 
+- `tests/apps/ledger` ran 30 minutes on the interpreter and on the VM as it had on the JIT (1 000 movements a second,
+  a crash every 5 s: 349 and 372 crashes, none lost, applied twice or wrong; macOS, a loaded machine).
+- `.github/workflows/test.yml`: the tests, the contract cases and the generated programs on Linux x86-64, Linux
+  ARM64 and macOS ARM64. `docs/architecture/fault-harness.md`: the design of the fault harness.
 - `docs/maturation-post-0.8.11.md`: how the cycles after 0.8.11 are governed (levels of evidence per capability,
   exit criteria, order of work, gates before the next expansion).
 - `docs/semantic-contract.md` and `tests/contract`: what a program does on each engine, observed case by case
