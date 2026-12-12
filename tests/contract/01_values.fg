@@ -88,7 +88,7 @@ print(xs[2])
 //## V-31 language | negative list indices count from the end
 const xs = [1, 2, 3]
 print(xs[-1], xs[-3])
-//## V-32 language | maps keep insertion order
+//## V-32 language | the order of a map's keys
 let m = { z: 1, a: 2 }
 m.k = 3
 m.z = 9

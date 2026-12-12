@@ -96,7 +96,7 @@ Observed, the same on the three engines, **not decided** (the spec is silent or 
 | O-05 | `int()` of NaN, infinity or a float out of range ends the program (it is not an error value, unlike `int("x")`) | Should both fail the same way? |
 | O-06 | `let x: uint8 = 255` then `x = x + 1` prints 256: the annotation of a local is checked when it is declared, not when it is assigned | Is a local's annotation a check of the first value only? |
 | O-07 | `2s + 1` is refused; `2s * 2` is 4s | which duration arithmetic exists |
-| O-08 | Spec §8.3 says maps print in insertion order nowhere; they print sorted by key | write the rule (`CLAUDE.md`: "map iteration is ordered") |
+| O-08 | A map prints, and gives its keys, sorted by key, not in the order they were inserted; the spec (§8.3) does not say which | write the rule |
 | O-09 | How floats print (`1e21`, `1e-7`, `100000000000000000000.0`, `-0.0`, `NaN`, `inf`) | Runtime or language? Programs compare printed output |
 
 ### 4.2 Numeric limits: what was observed
