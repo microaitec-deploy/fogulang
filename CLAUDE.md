@@ -90,7 +90,7 @@ Environment: `FOGU_HOME` (default `~/.fogu`), `NO_COLOR`, `FOGU_JIT=0`,
   - `host.rs`: the `Host` trait the standard library implements — `install` (modules and
     the `Fogu` global), `intercept` / `intercept_method` (calls that need the interpreter:
     `fogu:vm`, servers running Fogu handlers, `cron.tick`, `Agent.run`…) and
-    `before_call` (the HTTP server serves queued requests). The interpreter never names
+    `before_call` (the HTTP server starts its pump task). The interpreter never names
     a stdlib module.
 - `crates/fogu-std` — the standard library, `src/native/<area>/`: `base` (time sync cron
   log regex crypto vm `fogu_global` signal host cli ffi + the generated `ffi_calls.rs`),
@@ -211,9 +211,11 @@ Environment: `FOGU_HOME` (default `~/.fogu`), `NO_COLOR`, `FOGU_JIT=0`,
   `sched::wake()`, so the scheduler sleeps on a condvar instead of polling.
 - Since `Value` is not `Send`, modules with threads (`http`, `web`, `cron`)
   never call Fogu code off the main thread: they talk through channels. The HTTP
-  server sets an atomic flag and wakes the scheduler; `Host::before_call` and a pump
-  task (`http::serve_pending`) start each request's handler in its own `fg` task, so
-  requests are served even while the program waits in `time.delay` or on a channel.
+  server sets an atomic flag and wakes the scheduler; a pump task (`http::serve_pending`)
+  starts each request's handler in its own `fg` task when the running task waits or ends, so
+  requests are served while the program waits in `time.delay` or on a channel. A call is
+  not a place where a handler starts (`Host::before_call` → `http::at_call` only makes sure
+  the pump exists; `docs/architecture/http-handler-start.md`).
 - A native function that only takes and returns numbers and cannot fail may get a typed entry:
   `util::with_typed(nfn(...), TypedNative { params, ret, entry })`, where `entry` is an
   `extern "C" fn` over `i64` / `f64` / `u8` computing exactly the same. Compiled code then calls it

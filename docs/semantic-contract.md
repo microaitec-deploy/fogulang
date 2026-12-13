@@ -250,6 +250,14 @@ Observed, not decided:
 |---|---|---|
 | O-21 | A struct instance or a function given to `w.call` **ends the program** (`cannot cross to another thread`), while every other failure of a call is an error value | programming error (as now) or error value? |
 | O-22 | "A new task runs at once until it first waits" and "ready tasks run in the order they became ready" are what programs see (their output depends on it) | Language guarantees, or only what this scheduler does (Runtime)? A program must not depend on what is not guaranteed |
+| O-23 | Until 2026-12-12 an HTTP handler of the threaded server path (Windows, macOS) could start inside a call of the running task, and whether it did depended on the engine (`docs/field-reports.md` §3.1). The working tree starts handlers only where a task waits or ends (`docs/architecture/http-handler-start.md`) | Adopt the proposal below as contract? |
+
+**Proposal for O-23 (not adopted):** entering an ordinary call is not, by itself, a point
+where execution passes to another task. Execution passes at the suspension points the
+runtime recognises, where other ready tasks may advance. Execution is not preempted by
+time. Every supported execution path keeps this, whatever the engine and the platform.
+Still open with it: the list of suspension points, and the order guaranteed when several
+tasks are ready (O-22).
 
 Not inventoried here because it depends on timing or on the machine: fairness under load,
 the order between a worker's answer and a timer, what `timeout` interrupts, how many cores

@@ -41,7 +41,7 @@ means nobody ran it on this side.
 
 | Item | From | Status | What was seen |
 |---|---|---|---|
-| A call inside `x = x + f()` loses updates in HTTP handlers | GTFS-RT B5 | cause identified (the threaded server path starts handlers at calls); no fix, a decision first | see §3.1 |
+| A call inside `x = x + f()` loses updates in HTTP handlers | GTFS-RT B5 | fix implemented in the working tree (handlers start only where a task waits or ends); validated on macOS and Linux x86-64, three engines; not committed, not published, not validated on Windows | see §3.1 |
 | A task that computes stops the others for as long as it runs | FoguDB R4, FoguIAM L3c, GTFS-RT L1 | measured | the cooperative model as documented: a 156 ms computation pauses the others 156 ms (JIT), 3 641 ms on the interpreter. `sync.Worker` is the answer today |
 | Two tasks that hand the turn to each other through a channel keep a third one out | FoguDB C2 (second report, 0.8.11, Windows 11) | not reproduced here | nine shapes on 0.8.12, macOS x86-64 (interpreter, JIT, VM) and Linux x86-64 (JIT): buffered and unbuffered channels, 200 000–300 000 rounds; a third task on a 1 ms timer, on a channel, yielding with `Fogu.sleep(0ms)`, reading a file, making an HTTP request. The third task always advanced (on a 1 ms timer: once a millisecond, longest pause 1–3 ms; one pause of 41 ms on a desktop in use). The report's own program (`inventario/vez.fg`) was not available; Windows was not tried. Open: is it Windows only, 0.8.11 only, or a shape not tried |
 | `f()?.method()` does not open the `(value, error)` pair | GTFS-RT B9 | reproduced | `pair()?.k` gives `1`, `pair()?.has("k")` stops with `access '.has' not applicable to 'tuple'`; the same on the three engines; `(pair()?).has("k")` works. The application's second report found the rule (`inventario/par.fg`): `f()?.field` and `f()?["field"]` open the pair, no `f()?.method()` does, on maps, lists and text. In the code the rule exists for fields only: `?.` is the optional-access token, and `eval_opt_access` opens a tuple (the `?` of its error, then the field); the optional method call has no such case. Belongs to the semantic contract (errors); completing the rule is a proposal, not done |
@@ -73,7 +73,7 @@ means nobody ran it on this side.
 | Item | From | Status | What was seen |
 |---|---|---|---|
 | `fogu test --timeout` does not stop a stuck test | GTFS-RT B8 | reproduced | a test waiting on a channel, with another task alive, was still running 14 s after a 2 s limit. The limit is checked in loops and calls (`Interpreter::set_deadline`); a parked task checks nothing |
-| In `fogu test`, the second test's server does not answer | GTFS-RT B7 | cause shown by behaviour; the internal mechanism is read from the code, not instrumented | the first test passes, the later ones fail, on the three engines (macOS) and on both server paths (Linux). After a test ends nothing serves queued requests while the test task waits: §3.3 |
+| In `fogu test`, the second test's server does not answer | GTFS-RT B7 | threaded path: fix implemented in the working tree with B5's, validated on macOS and Linux (`FOGU_HTTP=threads`), not committed. Direct path (Linux default): still fails, cause read from the code, not instrumented | §3.3 |
 | `fogu check` does not see a `const` that is later changed through another name | Parking | not reproduced here | `const` stays as it is (decision of 2026-12-12); a question for the checker |
 
 ### 2.4 Applications
@@ -206,6 +206,132 @@ The decision that remains is which of the two is the contract:
 
 Nothing was changed in the repository.
 
+#### A handler that itself computes for a long time
+
+Nothing was changed for this measurement (tree of `24192ac`). One handler computes for
+about a second without waiting (the number of rounds is calibrated per engine); a client in
+another process sends one request, and 200 ms later a second one. Three loop bodies:
+arithmetic only, a call to a function of the program, a call to a native (`len`). The main
+program waits in `Fogu.signal.wait()`. macOS x86-64 and Linux x86-64 (VM), one run per row.
+
+Threaded path (macOS; Linux with `FOGU_HTTP=threads`), the same shape on the three engines:
+
+| Loop body | Handler 2 starts | Handler 1 meanwhile | First request | Second request |
+|---|---|---|---|---|
+| arithmetic only | when handler 1 makes its first call after the loop (957–1 022 ms) | held in that call until handler 2 ends | 1 907–2 186 ms | 1 702–1 984 ms |
+| calls a function | 200–204 ms, with handler 1 at 19–21% of its loop | does not advance (0%) until handler 2 ends | 1 920–2 077 ms | 936–1 039 ms |
+| calls a native | 200–204 ms, with handler 1 at 19–21% | does not advance (0%) until handler 2 ends | 1 868–2 195 ms | 936–1 127 ms |
+
+A request alone took 948–1 292 ms. So on this path a second handler starts *inside* the
+first one, at the first call the first one makes; the first is not interrupted by time (a
+loop without calls is never cut) and does not run again until the second ends or waits.
+The later request is answered first, and the earlier one pays for both — even when its own
+work was already done (first row).
+
+Direct path (Linux by default), three engines: handler 2 always started after handler 1
+ended (912–1 046 ms after it started); first request 913–1 047 ms, second 1 508–2 073 ms.
+(One row, VM with the function loop, was calibrated to 0.4 s instead of 1 s; same order.)
+
+Eight requests, one every 50 ms, each handler computing about 0.4 s with the function loop
+(default engine):
+
+| Path | Latency by order of arrival (ms) | Answered in order | Handlers open when each started |
+|---|---|---|---|
+| macOS (threaded) | 3184 2787 2391 1992 1596 1204 808 407 | 8 7 6 5 4 3 2 1 | 1 2 3 4 5 6 7 8 |
+| Linux `FOGU_HTTP=threads` | 3299 2894 2484 2093 1615 1213 806 392 | 8 7 6 5 4 3 2 1 | 1 2 3 4 5 6 7 8 |
+| Linux direct | 392 745 1320 1684 2027 2369 2718 3128 | 1 2 3 4 5 6 7 8 | 1 1 1 1 1 1 1 1 |
+
+On macOS the interpreter and the VM gave the same order and depths (8 … 1; 1 … 8). The
+total time is the same on both paths (one thread does all the work); what differs is who
+waits: on the threaded path the last to arrive is the first served and the first to arrive
+waits for everyone, with every earlier handler open at once.
+
+Many requests at once (macOS x86-64, tree of `24192ac`, one run per row). A simpler
+handler — a top-level function called in a loop, nothing else — and a client in another
+process that sends every request at the same moment:
+
+| Engine | Handler | Requests | Deepest stack of handlers | Answers | Latency min / median / max (ms) | Server memory |
+|---|---|---|---|---|---|---|
+| interpreter | ≈20 ms | 100 | 44 | 100 × 200 | 23 / 814 / 1 598 | 8 → 12 MB |
+| interpreter | ≈20 ms | 1 000 | 39 | 1 000 × 200 | 23 / 9 110 / 17 988 | 8 → 12 MB |
+| interpreter | ≈20 ms | 4 000 | 89–103 (two runs) | 3 938–3 939 × 200, 61–62 × `504 timeout` | 55 / 31 694 / 63 867 | 8 → 13 MB |
+| JIT | ≈17 ms | 1 000 | 1 | 1 000 × 200 | 37 / 8 761 / 17 439 | 8 → 15 MB |
+| VM | ≈17 ms | 300 | 1 | 300 × 200 | 39 / 3 099 / 5 264 | 8 → 15 MB |
+
+- With this handler the engines do **not** agree: on the interpreter every call in the loop
+  can start another handler (about a hundred open at once); on the JIT and the VM the loop
+  was compiled, its calls start nothing, and one handler runs at a time. (In the measurement
+  above the three engines agreed: that handler's loop wrote to a shared list.) So whether a
+  call lets another request in depends today on what the engine compiled.
+- The depth seen here was bounded by how fast the client's requests arrived, not by a limit
+  of the server; no limit was looked for beyond 103.
+- A request that waited more than about a minute got `504 timeout` from the server: that is
+  the only bound on the queue seen in this test. Memory stayed flat at this size.
+
+Not measured: Windows; a queue of more than 4 000 requests.
+
+#### After the change (working tree, not committed)
+
+Handlers start only where a task waits or ends
+([`architecture/http-handler-start.md`](architecture/http-handler-start.md)). Same programs
+as above, the build of the working tree against the build before it (tree of `e2fad89`).
+macOS x86-64 and Linux x86-64 (VM); the machine was loaded during the macOS runs (load
+average 10.8 at the start, 9.6 at the end; a Linux build ran in the VM).
+
+Behaviour, threaded path, three engines (interpreter, JIT, VM) on both platforms:
+
+| Check | Before | After |
+|---|---|---|
+| seven forms, 4 000 requests (macOS) | `x = x + f()` 3 336, `x += f()` 3 590 | 4 000 in every form where `f` does not wait; `f` waits: 1 196–1 537, with `sync.Mutex` 4 000 |
+| two requests, handler computes ≈1 s | second starts inside the first (at 19–21%, or at its first call after the loop) | second starts after the first ended, in all nine rows of each platform |
+| first / second latency, same case | 1 868–2 195 / 936–1 984 ms | macOS 986–1 165 / 1 741–2 004 ms; Linux threads 935–1 155 / 1 653–2 058 ms |
+| eight requests, one every 50 ms | answered 8 … 1, handlers open 1 … 8 | answered 1 … 8, one open at a time (macOS three engines; Linux threads three engines) |
+| 1 000 requests at once, interpreter, ≈20 ms handler | 39 handlers open at most | 1 |
+| the same on JIT and VM | 1 | 1 |
+
+(Two rows were calibrated short and are left out of the latency ranges: macOS, JIT with
+the native loop, 0.5 s; Linux, interpreter with the arithmetic loop, 0.4 s. Same order.)
+The three engines now give the same observable behaviour in these programs.
+
+`tests/spec/http_handler_start`: same output on the three engines — macOS (24 runs), Linux
+direct and Linux `FOGU_HTTP=threads`. On the build before the change it differs on every
+engine (lost updates, 329–551 handlers started inside another, a handler started during the
+calls of a computing task).
+
+Throughput and latency, macOS, client in another process, 40 clients × 250 requests, the
+main program waiting; five interleaved runs each (median of the five):
+
+| Engine | Build | Requests per second | p50 | p99 | Worst request of the five runs |
+|---|---|---|---|---|---|
+| JIT | before | 17 296 | 1.94 ms | 6.04 ms | 69 ms |
+| JIT | after | 18 987 | 1.96 ms | 4.46 ms | 14 ms |
+| interpreter | before | 6 488 | 0.60 ms | 75.3 ms | 1 528 ms |
+| interpreter | after | 6 486 | 5.92 ms | 10.3 ms | 90 ms |
+| VM | before | 18 795 | 1.99 ms | 4.68 ms | 43 ms |
+| VM | after | 19 105 | 1.93 ms | 4.18 ms | 80 ms |
+
+No consistent difference in throughput on any engine. On the interpreter the *shape*
+changes: before, the newest request was served first (a low median and a tail of up to
+1.5 s); after, requests are served in order (a higher median, the tail gone).
+
+The cost that was expected, measured again (JIT, one client, the main program computing in
+bursts with 1 ms between them, three runs each):
+
+| Burst | Build | Requests per second | p50 | p99 |
+|---|---|---|---|---|
+| 10 ms | before | 2 777–3 256 | 0.27–0.31 ms | 0.72–1.13 ms |
+| 10 ms | after | 248–253 | 0.39–0.43 ms | 10.7–10.8 ms |
+| 100 ms | before | 2 447–3 555 | 0.23–0.32 ms | 0.51–0.95 ms |
+| 100 ms | after | 23–26 | 0.41–0.48 ms | 100.7–103.0 ms |
+
+A request now waits for the burst to end, as on Linux's direct path.
+
+Full suites with the change: macOS, 313 programs on three engines, only `sync_worker` fails
+(known: CPU pinning is not supported on macOS), unit and CLI tests pass; Linux x86-64, 933
+runs, 0 bad.
+
+Not validated: Windows. Not measured: a queue of more than 4 000 requests.
+
 ### 3.2 A transaction left open by its task (L11, Parking 1)
 
 Reproduced on the three engines with 0.8.12: two tasks fail after `begin()` on a
@@ -306,8 +432,16 @@ On Linux x86-64 the waits file fails in the same way on the default (direct) pat
 `FOGU_HTTP=threads`. The direct path has no pump: its worker tasks are the likely
 counterpart, read in the code and not tested separately.
 
-Nothing was changed. A fix belongs to the test runner and the server start-up together
-(what a test leaves running when it ends), which is the same question as B8.
+Nothing was changed at that point. Later, the change of §3.1 (handlers start only where a
+task waits) needed the pump's "running" flag to be right, and made it so: the flag holds
+the scheduler's epoch, which `sched::shutdown()` advances. With it, in the working tree:
+the four files pass on the three engines on macOS (waits 3 of 3), and waits and calls pass
+on Linux with `FOGU_HTTP=threads`. That the fix works where the flag was the suspect
+supports the mechanism; the flag was still not instrumented on the old build.
+
+On Linux's direct path waits and calls fail the same way before and after the change (1 of
+3 pass, both builds run side by side): not caused by it, not fixed by it. What a test leaves running
+when it ends, in general, is the same question as B8.
 
 ### 3.4 A client that never reads: three ways of sending (Parking 2)
 

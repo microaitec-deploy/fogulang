@@ -28,7 +28,7 @@ On Linux, a plain HTTP server (no TLS, no static mounts, no Socket.IO) is served
 per-thread `epoll` reactor `fogu:net` already uses:
 
 1. `start_server` binds the listener and queues it; the next call of the
-   interpreter (`Host::before_call` → `http::serve_pending`), or
+   interpreter (`Host::before_call` → `http::at_call`), or
    `Fogu.signal.wait()` when it is the very next thing, starts its accept task.
 2. **A connection between requests holds no task.** It is an entry in a table
    of the thread (`IDLE`, by descriptor) and a flag in the reactor
