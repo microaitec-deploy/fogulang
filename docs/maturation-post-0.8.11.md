@@ -161,6 +161,36 @@ still needs a demonstrated need and a design note of its own.
 |---|---|---|---|
 | **Post-quantum cryptography** (key exchange and signatures: ML-KEM, ML-DSA and the hybrid TLS groups) | 2026-12-13 | nothing: `fogu:crypto` has the classical algorithms only (Ed25519, ECDSA P-256/P-384, RSA; SHA-2, HMAC), and TLS is built on rustls with the `ring` provider, which offers no post-quantum group. Not checked: what the linked OpenSSL version offers | which application needs it and for what (TLS to peers that already use hybrid groups, signatures, stored data); which implementation can be trusted and audited; cost in binary size and handshake time on the three platforms |
 
+Post-quantum cryptography, position of 2026-12-13: **prepare, do not implement.** No algorithm
+is written in Rust or Fogu by this project; when the time comes, an audited implementation is
+integrated. `fogu:crypto` already exists: the question is how it evolves, not a new library.
+First candidates: ML-KEM-768 and ML-DSA-65 (then SLH-DSA). The preparation is to
+know where the runtime is tied to classical public-key algorithms (read from the code at
+`7ce7b00`, not tested):
+
+| Where | Tied to | Note |
+|---|---|---|
+| `fogu:crypto` `generateKeyPair` / `sign` / `verify` / `jwk` (`base/crypto.rs`, `network/keys.rs`) | Ed25519, ECDSA P-256/P-384, RSA, by name | the algorithm is already a string argument: a new name fits the interface. That says nothing about the backend: the crates behind it (`ring`, `rsa`, `ed25519-dalek`, `rcgen`) implement none of the new algorithms |
+| `fogu:jwt` (`network/jwt.rs`) | RS256/384/512, PS256, ES256/384, EdDSA (and HMAC) | bound by the JOSE registry: needs a standard identifier before anything else |
+| TLS of the servers, `fogu:net`, gRPC, Kafka (`network/tls.rs`, `security.rs`, `rpc/grpc.rs`, `messaging/kafka.rs`) | rustls 0.23 with the `ring` provider, built in four places | no post-quantum group in `ring`; the provider is chosen in code, not configuration. One shared provider function would make it one place to change |
+| HTTP client, package manager (`reqwest` with `native-tls`) | the platform's TLS (vendored OpenSSL 3.6 on Linux) | what it negotiates depends on the platform; not checked |
+| `fogu:ssh`, WebRTC (`str0m`), SQL drivers | their own libraries' key exchange | follows upstream |
+| `crypto.encrypt` (AES-256-GCM, argon2id), hashes, HMAC, package checksums (SHA-256) | symmetric and hash only | not the part at risk |
+
+`aws-lc-rs` 1.19 is already in `Cargo.lock` through a dependency; whether it is linked into the
+binary, and what it would cost to make it the TLS provider, is not checked.
+
+Three questions, kept apart — an answer to one is not an answer to another:
+
+1. signatures and key management in `fogu:crypto`;
+2. the algorithms of JWT/JOSE;
+3. key establishment and negotiation in TLS. Adding ML-KEM to `fogu:crypto` does not protect a
+   TLS connection: that is decided by the TLS provider and by what the peer offers.
+
+Scope, position of 2026-12-13: start from needs shown by FoguIAM, FoguDB and the future
+distributed execution, not from a general cryptographic library without concrete
+requirements. No implementation is authorised by this entry.
+
 ## 8. Where each capability stands
 
 Only what has evidence that can be pointed at. This table is updated when evidence changes.
