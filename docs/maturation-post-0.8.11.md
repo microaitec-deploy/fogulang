@@ -152,6 +152,15 @@ the design of distribution to begin. The same three gates apply to any other exp
 (R2, interrupting a worker during a call, included: it needs a demonstrated need and a
 design note of its own).
 
+### 7.1 Candidates recorded, not started
+
+Asked for and written down so they are not lost. Being on this list opens no gate: each one
+still needs a demonstrated need and a design note of its own.
+
+| Candidate | Asked | What exists today | Before the design gate |
+|---|---|---|---|
+| **Post-quantum cryptography** (key exchange and signatures: ML-KEM, ML-DSA and the hybrid TLS groups) | 2026-12-13 | nothing: `fogu:crypto` has the classical algorithms only (Ed25519, ECDSA P-256/P-384, RSA; SHA-2, HMAC), and TLS is built on rustls with the `ring` provider, which offers no post-quantum group. Not checked: what the linked OpenSSL version offers | which application needs it and for what (TLS to peers that already use hybrid groups, signatures, stored data); which implementation can be trusted and audited; cost in binary size and handshake time on the three platforms |
+
 ## 8. Where each capability stands
 
 Only what has evidence that can be pointed at. This table is updated when evidence changes.
