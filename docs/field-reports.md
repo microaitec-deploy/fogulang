@@ -443,6 +443,44 @@ On Linux's direct path waits and calls fail the same way before and after the ch
 3 pass, both builds run side by side): not caused by it, not fixed by it. What a test leaves running
 when it ends, in general, is the same question as B8.
 
+**The direct path, later (2026-12-13).** Cause identified, fix implemented and validated on
+Linux x86-64 (VM); not published.
+
+- *Reproduced*, three runs per cell, the same every time, on the three engines: waits, calls
+  and closed give 1 of 3 on the direct path and 3 of 3 with `FOGU_HTTP=threads`. (Closed passes
+  on macOS, above; on Linux's direct path closing the server does not help.) A file whose first
+  test starts a server and makes no request fails only at its third test: the failure begins
+  after the first test in which a connection was accepted, not at "the second server".
+- *Cause, confirmed by a system-call trace of a passing and a failing test*: in a failing test
+  the new server accepts the connection and registers it, the kernel reports it readable, and
+  no task is started and nothing reads it. The direct path starts a worker task only when its
+  count of workers is zero (`http_direct.rs`, `accept_loop`); the count is per thread and only
+  a worker's own exit lowers it; `sched::shutdown()`, run after each test, forgets the workers
+  without running that exit. The count's value was not read on the old build (stripped
+  binary): what was seen is the effect, and the count is the only condition in the code that
+  gives it. The sweeper's "running" flag had the same fault, hidden by the first.
+- *Fix*: `start_queued` compares the scheduler's epoch with the one the thread's state belongs
+  to, only when a server is being started; if it changed, the counts and the flag are reset
+  and the connections the forgotten tasks left between requests are closed. Nothing on the
+  path of a request changed, and nothing in the scheduler.
+- *Validated on Linux x86-64*, builds before and after side by side, three engines, three runs
+  each: seven files (waits, calls, closed, one, the two "no request first" files and the new
+  test's file with four servers) — before, every file with more than one test fails on the
+  direct path; after, all pass on both paths. A silent client is dropped after `headerTimeout`
+  by the second and third servers (before: still open after 3 s). Test:
+  `test_command_serves_a_server_started_by_each_test` in `tests/cli.rs` (run on macOS, where it
+  exercises the threaded path; on Linux its file was run by hand, `cargo test` is not run in
+  the VM).
+- *The rest on Linux x86-64 with the change*: `tests/spec`, 945 runs on the three engines,
+  none bad. Requests per second on the direct path, the same client against the build before
+  and after, six interleaved runs of 20 000 requests (40 tasks), default engine, in the VM:
+  before 1 579–2 160 (median 1 685), after 1 651–2 348 (median 1 812). The runs vary more than
+  the builds differ: no regression seen, and this is a check, not a benchmark (`bench/run_net.fg`
+  was not run).
+- *Not done*: Windows (no direct path there); the listeners of earlier tests stay bound until
+  the process ends (seen in the trace, not investigated); the other callers of
+  `sched::shutdown()` (embedding, the REPL) were not checked for the same pattern.
+
 ### 3.4 A client that never reads: three ways of sending (Parking 2)
 
 The same program sends 20 000 pieces of 10 KB (200 MB) to a client that connects and never

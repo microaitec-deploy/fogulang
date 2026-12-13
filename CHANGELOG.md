@@ -10,6 +10,18 @@ Maturation, not features ([docs/maturation-post-0.8.11.md](docs/maturation-post-
 
 ### Fixed
 
+- **`fogu test` on Linux: only the servers of the first test that received a connection were served.** On the
+  default (direct) HTTP path a server started by a later test of the same file accepted its connections and never
+  read them: the worker tasks of the earlier test, forgotten when that test ended, were still counted, so none was
+  started; the task that enforces the timeouts had the same fault. The direct path now starts again from nothing
+  when the scheduler has forgotten its tasks, checked only when a server starts. Linux x86-64, three engines; the
+  path of a request is unchanged ([docs/field-reports.md](docs/field-reports.md) §3.3). Test
+  `test_command_serves_a_server_started_by_each_test`.
+- **Two misleading texts of `fogu:ffi`.** A callback called from a thread that did not create it was reported as
+  `a closed callback was called`; it now says so. A wrong argument named the type as `I32`, not the `i32` the program
+  wrote. Messages only. Test `ffi_type_message`.
+- **The test `worker_done` printed four lines in the order their tasks resumed** (it threw away the result of
+  `sort()`), which is not fixed: about 2% of its runs on Linux failed, more under load. A defect of the test.
 - **The line of a value refused by a return annotation was not the same on every engine.** `fn f(): int` returning
   a text, or an `int8` out of range: the text of the error was the same, but the interpreter (`--no-jit`) pointed at
   the line of the call, the VM at the `return`, the JIT at the `return` once it had compiled the function. All

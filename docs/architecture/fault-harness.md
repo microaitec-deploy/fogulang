@@ -181,7 +181,12 @@ symbol differs).
 - **Found, small:** the line reported for a callback called from another thread is the one
   of a closed callback (`ffi: a closed callback was called (returning 0)`): the callback
   was open. The type in `must be I32` is the internal spelling, not the `i32` the program
-  wrote. Layer: standard library (messages).
+  wrote. Layer: standard library (messages). **Fixed 2026-12-13** (validated on macOS, three
+  engines, by this harness and `tests/spec/ffi_type_message`): a slot the calling thread never
+  had is reported as `a callback was called on a thread that did not create it`, an emptied
+  one as closed, and the type is written `i32`. No behaviour changed: the callback still
+  returns 0. Three neighbouring texts (`cannot read a 'Buffer'`, `cannot write … as I32`)
+  still use the internal spelling: seen, not changed.
 - **As documented, now measured:** a foreign call that blocks holds every task of the
   thread; a crash in C is the end of the process — the reason to keep such a library in a
   `sync.Worker` or a child process (`process.spawn`).
@@ -309,6 +314,21 @@ Linux, and its memory line fails on the build before. Full suites with the chang
 `worker_done` on the VM. That test is intermittent on Linux with and without the change
 (30 runs per engine: 2 of 90 bad with it, 2 of 90 without), so it is not caused by it; why
 it fails was not looked into.
+
+**`worker_done`, later (2026-12-13): a defect of the test, not of the runtime.** The test
+collects four lines from four tasks, calls `lines.sort()` and prints them. `sort()` returns a
+sorted copy and leaves the list as it was (read in `collections.rs`, and run on the three
+engines), so the lines were printed in the order the four tasks resumed — one call that
+panicked and three queued behind it, all answered by the worker's end. That order is not
+fixed: the same block run alone prints the lines out of order on macOS too, with the released
+0.8.12 and with the current build (default JIT), so it is not new and not specific to Linux or
+to the VM. Under load on Linux: 42 bad of 450 (150 runs per engine; 41 on the VM, 1 on the
+interpreter), every one the same lines in another order, nothing missing and nothing wrong in
+them. With `lines = lines.sort()`: 0 bad of 450 in the same conditions, and the suite on macOS
+unchanged. Not established: which rule decides the order tasks resume in when several were
+made ready by another thread at once; the scheduler was not changed. A statement that throws
+away the result of `sort()` draws no warning from `fogu check`; no other file of the
+repositories has one.
 
 Not validated on Windows. Not run: the ledger under chaos, a long soak.
 
