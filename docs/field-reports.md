@@ -477,9 +477,42 @@ Linux x86-64 (VM); not published.
   before 1 579–2 160 (median 1 685), after 1 651–2 348 (median 1 812). The runs vary more than
   the builds differ: no regression seen, and this is a check, not a benchmark (`bench/run_net.fg`
   was not run).
-- *Not done*: Windows (no direct path there); the listeners of earlier tests stay bound until
-  the process ends (seen in the trace, not investigated); the other callers of
-  `sched::shutdown()` (embedding, the REPL) were not checked for the same pattern.
+- *The first two versions of this fix were wrong, and the first was pushed (`5acfa7c`).* With
+  them `fogu test` passed its tests on Linux and then aborted while the process ended
+  (`thread local panicked on drop`, exit 134): the reset used the thread's tables before their
+  first normal use, which changed the order they are destroyed in, and a connection still
+  between requests is closed with a table that is already gone. It was missed because the
+  validation above read the count of tests passed and not the exit status or stderr; the test
+  in `tests/cli.rs` checks the status but had only run on macOS, where this path does not
+  exist. The GitHub workflow caught it (Linux x64 and ARM64). The second version skipped the
+  reset before the first server of a thread; an independent review of the code found the case
+  it left (a server that never received a connection, then another), and a run confirmed it.
+  The third does the reset in the order a normal program first uses those tables (the reactor,
+  the table of connections, then the queues), and a connection's drop tolerates a table
+  already destroyed.
+- *The four builds side by side* on Linux x86-64: nine files, three engines, both paths, three
+  runs each — 162 runs per build; a run is bad if a test fails, the exit status is not zero or
+  stderr is not empty. Every bad run is on the direct path and the three runs of a cell always
+  agree.
+
+  | Build | Bad of 162 | Which |
+  |---|---|---|
+  | before the fix | 72 | eight files: tests fail (exit 1); the process ends normally |
+  | first version (`5acfa7c`) | 63 | seven files: tests pass, then abort at exit (134) |
+  | second version | 18 | the two files whose first test gets no request: tests pass, then abort at exit |
+  | third version | 0 | — |
+
+  This shows the fault fixed in the cases the matrix has; it does not show that no other
+  life-cycle fault exists.
+- *Not done, not resolved*: Windows (no direct path there). The third version was not run on
+  macOS: the suite there ran with the second, and the two differ only in a file that is not
+  compiled on macOS. A corner the review named and nothing tested: if the earlier server never
+  reached the reactor (an `accept` failing for lack of descriptors) the reactor could still be
+  first used after the queues; closing it needs a change in `reactor.rs`, which was left
+  alone. Leaks older than this change, seen and not fixed: the listeners of earlier tests keep
+  their ports until the process ends, and a connection a forgotten task was serving stays
+  open until then. The other callers of `sched::shutdown()` were read by the review (the REPL
+  can reach the same reset; an ended worker's thread cannot), not run.
 
 ### 3.4 A client that never reads: three ways of sending (Parking 2)
 

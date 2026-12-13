@@ -108,7 +108,9 @@ thread_local! {
     /// The scheduler's epoch (`sched::epoch`) the state below belongs to: when the
     /// scheduler forgot its tasks (`fogu test`, after each test) the worker and sweeper
     /// tasks counted here are gone, and `start_queued` starts again from nothing.
-    static EPOCH: Cell<usize> = const { Cell::new(0) };
+    /// `usize::MAX`: no server was started on this thread yet, and there is nothing to
+    /// reset.
+    static EPOCH: Cell<usize> = const { Cell::new(usize::MAX) };
     /// A sweeper task is running.
     static SWEEPING: Cell<bool> = const { Cell::new(false) };
     /// How often the sweeper looks: a quarter of the shortest timeout, 10 ms to 1 s.
@@ -145,7 +147,8 @@ pub fn start_queued(it: &Interpreter, env: &Rc<RefCell<Environment>>) {
         return;
     }
     let epoch = sched::epoch();
-    if EPOCH.with(|e| e.replace(epoch)) != epoch {
+    let before = EPOCH.with(|e| e.replace(epoch));
+    if before != epoch && before != usize::MAX {
         forget_tasks();
     }
     for server in servers {
@@ -159,19 +162,27 @@ pub fn start_queued(it: &Interpreter, env: &Rc<RefCell<Environment>>) {
 /// The scheduler forgot this thread's tasks: the counts of worker tasks and the
 /// sweeper's flag describe tasks that no longer run, so a new server's connections
 /// would wait for a worker that is never started. The connections those tasks left
-/// between requests are closed: nothing serves them any more.
+/// between requests are closed: nothing serves them any more. (A connection a forgotten
+/// task was serving stays open until the process ends, as the task's other values do.)
+///
+/// The order matters. This may be the first use of these values on the thread (a
+/// server that never got a connection), and at the end of the process, as observed on
+/// Linux, they are destroyed in the reverse of the order they were first used: a
+/// connection still in `IDLE` or `READY` then needs the reactor and `CONNS`
+/// (`Conn::drop`), so those two come first, as they do when a connection is accepted.
 #[cold]
 fn forget_tasks() {
     WORKERS.with(|w| w.set(0));
     SERVING.with(|w| w.set(0));
     WAITING.with(|w| w.set(0));
     SWEEPING.with(|s| s.set(false));
-    // taken out first: dropping a connection updates `CONNS`
+    let _ = reactor::waiting();
+    CONNS.with(|c| c.borrow_mut().clear());
+    // taken out before they are dropped: dropping a connection uses `CONNS`
     let idle = IDLE.with(|i| std::mem::take(&mut *i.borrow_mut()));
     let ready = READY.with(|r| std::mem::take(&mut *r.borrow_mut()));
     drop(idle);
     drop(ready);
-    CONNS.with(|c| c.borrow_mut().clear());
 }
 
 fn open(gate: &sched::Gate) -> bool {
@@ -743,7 +754,8 @@ impl Drop for Conn {
     fn drop(&mut self) {
         // before the socket closes (with the last `Shared`): its number may be reused
         reactor::forget(self.fd);
-        CONNS.with(|c| c.borrow_mut().remove(&self.fd));
+        // (`try_with`: a connection dropped while the thread's values are destroyed)
+        let _ = CONNS.try_with(|c| c.borrow_mut().remove(&self.fd));
     }
 }
 
