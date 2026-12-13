@@ -1,0 +1,99 @@
+// A request's handler starts when the running task waits or ends — never inside a call of
+// another task. Requests are started in the order they came.
+import http from "fogu:http"
+import sync from "fogu:sync"
+import time from "fogu:time"
+
+fn one() { return 1 }
+fn yields() { time.delay(0ms); return 1 }
+const m = sync.Mutex()
+let s = { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0 }
+let log = []
+let next = 0
+fn inside(id) { log.push([id, "F"]); return 1 }
+let open = 0
+let deepest = 0
+let order = []
+let starts = []
+fn step(i) { return i % 7 }
+let started = false
+
+http.serve(18621, (req) => {
+    if req.path == "/forms" {
+        s.a = s.a + 1
+        s.b = s.b + one()
+        s.c += one()
+        s.d = one() + s.d
+        const n = one()
+        s.e = s.e + n
+        s.f = s.f + yields()
+        m.lock()
+        s.g = s.g + yields()
+        m.unlock()
+    } else if req.path == "/marks" {
+        next += 1
+        const id = next
+        log.push([id, "A"])
+        s.a = s.a + inside(id)
+        log.push([id, "B"])
+    } else if req.path.starts_with("/compute/") {
+        open = open + 1
+        if open > deepest { deepest = open }
+        starts.push(int(req.path.slice(9)))
+        let x = 0
+        for i in 0..300000 { x = x + step(i); log[0] = i }
+        open = open - 1
+        order.push(int(req.path.slice(9)))
+    } else if req.path == "/waits" {
+        open = open + 1
+        if open > deepest { deepest = open }
+        time.delay(100ms)
+        open = open - 1
+    } else {
+        started = true
+    }
+    return http.text("ok")
+}, { quiet: true })?
+const base = "http://127.0.0.1:18621"
+const done = chan(64)
+
+// 1. shared state: a call in the middle of a statement lets no other request in
+for _w in 0..20 { fg fn() { for _i in 0..50 { http.get(base + "/forms") }; done <- 1 }() }
+for _w in 0..20 { <-done }
+print("x = x + 1:", s.a, "| x = x + f():", s.b, "| x += f():", s.c, "| x = f() + x:", s.d, "| n = f(); x = x + n:", s.e)
+print("f waits (a mutex is needed):", s.f <= 1000, "| with sync.Mutex:", s.g)
+
+// 2. between a handler's first and last statement no other handler runs
+s.a = 0
+for _w in 0..20 { fg fn() { for _i in 0..50 { http.get(base + "/marks") }; done <- 1 }() }
+for _w in 0..20 { <-done }
+let between = 0
+let inHandler = 0
+for e in log {
+    if e[1] == "A" { between += inHandler; inHandler += 1 } else if e[1] == "B" { inHandler -= 1 }
+}
+print("requests:", next, "| counted:", s.a, "| handlers started inside another:", between)
+
+// 3. handlers that compute: one at a time, each answered before the next starts
+//    (the clients are tasks of this program, held while a handler computes: the order
+//    they reach the server in is not theirs to choose)
+log = [0]
+for k in 1..7 { fg fn(k) { time.delay(k * 30ms); http.get(base + "/compute/" + str(k), { timeout: 60s }); done <- 1 }(k) }
+for _k in 1..7 { <-done }
+print("computing handlers:", len(order), "| answered in the order they started:", order == starts, "| open at once:", deepest)
+
+// 4. handlers that wait: the others go on meanwhile
+deepest = 0
+for _k in 0..5 { fg fn() { http.get(base + "/waits"); done <- 1 }() }
+for _k in 0..5 { <-done }
+print("waiting handlers open at once: more than one:", deepest > 1)
+
+// 5. a task that computes and calls, without waiting: the request waits for it
+fg fn() { http.get(base + "/flag"); done <- 1 }()
+const t0 = time.monotonic()
+let calls = 0
+while time.monotonic() - t0 < 0.2 { calls += one() }
+print("handler started during the calls:", started)
+<-done
+print("after the wait:", started)
+Fogu.exit(0)

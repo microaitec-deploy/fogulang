@@ -160,10 +160,11 @@ impl Host for Std {
 
     fn before_call(&self, it: &Interpreter, env: &Rc<RefCell<Environment>>) {
         let _ = (it, env);
-        // serve the requests a `fogu:web` / `fogu:http` server queued
+        // a `fogu:web` / `fogu:http` server queued requests: their handlers start when the
+        // running task waits or ends, never inside a call (`http::at_call`)
         #[cfg(all(feature = "network", not(target_family = "wasm")))]
         if crate::native::http::requests_waiting() {
-            crate::native::http::serve_pending(it, env);
+            crate::native::http::at_call(it, env);
         }
     }
 

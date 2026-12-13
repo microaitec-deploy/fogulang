@@ -1004,6 +1004,7 @@ fn wait_inner(gate: Option<&Gate>, keep: bool, idle: bool, mut ready: impl FnMut
 
 /// Ends the main program: discards pending tasks (like Go).
 pub fn shutdown() {
+    EPOCH.with(|e| e.set(e.get() + 1));
     QUEUE.with(|q| {
         // We do not drop suspended coroutines (that would require unwinding
         // their stacks); the process is about to exit anyway.
@@ -1016,6 +1017,16 @@ pub fn shutdown() {
             }
         });
     });
+}
+
+thread_local! {
+    static EPOCH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many times this thread's tasks were all forgotten (`shutdown`): a module that
+/// remembers "my task is running" compares it, since a forgotten task never says it ended.
+pub fn epoch() -> usize {
+    EPOCH.with(|e| e.get())
 }
 
 /// A task ended with an error: reported, and under `--strict` the end of the process —

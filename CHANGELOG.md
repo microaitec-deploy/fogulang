@@ -32,6 +32,18 @@ Maturation, not features ([docs/maturation-post-0.8.11.md](docs/maturation-post-
 - **`web.text(buffer)` and `http.text(buffer)` sent the buffer's description.** The body was the text
   `<buffer 4 bytes: 00 ff 80 0a>`. The buffer's bytes are now the body, as they are, with the text content type.
   Reported by an application ([docs/field-reports.md](docs/field-reports.md), B6). Test `web_text_buffer`.
+- **An HTTP handler could start in the middle of another task's statement** (Windows, macOS, and Linux servers
+  with TLS, static mounts, Socket.IO or `FOGU_HTTP=threads`). A queued request's handler was started at any call
+  the running code made, and ran inside that call: `x = x + f()` on shared state lost updates, a later request
+  was answered before an earlier one (eight requests: the reverse of the order they came), and the three engines
+  did not agree, since compiled code makes calls that started nothing. Handlers now start only when the running
+  task waits or ends, in the order the requests came — what the direct server of Linux always did. **Behaviour
+  change:** a program that computes for a long time without waiting now holds the requests for that time on these
+  servers too (move the work to a `sync.Worker`, or wait). No limit on the queue was added. With it, in
+  `fogu test`, the server of a second test in a file is served (it was not: the task that serves requests was
+  forgotten with the first test's tasks); on Linux's direct server that case still fails. Reported by an
+  application ([docs/field-reports.md](docs/field-reports.md) §3.1, B5 and B7;
+  [docs/architecture/http-handler-start.md](docs/architecture/http-handler-start.md)). Test `http_handler_start`.
 
 ### Added
 

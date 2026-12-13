@@ -1,0 +1,7 @@
+x = x + 1: 1000 | x = x + f(): 1000 | x += f(): 1000 | x = f() + x: 1000 | n = f(); x = x + n: 1000
+f waits (a mutex is needed): true | with sync.Mutex: 1000
+requests: 1000 | counted: 1000 | handlers started inside another: 0
+computing handlers: 6 | answered in the order they started: true | open at once: 1
+waiting handlers open at once: more than one: true
+handler started during the calls: false
+after the wait: true

@@ -346,14 +346,17 @@ struct ServerToMain {
 type Waiting = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 thread_local! {
-    static PUMP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 0, or the scheduler's epoch + 1 when the pump task was started (tasks forgotten by
+    /// `sched::shutdown` — the end of a test — take the pump with them).
+    static PUMP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// This thread's flag, once it has a server (its request queue lives here).
     static WAITING: RefCell<Option<Waiting>> = const { RefCell::new(None) };
 }
 
 /// Marks the pump task as started; true the first time only.
 pub fn start_pump() -> bool {
-    !PUMP.with(|p| p.replace(true))
+    let now = sched::epoch() + 1;
+    PUMP.with(|p| p.replace(now)) != now
 }
 
 /// Did the server queue requests since they were last taken?
@@ -1810,37 +1813,57 @@ pub(crate) fn httpdate(secs: u64) -> String {
 
 pub use crate::native::util::{blocking_client, error_chain};
 
-/// Answers the requests the server queued (called before interpreter calls
-/// and by `Fogu.signal.wait`). The handlers
+/// The task that starts the handlers of queued requests (the first time a server of the
+/// I/O threads is seen: the others need no pump). The scheduler runs it when the running
+/// task waits or ends, so requests are served while the program waits in `time.delay` or
+/// on a channel — and a handler never starts in the middle of another task's statement.
+/// A running server is waiting for work, not deadlocked.
+fn ensure_pump(it: &Interpreter, env: &Rc<RefCell<Environment>>) {
+    if !SERVER_TX.with(|t| t.borrow().is_some()) || !start_pump() {
+        return;
+    }
+    let env = env.clone();
+    let started = it.spawn_task(Box::new(move |it| {
+        let serving = sched::IoGuard::new();
+        // a new task runs at once: give the turn back, whoever started it goes on first
+        sched::yield_now()?;
+        loop {
+            sched::wait_until(|| requests_waiting() || LIVE_SERVERS.load(std::sync::atomic::Ordering::SeqCst) == 0)?;
+            serve_pending(it, &env);
+            // every server was closed: nothing more will come (a new server starts a new pump)
+            if LIVE_SERVERS.load(std::sync::atomic::Ordering::SeqCst) == 0 && !requests_waiting() {
+                PUMP.with(|p| p.set(0));
+                drop(serving);
+                return Ok(());
+            }
+        }
+    }));
+    if let Err(e) = started {
+        eprintln!("[http] cannot start the server task: {}", e);
+    }
+}
+
+/// Before an interpreter call, while a server's flag is set. A call is not a place where
+/// another request's handler starts (`docs/architecture/http-handler-start.md`): this only
+/// makes sure the pump exists. The flag stays set until the pump takes the requests.
+pub fn at_call(it: &Interpreter, env: &Rc<RefCell<Environment>>) {
+    #[cfg(target_os = "linux")]
+    crate::native::http_direct::start_queued(it, env);
+    if !SERVER_TX.with(|t| t.borrow().is_some()) {
+        clear_waiting();
+        return;
+    }
+    ensure_pump(it, env);
+}
+
+/// Starts the handlers of the requests the server queued, in the order they came: called
+/// by the pump task and by `Fogu.signal.wait`, that is, where a task waits. The handlers
 /// run here, on the interpreter thread, each in its own task: one that
 /// waits (a query, an HTTP call) does not hold the others.
 pub fn serve_pending(it: &Interpreter, env: &Rc<RefCell<Environment>>) {
-    // The first time: a task that serves requests as soon as the server
-    // queues them (it wakes the scheduler), even while the program waits
-    // in `time.delay` or on a channel. A running server is waiting for
-    // work, not deadlocked.
     #[cfg(target_os = "linux")]
     crate::native::http_direct::start_queued(it, env);
-    // (only servers on the I/O threads queue requests: the others need no pump)
-    if SERVER_TX.with(|t| t.borrow().is_some()) && start_pump() {
-        let env = env.clone();
-        let started = it.spawn_task(Box::new(move |it| {
-            let serving = sched::IoGuard::new();
-            loop {
-                sched::wait_until(|| requests_waiting() || LIVE_SERVERS.load(std::sync::atomic::Ordering::SeqCst) == 0)?;
-                serve_pending(it, &env);
-                // every server was closed: nothing more will come (a new server starts a new pump)
-                if LIVE_SERVERS.load(std::sync::atomic::Ordering::SeqCst) == 0 && !requests_waiting() {
-                    PUMP.with(|p| p.set(false));
-                    drop(serving);
-                    return Ok(());
-                }
-            }
-        }));
-        if let Err(e) = started {
-            eprintln!("[http] cannot start the server task: {}", e);
-        }
-    }
+    ensure_pump(it, env);
     if !SERVER_TX.with(|t| t.borrow().is_some()) {
         clear_waiting();
         return;
