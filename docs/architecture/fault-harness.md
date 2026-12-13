@@ -207,6 +207,111 @@ does its part, and each restart costs memory that never comes back (in proportio
 worker's imported code) plus whatever handles the worker held. That is the first thing to
 fix before a long soak can pass; it is a runtime change and was not made here.
 
+## 3.2 Why an ended worker keeps its imported files (cause, 2026-12-13)
+
+No code was changed. Three more runs of the same measurement (100 workers closed normally,
+macOS x86-64, default engine), the imported file varied:
+
+| The imported file holds | Left per worker |
+|---|---|
+| 2 000 exported constants (lists and maps), no function | 63 KB |
+| the same constants and **one** exported function | 1 770 KB |
+| 2 000 functions, none exported, and one constant | 5 435 KB |
+
+One function is enough to keep the whole file; whether it is exported does not matter.
+
+What the code does (`sync.rs`, the end of a worker's thread): the interpreter is dropped,
+then `Environment::release_context` is called for the worker's **global scope only** — it
+empties that scope, because "the program's functions hold its globals and the globals hold
+them". Every imported file has a scope of its own (`module.rs`, `Environment::new_module`),
+and the functions defined in it hold that scope in the same way. Nothing empties those
+scopes: once the interpreter is gone, each is an island that holds itself — its functions,
+its constants, and the parsed code the functions point to. A file with no function has no
+such cycle and is freed, which is what the first row shows. The match between this reading
+and the three rows is the evidence; no allocation was traced.
+
+Also kept per loaded file, on the worker's thread and so freed with it (not part of the
+growth): the table of function positions (`fnsrc`), the files waiting for scope analysis
+(`escape`). The compiled code of a file's functions is let go only for the global scope
+(`jit::forget_scope` is called from `release_context`): for imported files it is not, which
+is consistent with the JIT leaving slightly more than the interpreter (5 654 against
+5 615 KB) and was not separated further.
+
+**Proposed fix, not made:** the module cache remembers the scope of every file it loads;
+at a worker's end, after its tasks are discarded and its interpreter dropped, each of those
+scopes is released as the global scope is (compiled functions forgotten first), then the
+global scope. A value cannot leave a worker except as a copy, so nothing outside can hold
+them. The same list would serve a `fogu:vm` context that imports files, to be measured.
+To validate it: the same 100 workers before and after on the three engines, macOS and
+Linux; memory read again after a pause; a regression test with `fogu:` modules, an
+imported file, a file imported by two files, and a cycle of imports; live workers that
+share nothing still load and use the same file correctly while others end.
+
+### The fix in the working tree (not committed)
+
+The module cache keeps the scope of every file it loads (`ModuleCache::scopes`). At the
+end of a worker's thread, after its tasks are discarded and its interpreter dropped, each
+of those scopes is emptied (`Environment::end_scope`, compiled functions forgotten first),
+then the global scope — emptied the same way when the counting release refuses it, which
+it does when a function of an imported file is bound in the globals. Every worker has its
+own interpreter and its own module cache: no scope is shared between workers, so one
+worker's end cannot touch a file another is using. Imports, what crosses to a worker and
+`fogu:vm` are not changed.
+
+100 workers closed normally, resident memory at the start and after the last one:
+
+| The worker's program | macOS before | macOS after | Linux before | Linux after |
+|---|---|---|---|---|
+| only `fogu:` modules | 7 → 8 MB | 7 → 8 MB | 10 → 15 MB | 11 → 16 MB |
+| imports a file of 2 000 functions | 7 → 588 MB | 7 → 59 MB | 10 → 590 MB | 11 → 36 MB |
+| imports two of its functions by name | 7 → 568 MB | 7 → 60 MB | 10 → 573 MB | 11 → 49 MB |
+| two files that import the same file | 7 → 597 MB | 7 → 56 MB | 10 → 598 MB | 11 → 44 MB |
+| closures, a struct and a task in the imported file | 7 → 569 MB | 7 → 58 MB | 10 → 573 MB | 11 → 41 MB |
+| the same functions in its own file | 7 → 50 MB | 7 → 52 MB | 10 → 40 MB | 11 → 46 MB |
+| a file of constants only | 7 → 35 MB | 7 → 34 MB | 10 → 34 MB | 11 → 36 MB |
+
+After the change the figure is reached within the first 20–40 workers and stays there (the
+size of one or two loaded copies, which the allocator keeps); before, it grew by 5.4–5.6 MB
+with every worker. 500 workers on macOS: before, 7 MB → 2 841 MB (JIT, closed); after,
+51–59 MB on the interpreter, the JIT and the VM, whether the worker was closed, panicked or
+called `process.exit` (0–9 KB per worker over the last 300). 300 workers on Linux, the
+three engines and the three ways of ending: 41–46 MB at the end.
+
+- A worker whose start fails on a cycle of imports (an error, as before): flat before and
+  after (58 and 59 MB after 100).
+- `fogu:vm`: 200 contexts that import the same file stay at 21 MB before and after — the
+  file is loaded once, by the program. Contexts were not affected and are not changed.
+- Compiled code: on macOS the JIT and the VM end within 1–2 MB of the interpreter after 500
+  workers; what part of that is compiled code was not separated.
+- Not removed by this: about 8 KB per foreign function a worker declared, and whatever a
+  library holds outside the worker (the native handles below).
+
+Scenario 3 again, same seed, 120 s (the device and the crashes as before):
+
+| Run | Crashes / restarts | Wrong | Stuck | Workers left | Handles left | Memory before the change | Memory with it |
+|---|---|---|---|---|---|---|---|
+| interpreter | 91 / 91 | 0 | 0 | 0 | 7 | 19.4 → 50.4 MB | 15.9 → 19.4 MB |
+| JIT | 95 / 95 | 0 | 0 | 0 | 7 | 20.9 → 52.2 MB | 17.4 → 14.9 MB |
+| VM | 89 / 89 | 0 | 0 | 0 | 5 | 21.1 → 52.8 MB | 17.0 → 21.1 MB |
+| control, no crashes (JIT) | 0 / 0 | 0 | 0 | 0 | 1 | 15.0 → 15.6 MB | 14.8 → 15.2 MB |
+| control, no device faults (JIT) | 91 / 91 | 0 | 0 | 0 | 92 | 20.3 → 57.4 MB | 16.7 → 26.5 MB |
+
+The soak still does not pass, now for the handles alone; with a connection held at every
+crash (the last row) about 0.1 MB per restart is still added, which goes with the 92
+handles and was not separated further. (A Linux build ran on the same machine during these
+runs: the number of polls is not comparable with the first runs.)
+
+Tests: `tests/spec/worker_module_memory` (a file used by two live workers, one of them
+ending; what a worker returned read after its end; a file imported by two files; a cycle of
+imports; 60 ended workers under 40 MB) — same output on the three engines on macOS and
+Linux, and its memory line fails on the build before. Full suites with the change: macOS,
+314 programs, only `sync_worker` fails (known); Linux x86-64, 936 runs, 1 bad:
+`worker_done` on the VM. That test is intermittent on Linux with and without the change
+(30 runs per engine: 2 of 90 bad with it, 2 of 90 without), so it is not caused by it; why
+it fails was not looked into.
+
+Not validated on Windows. Not run: the ledger under chaos, a long soak.
+
 ## 4. What a simulated run does not show
 
 Not to be claimed from a virtual pair or the loopback: unplugging and the device coming
