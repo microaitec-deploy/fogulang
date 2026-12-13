@@ -429,6 +429,36 @@ test("fine", () => { expect(1).toBe(1) })
     assert!(out.contains("✓ fine"), "{}", out);
 }
 
+// After each test `fogu test` makes the scheduler forget its tasks. A server started by a
+// later test must still be served: on Linux's direct HTTP path the worker tasks of the
+// earlier test were still counted, so none was started and the request waited for ever.
+#[test]
+fn test_command_serves_a_server_started_by_each_test() {
+    let d = TempDir::new("test-servers");
+    d.write(
+        "s.test.fg",
+        r#"import { test, expect } from "fogu:test"
+import http from "fogu:http"
+fn round(port, close) {
+    const server = http.serve(port, (req) => http.text("ok"), { quiet: true })?
+    const r = http.get("http://127.0.0.1:" + str(port) + "/", { timeout: 5s })
+    expect(typeof(r) != "error" && r.status == 200).toBe(true)
+    if close { server.close() }
+}
+test("first server", fn() { round(18631, false) })
+test("second server", fn() { round(18632, true) })
+test("third server", fn() { round(18633, false) })
+test("fourth server", fn() { round(18634, false) })
+"#,
+    );
+    for engine in [("FOGU_JIT", "0"), ("FOGU_JIT_CALLS", "1"), ("FOGU_ENGINE", "vm")] {
+        let o = Command::new(env!("CARGO_BIN_EXE_fogu")).args(["test"]).current_dir(d.path()).env("NO_COLOR", "1").env("FOGU_HOME", d.path().join(".fogu-home")).env(engine.0, engine.1).output().expect("could not run fogu");
+        let out = text(&o);
+        assert!(o.status.success(), "{:?}:\n{}", engine, out);
+        assert!(out.contains("4 passed"), "{:?}:\n{}", engine, out);
+    }
+}
+
 #[test]
 fn fmt_formats_files_and_check_reports_them() {
     let dir = TempDir::new("fmt");

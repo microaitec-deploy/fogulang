@@ -105,6 +105,10 @@ thread_local! {
     static QUEUED: RefCell<Vec<Server>> = const { RefCell::new(Vec::new()) };
     /// The open connections of this thread, by descriptor.
     static CONNS: RefCell<HashMap<RawFd, Rc<Shared>>> = RefCell::new(HashMap::new());
+    /// The scheduler's epoch (`sched::epoch`) the state below belongs to: when the
+    /// scheduler forgot its tasks (`fogu test`, after each test) the worker and sweeper
+    /// tasks counted here are gone, and `start_queued` starts again from nothing.
+    static EPOCH: Cell<usize> = const { Cell::new(0) };
     /// A sweeper task is running.
     static SWEEPING: Cell<bool> = const { Cell::new(false) };
     /// How often the sweeper looks: a quarter of the shortest timeout, 10 ms to 1 s.
@@ -137,12 +141,37 @@ pub fn queue(id: u64, listener: TcpListener, opts: ServerOptions, closer: std::s
 /// Starts the accept task of every queued server.
 pub fn start_queued(it: &Interpreter, env: &Rc<RefCell<Environment>>) {
     let servers = QUEUED.with(|q| std::mem::take(&mut *q.borrow_mut()));
+    if servers.is_empty() {
+        return;
+    }
+    let epoch = sched::epoch();
+    if EPOCH.with(|e| e.replace(epoch)) != epoch {
+        forget_tasks();
+    }
     for server in servers {
         let env = Rc::clone(env);
         if let Err(e) = it.spawn_task(Box::new(move |it| accept_loop(server, it, env))) {
             eprintln!("[http] cannot start the server task: {}", e);
         }
     }
+}
+
+/// The scheduler forgot this thread's tasks: the counts of worker tasks and the
+/// sweeper's flag describe tasks that no longer run, so a new server's connections
+/// would wait for a worker that is never started. The connections those tasks left
+/// between requests are closed: nothing serves them any more.
+#[cold]
+fn forget_tasks() {
+    WORKERS.with(|w| w.set(0));
+    SERVING.with(|w| w.set(0));
+    WAITING.with(|w| w.set(0));
+    SWEEPING.with(|s| s.set(false));
+    // taken out first: dropping a connection updates `CONNS`
+    let idle = IDLE.with(|i| std::mem::take(&mut *i.borrow_mut()));
+    let ready = READY.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    drop(idle);
+    drop(ready);
+    CONNS.with(|c| c.borrow_mut().clear());
 }
 
 fn open(gate: &sched::Gate) -> bool {
