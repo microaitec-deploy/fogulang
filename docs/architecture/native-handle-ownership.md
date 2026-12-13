@@ -128,7 +128,136 @@ Open points, to decide with the contract:
 - Whether case 1 (dropped without `close()` in a long-lived program) is wanted at all; it is
   the only thing A gives that B does not, and the two can coexist later.
 
-## 5. Limits
+## 5. Preliminary positions on the open points (2026-12-13, proposals, not contract)
+
+1. **Alternative B.** Ownership is recorded by the runtime; transfer is explicit and atomic; no
+   release is tied to the lifetime of a Fogu value.
+2. **`freeAll()`** releases only the caller's handles. Releasing every handle of the process,
+   if wanted, is a separate operation with its own name.
+3. **Order of `done`**: the worker stops running → the runtime releases what it still owns →
+   results and failures are collected → `done` is published with the failures in a separate
+   field. Observing `done` means the worker's resources have been through release. Release
+   must not block for ever; the limit is specified only after measuring real releases (§6.6).
+4. **Pending waits** are not cancelled by this change; that is a separate investigation.
+
+## 6. The interface between the runtime and libraries (design for review, nothing built)
+
+### 6.1 Two shapes of B
+
+| | B1: the library records the owner | B2: the runtime records the resource |
+|---|---|---|
+| Where the truth is | in each library's native registry (an owner per handle) | in one table of the runtime: resource → owner |
+| What a library adds | a fourth C function ("owner N ended"), an owner per handle, its own transfer and its own locking | Fogu-side calls only; its existing `*_release` is reused |
+| Same rules in every library | only if every library implements them the same way | yes: one implementation |
+| A C library used directly through `fogu:ffi`, with no registry of its own | cannot take part | can (`own(close_function, pointer)`) |
+| Cost | none per call; one C call per library per worker end | none per call; one locked table operation when a handle is created and one when it is released |
+| What the library alone knows (an operation in flight, the text of an error) | available | not available to the runtime (§6.5) |
+
+Proposed: **B2**. It is what "ownership recorded by the runtime" means literally, the rules
+are written once, and the hardware library's native part stays as it is except for §6.4.
+
+### 6.2 Operations (in `fogu:ffi`; names are placeholders)
+
+A resource is the pair (release function, handle): the foreign function that frees it — one
+argument, `u64` or `ptr`; returns nothing, or an `i32` where non-zero means failure — and the
+number or pointer it takes.
+
+**Identification.** The table does not trust the library's number: a pointer, or a counter of
+another library, can come back for a new resource. `own` returns a **token** made by the
+runtime — a slot and the generation of that slot, in one integer — and every other operation
+takes the token. A slot's generation changes each time it is freed, so a token kept after its
+resource was released matches nothing: it cannot release, take or detach the resource that
+later got the same slot or the same library number. (The hardware library's own numbers are
+never given again, §2 case 8; the rule must not depend on that.)
+
+| Operation | Effect | When the token matches no entry |
+|---|---|---|
+| `own(release, handle)` → token | records the resource; the owner is the worker (or main program) that calls | — |
+| `release(token)` → bool | under the lock: removes the entry. Then, outside the lock, calls the function once. Any worker may call it. This is what a library's `close()` becomes | `false`; the function is not called |
+| `take(token)` | the caller becomes the owner, in one step under the lock | an error value; nothing changes |
+| `detach(token)` | no owner: lives until `release` or the end of the process | an error value; nothing changes |
+| `owned(release)` → list of tokens | the caller's resources for that function (what `freeAll()` walks) | empty list |
+
+- An owner is an interpreter thread: the main program or one `sync.Worker`. Its tasks and its
+  `fogu:vm` contexts are the same owner. Owner numbers are never given again.
+- The runtime keeps the library loaded while one of its functions is in the table.
+- **The lock decides, the release runs outside it.** Every operation holds the table's lock only
+  to read or change entries. No foreign function is ever called with the lock held: a release
+  that blocks delays its caller, never the table, and a release function that itself uses the
+  table (or another library that does) cannot deadlock on it.
+- **An entry has two states only: present, with one owner or none, or absent.** Removing it is
+  the decision that a release will happen; there is no "being released" entry to observe.
+- **`take` fails, and leaves nothing ambiguous, when the resource is already in release or its
+  owner has ended**: in both cases the entry is gone, `take` returns an error value and does
+  nothing. The resource is then released exactly once, by whoever removed the entry. A `take`
+  that succeeds happened wholly before any removal: the resource belongs to the taker and the
+  former owner's end does not touch it.
+- **Transfer** is `take`, done by the receiver: a push by the sender (`transfer(token, owner)`)
+  could name an owner that has already ended and leave the resource with nobody. A sender that
+  must end before the receiver is ready calls `detach` first; the resource is then unowned
+  until taken (it leaks if the receiver never takes it — explicit, not accidental).
+
+### 6.3 The end of a worker
+
+In the worker's thread, after its calls are answered, its tasks dropped and its interpreter and
+scopes freed (so nothing of the program can still use a handle), and before `done`:
+
+1. under the lock, remove every entry whose owner is this worker, newest first (from this
+   moment a `take` or `release` of any of them finds nothing);
+2. with the lock released, call each release function once; a non-zero result is recorded as
+   `{ function, handle, code }` and the next one is called;
+3. publish `done`. `reason`, `message` and `code` are untouched. A field `released` — `{ count,
+   failed: [...] }` — is present **only when** the worker still owned something; a worker that
+   closed everything, or never used such a library, gives exactly today's value.
+
+Not notified: the end of the main program; a panic the worker survives. A crash inside a
+release function ends the process, as any foreign call does.
+
+### 6.4 Concurrent release
+
+| Race | Outcome |
+|---|---|
+| `release` by two workers, or `release` against the owner's end | the table is the arbiter: one removes the entry and calls the function, the other finds nothing. The function runs exactly once |
+| `take` against the owner's end | either the take wins (the resource survives, owned by the taker) or the end wins (the taker gets an error value). Never both |
+| An operation in flight on a released handle | the library's rule, measured in §2 case 6: it completes, later ones get an error value. The runtime does not wait for it |
+| An operation still **creating** a handle when its worker ends (a `connect` on a native thread) | the handle does not exist for the table yet: `own` is only called when the result reaches Fogu code, and that code is gone. **This window is the library's responsibility**: it must drop the result of a job whose requester has ended and release what the job created. It is the one change inside a library's native part, and it disposes a result — it does not cancel the wait (position 4) |
+| A release function called on a thread other than the one that created the resource (after `take`) | allowed; a C library that requires the creating thread must not offer `take` |
+
+### 6.5 Errors
+
+- The original end is never replaced: failures of release travel only in `released.failed`.
+- The runtime sees a code, not a text: a release function has one return value. A library that
+  wants a text keeps it and offers it by its own call.
+- Today's `*_release` functions return nothing (`fhw_release`: the native side computes a bool
+  and the C signature drops it), and closing a port, socket or child process in the native part
+  reports no failure. So with the libraries as they are, `failed` would always be empty: the
+  channel exists, the libraries do not yet feed it.
+- "Released" means the release function returned. A resource with an operation in flight is
+  closed by the library when that operation ends; the runtime cannot see this.
+
+### 6.6 How long a release takes today (measured, to inform the limit — no limit proposed)
+
+`close()` timed from Fogu, macOS x86-64, `a96e447`, simulated devices, one run per engine.
+
+| Resource | n | Interpreter: median / p99 / worst | JIT | VM |
+|---|---|---|---|---|
+| Modbus TCP client, idle | 300 | 53 / 605 / 991 µs | 47 / 1 043 / 1 406 µs | 57 / 765 / 1 122 µs |
+| Virtual serial pair (both ends) | 300 | 58 / 952 / 2 995 µs | 41 / 137 / 342 µs | 52 / 569 / 1 134 µs |
+| Modbus TCP client, a read of 400 ms in flight | 20 | 24 / 53 / 53 µs | 30 / 87 / 87 µs | 29 / 106 / 106 µs |
+
+All under 3 ms, and a release never waited for the operation in flight. These are observations
+on one machine with simulated devices, not guarantees of latency. Not measured: real
+serial hardware (a driver may wait to drain output), USB, child processes, servers with open
+connections, Linux, Windows. A limit should wait for those.
+
+### 6.7 Still open in this design
+
+- The limit of §6.6 and what `done` says about a release that passes it.
+- The name of the process-wide release, and whether it exists at all.
+- Whether `own` should be refused in a `fogu:vm` context (same owner as its host today).
+- The cost of the table under many short-lived handles: to be measured when built.
+
+## 7. Limits
 
 One platform and one library measured; no real device. The alternatives are designs: neither
 was built, so their costs are reasoned, not measured. The probes were temporary files and are
