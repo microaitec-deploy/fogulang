@@ -1,0 +1,99 @@
+// One case of the native-boundary fault tests, run in a child process by ffi_faults.fg:
+//   fogu ffi_case.fg <library> <case>
+import ffi from "fogu:ffi"
+import time from "fogu:time"
+
+const lib = ffi.open(Fogu.args[0])?
+const which = Fogu.args[1]
+
+if which == "null_text" {
+    const f = lib.func("null_text", [], "str")?
+    print("result:", f())
+}
+if which == "null_pointer" {
+    const f = lib.func("null_pointer", [], "*i32")?
+    const p = f()
+    print("result:", p)
+    print("ffi.string(nil):", ffi.string(nil))
+}
+if which == "read_null" {
+    print("before")
+    print(ffi.read(nil, "i32"))
+    print("after")
+}
+if which == "missing_symbol" {
+    const [f, err] = lib.func("no_such_function", [], "i32")
+    print("func:", f, "|", err)
+}
+if which == "missing_library" {
+    const [l, err] = ffi.open("no/such/library_xyz")
+    print("open:", l, "|", typeof(err))
+}
+if which == "wrong_type" {
+    const add = lib.func("add", ["i32", "i32"], "i32")?
+    print("before")
+    print(add("one", 2))
+    print("after")
+}
+if which == "too_few" {
+    const add = lib.func("add", ["i32", "i32"], "i32")?
+    print("before")
+    print(add(1))
+    print("after")
+}
+if which == "sized_type_name" {
+    const [f, err] = lib.func("add", ["int32", "i32"], "i32")
+    print("func:", f, "|", err)
+}
+if which == "callback_here" {
+    const call = lib.func("call_here", ["ptr", "i32"], "i32")?
+    const cb = ffi.callback(fn(v) { return v * 2 }, ["i32"], "i32")
+    print("result:", call(cb, 21))
+}
+if which == "callback_error" {
+    const call = lib.func("call_here", ["ptr", "i32"], "i32")?
+    const cb = ffi.callback(fn(v) { return 1 / 0 }, ["i32"], "i32")
+    print("before")
+    print(call(cb, 21))
+    print("after")
+}
+if which == "callback_other_thread" {
+    const call = lib.func("call_from_thread", ["ptr", "i32"], "i32")?
+    let ran = 0
+    const cb = ffi.callback(fn(v) { ran += 1; return v * 2 }, ["i32"], "i32")
+    print("result:", call(cb, 21), "| the Fogu function ran:", ran)
+}
+if which == "callback_closed" {
+    const keep = lib.func("keep", ["ptr"])?
+    const callKept = lib.func("call_kept", ["i32"], "i32")?
+    const cb = ffi.callback(fn(v) { return v * 2 }, ["i32"], "i32")
+    keep(cb)
+    print("open:", callKept(21))
+    cb.close()
+    print("closed:", callKept(21))
+}
+if which == "block" {
+    const block = lib.func("block_ms", ["i32"], "i32")?
+    let ticks = 0
+    let stop = false
+    fg fn() { while !stop { ticks += 1; time.delay(10ms) } }()
+    time.delay(100ms)
+    const before = ticks
+    const t = time.monotonic()
+    block(1000)
+    const during = ticks - before
+    print("blocked for 1 s: another task ran", during > 50 ? "all along" : during <= 1 ? "not at all" : "a little", "meanwhile")
+    stop = true
+}
+if which == "abort" {
+    const f = lib.func("do_abort", [])?
+    print("before")
+    f()
+    print("after")
+}
+if which == "segv" {
+    const f = lib.func("do_segv", [], "i32")?
+    print("before")
+    print(f())
+    print("after")
+}

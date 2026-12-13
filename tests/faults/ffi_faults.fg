@@ -1,0 +1,71 @@
+// Fault harness, scenario 5 (docs/architecture/fault-harness.md): the native boundary
+// used wrongly, or a C library that misbehaves. Each case runs in a child process, on
+// each engine; this program is never the one that dies.
+//
+//   cd tests/faults && fogu ffi_faults.fg [fogu=fogu] [out=ffi_faults.tmp.jsonl]
+//
+// Needs a C compiler (`cc`). For every case and engine it records how the child ended
+// (exit code, or signal), its output and the first line of its error; then it says, per
+// case, whether the three engines agreed. It does not judge what the right outcome is,
+// except: a case marked "must survive" may not end by a signal.
+import process from "fogu:process"
+import fs from "fogu:fs"
+import path from "fogu:path"
+import json from "fogu:json"
+import ffi from "fogu:ffi"
+import time from "fogu:time"
+
+const fogu = len(Fogu.args) > 0 ? Fogu.args[0] : "fogu"
+const out = len(Fogu.args) > 1 ? Fogu.args[1] : "ffi_faults.tmp.jsonl"
+const here = "."            // run from this folder
+const dir = "ffi_faults.tmp.d"
+fs.mkdir(dir)?
+const libFile = path.join(dir, "libfaulty" + ffi.suffix)
+const cc = process.run("cc", ["-shared", "-fPIC", "-o", libFile, path.join(here, "faulty.c"), "-lpthread"])?
+if !cc.ok { print("cc failed:", cc.stderr)
+    Fogu.exit(2) }
+
+// [case, must survive (no signal)]
+const CASES = [
+    ["null_text", true], ["null_pointer", true], ["read_null", false], ["missing_symbol", true],
+    ["missing_library", true], ["wrong_type", true], ["too_few", true], ["sized_type_name", true],
+    ["callback_here", true], ["callback_error", true], ["callback_other_thread", true],
+    ["callback_closed", true], ["block", true], ["abort", false], ["segv", false],
+]
+const ENGINES = [["interpreter", ["--no-jit"]], ["jit", []], ["vm", ["--engine=vm"]]]
+if fs.exists(out) { fs.remove(out)? }
+let failed = 0
+for c in CASES {
+    let seen = []
+    for e in ENGINES {
+        const so = path.join(dir, "out.txt")
+        const se = path.join(dir, "err.txt")
+        for f in [so, se] { if fs.exists(f) { fs.remove(f)? } }
+        const t = time.monotonic()
+        const p = process.spawn(fogu, e[1].concat([path.join(here, "ffi_case.fg"), path.join(dir, "libfaulty"), c[0]]),
+            { stdout: { file: so }, stderr: { file: se }, env: { NO_COLOR: "1" } })?
+        const r = p.wait(20s)
+        if r.timedOut { p.kill()
+            p.wait(5s) }
+        const stdout = fs.exists(so) ? fs.readText(so)?.trim() : ""
+        const errLines = fs.exists(se) ? fs.readText(se)?.trim().split("\n").filter(fn(l) { return l.trim() != "" }) : []
+        // the line that says what went wrong (the diagnostic's first line)
+        const firstErr = len(errLines) > 0 ? errLines[0] : ""
+        const how = r.timedOut ? "hang" : r.signal != nil ? "signal " + str(r.signal) : "exit " + str(r.code)
+        const rec = { scenario: "ffi_faults", kind: "op", op: c[0], engine: e[0], outcome: how, stdout: stdout, err: firstErr,
+            stderr_lines: len(errLines), lat_us: int((time.monotonic() - t) * 1000000) }
+        fs.append(out, json.stringify(rec)? + "\n")?
+        seen.push(how + " | " + stdout.replace("\n", " ⏎ ") + " | " + firstErr)
+    }
+    const same = seen[0] == seen[1] && seen[1] == seen[2]
+    const bySignal = seen.filter(fn(s) { return s.starts_with("signal") || s.starts_with("hang") })
+    const bad = c[1] && len(bySignal) > 0
+    if bad || !same { failed += 1 }
+    print(c[0] + ":", same ? "three engines agree" : "ENGINES DIFFER", bad ? "— ENDED BY A SIGNAL" : "")
+    print("   ", seen[0])
+    if !same { print("   ", seen[1])
+        print("   ", seen[2]) }
+}
+fs.removeAll(dir)
+print(failed == 0 ? "pass" : "fail: " + str(failed) + " case(s)")
+Fogu.exit(failed == 0 ? 0 : 1)

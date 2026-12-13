@@ -13,8 +13,8 @@ All four can be written in Fogu today.
 |---|---|---|---|---|
 | A | Scripted RTU device | silence, a truncated frame, a wrong CRC, a wrong function code, late or duplicate answers, garbage, the peer closing, a peer that never reads | a task on one end of `serial.pair()`, the other end given to `modbus.rtu` | run; first cases are `../libs/hardware/tests/faults.test.fg` |
 | B | Scripted TCP device | the same, a refused connection, a close in the middle of a frame, a length of 65535, a stall | a `net.tcpListen` task and `modbus.connect` | run; six cases in `faults.test.fg` and the soak `../libs/hardware/tests/soak_tcp.fg` (both written, not yet committed in `libs`) |
-| C | Request shim | a delay, a forced error, a forced fatal answer, an answer that is not JSON, a job that never ends, on any operation | `request()` in `../libs/hardware/_native.fg`, the one place every operation passes | read only; needs a test-only hook in the library, or `setLibrary()` pointing at a stub |
-| D | Faulty C library | a null return, a callback from another thread, a long block, an abort or a segmentation fault (in a child process) | `ffi.open(path)` | not built; `tests/spec/ffi*.fg` only use libc and libm |
+| C | Request shim | a delay, a forced error, a forced fatal answer, an answer that is not JSON, a job that never ends, on any operation | `request()` in `../libs/hardware/_native.fg`, the one place every operation passes | not built (it needs a test-only hook in the library, or `setLibrary()` pointing at a stub). Scenario 4 was run without it: a read of 30 s on a virtual port nobody writes to is a job that does not end |
+| D | Faulty C library | a null return, a callback from another thread, a long block, an abort or a segmentation fault (in a child process) | `ffi.open(path)` | built and run: `tests/faults/faulty.c`, `ffi_case.fg`, `ffi_faults.fg` (needs `cc`) |
 
 Later, because it needs native code: faults inside the built-in `modbus.server` and
 `rtuServer`, which answer from tables. A and B make it unnecessary at first.
@@ -63,6 +63,149 @@ In the order of what they are expected to find. Each passes on something a scrip
 5. **Negative tests of the native boundary** (D, each in a child process): an error value
    or a documented exit code, never a signal in the parent; the same text and line on the
    three engines.
+
+## 3.1 Results of scenarios 3, 4 and 5 (2026-12-13)
+
+Tree of `71e62a9` (0.8.12 plus the local commits); macOS x86-64 unless said. The scripts
+and their output files say what was injected; each row below is what a script printed.
+Nothing in the runtime or in the libraries was changed for these runs.
+The verdict lines are kept in `tests/faults/results/2026-12-13.jsonl`.
+
+### Scenario 3: a supervised poller (`../libs/hardware/tests/soak_supervised.fg`, `_poller.fg`)
+
+Expected: every poll of a healthy device answers, every faulty one is an error value in
+time, no call is stuck, one restart per crash, no worker and no native handle left, memory
+flat. Injected: on the device, after 0–12 good answers a connection fails in one of five
+ways (closed, half a header, a length of 65 535, garbage, a stall of 2 s); the worker is
+ended every 0.3–2.3 s by a panic or by `process.exit` (test hooks). Seed 20261213.
+
+| Run | Polls | Device faults | Wrong | Stuck | Crashes | Restarts | Workers left | Handles left | Memory, first → last quarter |
+|---|---|---|---|---|---|---|---|---|---|
+| interpreter, 120 s | 7 219 | 996 | 0 | 0 | 95 | 95 | 0 | 2 | 19.4 → 50.4 MB |
+| JIT, 120 s | 7 174 | 994 | 0 | 0 | 93 | 93 | 0 | 2 | 20.9 → 52.2 MB |
+| VM, 120 s | 7 303 | 1 004 | 0 | 0 | 93 | 93 | 0 | 1 | 21.1 → 52.8 MB |
+| control, no crashes (JIT) | 7 347 | 1 015 | 0 | 0 | 0 | 0 | 0 | 0 | 15.0 → 15.6 MB |
+| control, no device faults (JIT) | 885 565 | 0 | 0 | 0 | 91 | 91 | 0 | 92 | 20.3 → 57.4 MB |
+| control, neither (JIT) | 916 715 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 14.5 → 14.7 MB |
+
+Ten minutes on the JIT, same seed: 35 236 polls, 4 931 device faults, 0 wrong, 0 stuck, 477
+crashes and 477 restarts, no worker left, 14 handles left, memory 38.8 MB in the first
+quarter and 189.3 MB in the last. It does not pass, for the two reasons below.
+
+- **Held:** every fault of the device was an error value in time (five texts, the same on
+  the three engines: `invalid response length 65535`, `the connection was closed`, `timed
+  out waiting for the response`); no call lasted 3 s; the supervisor made exactly one
+  restart per crash and ended as `closed`; no worker was left.
+- **Not held, and where it comes from** (the controls separate it): memory and handles grow
+  with the *ends of the worker*, not with the faults of the device.
+  - **A native handle is left by every worker that ends with a connection open** — ended by
+    a panic, by `process.exit` or by `close()`: 10 of 10 in each case in a separate check,
+    still there 10 s later. The library's handle table belongs to the process; nothing
+    releases what an ended worker held. (The full runs leave only 1–2 because the poller is
+    mostly between connections when it is ended; without device faults it is 92 of 91
+    crashes plus the last worker.) Layer: the library, with a question for the runtime —
+    a worker has no "when I end" hook a library could use.
+  - **A worker that ends does not give back the memory of the files it imported.** Without
+    any library: 100 workers whose program imports one file of 2 000 small functions
+    (184 KB of source) left 5.6 MB each — 590 MB — on the interpreter, the JIT and the VM,
+    on macOS and on Linux x86-64, and on the released 0.8.12. The same functions written in
+    the worker's own file: about flat (41 KB per worker on macOS, none on Linux). Importing
+    only `fogu:` modules: flat. So what is not freed is the imported file modules, in
+    proportion to their size (about 370 KB per worker for the hardware library, the growth
+    seen above). Layer: runtime. `docs/architecture/fde-supervision.md` says an ended
+    worker's heap is freed; for imported files that does not hold. The cause was not looked
+    for in the code.
+  - Smaller, measured on the way: each foreign function a worker declares leaves about
+    8 KB when the worker ends (200 workers, one function: macOS and Linux).
+
+Limits: one device on the loopback, one worker, one seed; the order of the device's draws
+and the chaos draws depends on timing, so the seed repeats the plan of crashes but not
+which poll meets which fault. Not run on Linux (the library's native part is not built
+there) nor on Windows.
+
+### Scenario 4: waits nobody will satisfy (`../libs/hardware/tests/abandoned.fg`)
+
+Fogu has no way to cancel one task from outside, so "a task that ends while it waits" was
+run as the two cases that exist: the owner closes the port under the waiting task, or the
+program reaches its end with tasks still waiting. Injected: a task reads for 30 s from one
+end of `serial.pair()` whose other end never writes.
+
+| Mode | Rounds | Tasks that returned | With | Slowest return | Handles left | Threads start → peak → end | Memory start → end | Exit |
+|---|---|---|---|---|---|---|---|---|
+| ports closed 2 ms later — interpreter | 1 000 | 1 000 | `serial: read failed: Broken pipe` | 101 ms | 0 | 2 → 4 → 4 | 9.7 → 10.5 MB | 0, at once |
+| the same — JIT | 1 000 | 1 000 | the same | 108 ms | 0 | 2 → 5 → 5 | 9.7 → 10.9 MB | 0, at once |
+| the same — VM | 1 000 | 1 000 | the same | 116 ms | 0 | 2 → 4 → 4 | 9.9 → 11.2 MB | 0, at once |
+| nothing closed — JIT | 100 | 62 (their 30 s passed during the run) | an empty read | 30.6 s | 200 | 2 → 68 → 68 | 9.6 → 13.2 MB | 0, at once, 38 still waiting |
+
+- **Held:** closing the port ends the wait within about 0.1 s with an error value, 1 000
+  times, with no handle, thread or memory left; the process ends with 0 with waits open.
+  What the note of 2026-12-12 expected from reading the native code (a job left in the
+  table, its thread keeping the port's lock) did not happen on the virtual pair.
+- **Found: every task waiting on the device holds the interpreter thread 10 ms at a
+  time.** With waits left open, a `time.delay(2ms)` of another task took 121 ms with 10
+  tasks waiting, 361 ms with 30, 715 ms with 60 — about 12 ms per waiting task — and each
+  wait keeps one native thread. The library waits "cooperatively" by blocking in the
+  native call for a slice of 10 ms and then yielding (`_objects.fg`, `SLICE`); it has no
+  way to park a task until a native thread wakes it. Layer: the library; what it lacks is
+  an FNI way to wait without blocking (a question for the native interface, not a defect
+  of the scheduler). One slow device is unnoticed; tens of them are not.
+
+Limits: a pseudo-terminal is not a UART (§4): whether closing a real port ends a read is
+not shown. macOS only.
+
+### Scenario 5: the native boundary used wrongly (`tests/faults/ffi_faults.fg`)
+
+Each case in a child process, on each engine; the three engines agreed in every case, on
+macOS x86-64 and on Linux x86-64 (same outcomes; only the system's text for a missing
+symbol differs).
+
+| Case | Outcome (child) |
+|---|---|
+| a C function returns NULL as `str` / as `*i32`; `ffi.string(nil)` | `nil`; exit 0 |
+| `ffi.read(nil, "i32")` | stops: `ffi.read: NULL pointer`; exit 1 |
+| a symbol the library does not have | error value naming the file and the symbol; exit 0 |
+| a library that does not exist | error value; exit 0 |
+| a text where `i32` is declared | stops: `add: argument 1 must be I32, got 'str'`; exit 1 |
+| one argument missing | stops: `add expects 2 arguments, got 1`; exit 1 |
+| `int32` as a type name | accepted (the sized names are aliases) |
+| a callback on the caller's thread | 42; exit 0 |
+| an error inside a callback | the C call fails with it: `division by zero`; exit 1 |
+| a callback called from another thread | C gets 0, the Fogu function does not run, one line on stderr; exit 0 |
+| a callback called after `close()` | C gets 0, one line on stderr; exit 0 |
+| a C call that blocks for 1 s | no other task runs meanwhile; exit 0 |
+| `abort()` in C | the child ends by signal 6 |
+| a read of address 0 in C | the child ends by signal 11 |
+
+- **Held:** wrong use is an error value or a programming error with the same text on the
+  three engines; nothing but the two faults *inside C* ends the process by a signal.
+- **Found, small:** the line reported for a callback called from another thread is the one
+  of a closed callback (`ffi: a closed callback was called (returning 0)`): the callback
+  was open. The type in `must be I32` is the internal spelling, not the `i32` the program
+  wrote. Layer: standard library (messages).
+- **As documented, now measured:** a foreign call that blocks holds every task of the
+  thread; a crash in C is the end of the process — the reason to keep such a library in a
+  `sync.Worker` or a child process (`process.spawn`).
+
+Not covered: a callback kept and called after the program moved on from another thread
+under load; a C function that writes past a buffer; Windows.
+
+### Read across the three scenarios
+
+| Finding | Kind | Layer | Evidence |
+|---|---|---|---|
+| Device faults are error values in time, the same on the three engines | held | library | scenario 3, 2 994 faults in the three 120 s runs; scenarios 1–2 before |
+| Supervision: one restart per crash, no worker left | held | library (supervisor) on the runtime | scenario 3, 281 crashes in the three 120 s runs |
+| An ended worker keeps the memory of the files it imported | implementation defect | runtime | 5.6 MB per worker for 184 KB of source; three engines, macOS and Linux, also 0.8.12 |
+| An ended worker's native handles stay | undefined contract (who releases what a worker held) | library and runtime | 10 of 10, three ways of ending |
+| A task waiting on a device holds the thread 10 ms per turn | known limit of the library's design, not measured before | library; needs an FNI answer | 12 ms per waiting task on every other task |
+| A foreign call that blocks holds every task | documented limit | standard library (`fogu:ffi`) | scenario 5 |
+| Two misleading texts on the native boundary | defect, small | standard library | scenario 5 |
+| Closing a port ends the waits on it | held on a virtual pair | library | scenario 4, 1 000 of 1 000 |
+
+What this says for a supervised process that restarts workers for days: the supervisor
+does its part, and each restart costs memory that never comes back (in proportion to the
+worker's imported code) plus whatever handles the worker held. That is the first thing to
+fix before a long soak can pass; it is a runtime change and was not made here.
 
 ## 4. What a simulated run does not show
 
