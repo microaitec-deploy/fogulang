@@ -1,0 +1,69 @@
+// A worker that ends gives back the files it imported (their functions held their scope and
+// the scope held them: 5.6 MB stayed with every ended worker for a file of 184 KB).
+import sync from "fogu:sync"
+import fs from "fogu:fs"
+import process from "fogu:process"
+
+// a file of 1 500 functions, one imported by two others, and the workers' programs
+let big = "export const table = [1, 2, 3]\nlet calls = 0\nexport fn count() { return calls }\n"
+for i in 0..1500 { big += `export fn f${i}(a, b) { calls += 1; let x = a + b * ${i}; if x > 10 { return x - 1 }; return [x, a, b] }\n` }
+fs.writeText("worker_module_memory.tmp.big.fg", big)?
+fs.writeText("worker_module_memory.tmp.a.fg", "import big from \"./worker_module_memory.tmp.big.fg\"\nexport fn viaA(x) { return big.f1(x, 1) }\n")?
+fs.writeText("worker_module_memory.tmp.b.fg", "import big from \"./worker_module_memory.tmp.big.fg\"\nexport fn viaB(x) { return big.f2(x, 1) }\nexport fn count() { return big.count() }\n")?
+fs.writeText("worker_module_memory.tmp.w.fg", `
+import json from "fogu:json"
+import a from "./worker_module_memory.tmp.a.fg"
+import b from "./worker_module_memory.tmp.b.fg"
+import { f3, table } from "./worker_module_memory.tmp.big.fg"
+let kept = []
+fn use(n) {
+    kept.push(fn() { return f3(n, 1) })
+    return { a: a.viaA(n), b: b.viaB(n), c: kept[len(kept) - 1](), table: table, calls: b.count(), text: json.stringify(table) }
+}
+`)?
+fs.writeText("worker_module_memory.tmp.c1.fg", "import c2 from \"./worker_module_memory.tmp.c2.fg\"\nexport fn one() { return 1 }\n")?
+fs.writeText("worker_module_memory.tmp.c2.fg", "import c1 from \"./worker_module_memory.tmp.c1.fg\"\nexport fn two() { return 2 }\n")?
+fs.writeText("worker_module_memory.tmp.wc.fg", "import c1 from \"./worker_module_memory.tmp.c1.fg\"\nfn use(n) { return c1.one() }\n")?
+
+// 1. the file is usable in a worker, one copy per worker: two at once do not share its state
+const w1 = sync.Worker("./worker_module_memory.tmp.w.fg")?
+const w2 = sync.Worker("./worker_module_memory.tmp.w.fg")?
+const r1 = w1.call("use", 1)?
+w1.call("use", 1)?
+const r2 = w2.call("use", 5)?
+print("first worker:", r1)
+print("second worker, its own count of calls:", r2.calls)
+// 2. one ends; the other still has its file; what the first returned is still whole
+w1.close()
+<-w1.done
+print("after the first ended, the second:", w2.call("use", 20)?)
+print("what the first returned:", r1.a, r1.table, r1.text)
+w2.close()
+<-w2.done
+
+// 3. a cycle of imports is an error of the start, as before
+const [wc, cerr] = sync.Worker("./worker_module_memory.tmp.wc.fg")
+print("cycle of imports:", wc, cerr != nil && cerr.message.contains("cyclic dependency"))
+
+// 4. memory: 60 workers after a warm-up of 20 may not add what 60 copies of the file take
+//    (about 250 MB before the fix; the bound is 40 MB). Read with ps: skipped where there is none.
+fn rss() {
+    const [r, err] = process.run("ps", ["-o", "rss=", "-p", str(process.pid)])
+    if err != nil || !r.ok { return nil }
+    const [n, e] = int(r.stdout.trim())
+    return e == nil ? n : nil
+}
+fn round() {
+    const w = sync.Worker("./worker_module_memory.tmp.w.fg")?
+    const r = w.call("use", 3)?
+    w.close()
+    <-w.done
+    return r.calls
+}
+let answers = 0
+for _i in 0..20 { answers += round()? }
+const before = rss()
+for _i in 0..60 { answers += round()? }
+const after = rss()
+print("80 workers answered:", answers)
+print("memory held by 60 ended workers under 40 MB:", before == nil || after == nil || after - before < 40000)

@@ -375,6 +375,12 @@ impl Interpreter {
         &self.globals
     }
 
+    /// The scopes of the files this program imported, taken out of the module cache: a
+    /// worker that ends empties them after this interpreter is dropped.
+    pub fn take_module_scopes(&self) -> Vec<Rc<RefCell<Environment>>> {
+        self.module_cache.take_scopes()
+    }
+
     /// Prints JIT statistics (`--jit-stats` flag).
     pub fn jit_report(&self) -> String {
         self.jit.borrow().report()

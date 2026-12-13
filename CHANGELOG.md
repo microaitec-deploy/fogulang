@@ -44,6 +44,12 @@ Maturation, not features ([docs/maturation-post-0.8.11.md](docs/maturation-post-
   forgotten with the first test's tasks); on Linux's direct server that case still fails. Reported by an
   application ([docs/field-reports.md](docs/field-reports.md) §3.1, B5 and B7;
   [docs/architecture/http-handler-start.md](docs/architecture/http-handler-start.md)). Test `http_handler_start`.
+- **A worker that ended kept the files it had imported.** The functions of an imported file hold the file's scope
+  and the scope holds them; at a worker's end only the scope of its own file was emptied. A worker whose program
+  imported a file of 184 KB left 5.6 MB behind, on every engine: 100 such workers, 590 MB — and every restart
+  made by a supervisor cost that much. The scopes of the imported files are now emptied when the worker ends
+  (100 workers: 59 MB on macOS, 36 MB on Linux, and no growth after the first few). Found by the fault harness
+  ([docs/architecture/fault-harness.md](docs/architecture/fault-harness.md) §3.2). Test `worker_module_memory`.
 
 ### Added
 

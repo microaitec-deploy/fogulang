@@ -167,6 +167,10 @@ pub struct ModuleCache {
     failed: RefCell<HashMap<PathBuf, String>>,
     data: RefCell<HashMap<PathBuf, Value>>,
     in_progress: RefCell<Vec<PathBuf>>,
+    /// The scope of every file loaded: a file's functions hold its scope and the scope
+    /// holds them, so when the program ends for good (a worker) each is emptied
+    /// (`take_scopes`, `Environment::end_scope`); else it would never be freed.
+    scopes: RefCell<Vec<Rc<RefCell<Environment>>>>,
     natives: NativeContext,
 }
 
@@ -177,8 +181,14 @@ impl ModuleCache {
             failed: RefCell::new(HashMap::new()),
             data: RefCell::new(HashMap::new()),
             in_progress: RefCell::new(Vec::new()),
+            scopes: RefCell::new(Vec::new()),
             natives: NativeContext::new(),
         }
+    }
+
+    /// The scopes of the files loaded so far, taken out: for the end of a worker.
+    pub fn take_scopes(&self) -> Vec<Rc<RefCell<Environment>>> {
+        std::mem::take(&mut *self.scopes.borrow_mut())
     }
 
     /// The program's entry file is being run: importing it (directly or
@@ -296,6 +306,7 @@ impl ModuleCache {
         module_env
             .borrow_mut()
             .set_module(&display_path(canonical));
+        self.scopes.borrow_mut().push(Rc::clone(&module_env));
 
         let exports = Rc::new(ModuleValue {
             name: display_path(canonical),

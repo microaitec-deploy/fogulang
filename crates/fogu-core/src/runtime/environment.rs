@@ -323,6 +323,23 @@ impl Environment {
         Self::break_cycles_of(env, holders, true)
     }
 
+    /// A scope of a program that ended for good — a worker's thread, once its tasks are
+    /// discarded and its interpreter dropped: emptied without counting who holds what.
+    /// Nothing can reach it any more (a value leaves a worker only as a copy), and what
+    /// keeps it alive is its own functions. Used for the scopes of imported files, which
+    /// [`release_context`](Self::release_context) does not see, and for a global scope it
+    /// would not release because functions of those files are still bound in it.
+    #[inline(never)]
+    pub fn end_scope(env: &Rc<RefCell<Self>>) {
+        crate::runtime::jit::forget_scope(env);
+        // taken out first: the drops run without the scope borrowed
+        let taken = {
+            let Ok(mut e) = env.try_borrow_mut() else { return };
+            (std::mem::take(&mut e.small), std::mem::take(&mut e.values))
+        };
+        drop(taken);
+    }
+
     fn break_cycles_of(env: &Rc<RefCell<Self>>, holders: usize, context: bool) -> bool {
         let count = Rc::strong_count(env);
         if count <= holders || Rc::weak_count(env) != 0 {

@@ -1127,9 +1127,22 @@ mod worker {
         // The program's functions hold its globals and the globals hold them: with
         // the interpreter gone nothing else can reach them, so the cycle is broken here,
         // as `fogu:vm` frees an ended context.
+        // Every imported file has a scope with the same cycle: emptied too, or the file
+        // (its functions, its constants, its parsed code) stayed for ever with each
+        // ended worker. Nothing outside this thread holds them: values cross as copies.
+        let files = interp.take_module_scopes();
         let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(interp)));
         if dropped.is_ok() {
-            crate::runtime::environment::Environment::release_context(&globals, 1);
+            use crate::runtime::environment::Environment;
+            for scope in &files {
+                Environment::end_scope(scope);
+            }
+            drop(files);
+            // (a function of a file bound in the globals keeps that file's scope, which
+            // holds the globals: the count `release_context` checks is then not met)
+            if !Environment::release_context(&globals, 1) {
+                Environment::end_scope(&globals);
+            }
         }
         end
     }

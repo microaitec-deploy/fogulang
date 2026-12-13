@@ -1,0 +1,7 @@
+first worker: {a: [2, 1, 1], b: [3, 1, 1], c: [4, 1, 1], calls: 3, table: [1, 2, 3], text: [1,2,3]}
+second worker, its own count of calls: 3
+after the first ended, the second: {a: 20, b: 21, c: 22, calls: 6, table: [1, 2, 3], text: [1,2,3]}
+what the first returned: [2, 1, 1] [1, 2, 3] [1,2,3]
+cycle of imports: nil true
+80 workers answered: 240
+memory held by 60 ended workers under 40 MB: true
