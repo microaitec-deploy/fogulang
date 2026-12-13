@@ -1,0 +1,7 @@
+// a wrong argument names the type as the program wrote it (i32), not an internal name
+import ffi from "fogu:ffi"
+
+const libc = ffi.open("c")?
+const abs = libc.func("abs", ["i32"], "i32")?
+print(abs(-3))
+print(abs("x"))

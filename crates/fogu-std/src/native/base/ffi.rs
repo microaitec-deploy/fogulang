@@ -134,6 +134,29 @@ enum Ty {
     Void,
 }
 
+impl Ty {
+    /// The name a program writes for this type (error messages).
+    fn name(self) -> &'static str {
+        match self {
+            Ty::I8 => "i8",
+            Ty::I16 => "i16",
+            Ty::I32 => "i32",
+            Ty::I64 => "i64",
+            Ty::U8 => "u8",
+            Ty::U16 => "u16",
+            Ty::U32 => "u32",
+            Ty::U64 => "u64",
+            Ty::Bool => "bool",
+            Ty::F32 => "f32",
+            Ty::F64 => "f64",
+            Ty::Ptr => "ptr",
+            Ty::Str => "str",
+            Ty::Buffer => "buffer",
+            Ty::Void => "void",
+        }
+    }
+}
+
 /// A type name with what a `*T` points to: `"*i32"` is a `ptr` whose values
 /// are [`Pointer`]s to `i32`; a plain `"ptr"` stays an address (an int).
 fn full_ty(name: &str) -> Result<(Ty, Option<Pointee>), String> {
@@ -518,7 +541,7 @@ struct KeepAlive {
 
 /// A Fogu value as a C argument word of type `t`.
 fn to_word(t: Ty, v: &Value, keep: &mut KeepAlive, what: &dyn Fn() -> String) -> Result<u64, String> {
-    let bad = || format!("{} must be {:?}, got '{}'", what(), t, v.type_name());
+    let bad = || format!("{} must be {}, got '{}'", what(), t.name(), v.type_name());
     Ok(match (t, v) {
         (Ty::F64, Value::Float(x)) => x.to_bits(),
         (Ty::F64, Value::Int(n)) => (*n as f64).to_bits(),
@@ -739,9 +762,15 @@ fn run_callback(id: usize, args: *const u64) -> Result<u64, String> {
     if PENDING.with(|p| p.borrow().is_some()) {
         return Ok(0); // an earlier callback of this call failed
     }
-    let info = CALLBACKS.with(|c| c.borrow().get(id).cloned().flatten());
-    let Some(info) = info else {
-        eprintln!("ffi: a closed callback was called (returning 0)");
+    // (the table belongs to the thread: a slot it never had is a callback another
+    // thread made; an emptied slot is a closed one)
+    let slot = CALLBACKS.with(|c| c.borrow().get(id).cloned());
+    let Some(info) = slot.clone().flatten() else {
+        if slot.is_none() {
+            eprintln!("ffi: a callback was called on a thread that did not create it (returning 0)");
+        } else {
+            eprintln!("ffi: a closed callback was called (returning 0)");
+        }
         return Ok(0);
     };
     let ctx = ACTIVE.with(|a| a.borrow().last().map(|c| (c.it, Rc::clone(&c.env)))).or_else(|| {
